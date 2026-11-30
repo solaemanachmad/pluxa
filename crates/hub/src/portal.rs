@@ -21,6 +21,26 @@ pub struct ApproveRequest {
     pub code: String,
 }
 
+fn is_authorized(headers: &HeaderMap, state: &AppState) -> bool {
+    if let Some(auth) = headers.get("authorization").and_then(|v| v.to_str().ok()) {
+        let token = auth.strip_prefix("Bearer ").unwrap_or(auth).trim();
+        if token == state.config.master_token {
+            return true;
+        }
+    }
+    if let Some(key) = headers
+        .get("x-pluxa-token")
+        .or_else(|| headers.get("x-synapse-token"))
+        .or_else(|| headers.get("x-nexus-token"))
+        .and_then(|v| v.to_str().ok())
+    {
+        if key.trim() == state.config.master_token {
+            return true;
+        }
+    }
+    false
+}
+
 /// Starts a pairing session from a PC Agent (`POST /api/pair/request`).
 pub async fn request_pair(
     State(state): State<AppState>,
@@ -64,14 +84,7 @@ pub async fn approve_pair(
     headers: HeaderMap,
     Json(req): Json<ApproveRequest>,
 ) -> impl IntoResponse {
-    let token = headers
-        .get("x-pluxa-token")
-        .or_else(|| headers.get("x-synapse-token"))
-        .or_else(|| headers.get("x-nexus-token"))
-        .and_then(|v| v.to_str().ok())
-        .unwrap_or_default();
-
-    if token != state.config.master_token {
+    if !is_authorized(&headers, &state) {
         return (
             StatusCode::UNAUTHORIZED,
             Json(json!({ "ok": false, "error": "Invalid Master Token" })),
@@ -95,19 +108,42 @@ pub async fn approve_pair(
     }
 }
 
-/// Public status & dashboard overview (`GET /api/status`).
-pub async fn status_api(State(state): State<AppState>) -> Json<Value> {
+/// Status endpoint (`GET /api/status`).
+/// Unauthenticated requests ONLY receive public health & version (zero device metadata leaked!).
+/// Authenticated requests receive the private fleet list and pending pairing codes.
+pub async fn status_api(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> (StatusCode, Json<Value>) {
+    let authed = is_authorized(&headers, &state);
+    if !authed {
+        return (
+            StatusCode::OK,
+            Json(json!({
+                "ok": true,
+                "authenticated": false,
+                "hub": "pluxa",
+                "version": "0.1.0",
+                "mcp_endpoint": format!("{}/mcp", state.config.public_url),
+            })),
+        );
+    }
+
     let devices = state.registry.list_devices().await;
     let pending = state.auth.list_pending().await;
-    Json(json!({
-        "ok": true,
-        "hub": "pluxa",
-        "version": "0.1.0",
-        "mcp_endpoint": format!("{}/mcp", state.config.public_url),
-        "nine_router_url": state.config.router_url,
-        "online_devices": devices,
-        "pending_pairs": pending,
-    }))
+    (
+        StatusCode::OK,
+        Json(json!({
+            "ok": true,
+            "authenticated": true,
+            "hub": "pluxa",
+            "version": "0.1.0",
+            "mcp_endpoint": format!("{}/mcp", state.config.public_url),
+            "nine_router_url": state.config.router_url,
+            "online_devices": devices,
+            "pending_pairs": pending,
+        })),
+    )
 }
 
 pub async fn index_page() -> Html<&'static str> {
