@@ -32,8 +32,6 @@ services:
       - "127.0.0.1:20128:20128"
     volumes:
       - router-data:/app/data
-    volumes:
-      - ./bin:/usr/local/share/pluxa:ro
     networks:
       - default
       - gateway
