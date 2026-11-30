@@ -19,6 +19,7 @@ services:
   # 2. Pluxa Hub (Multi-Device Remote MCP Broker & Svelte 5 Dashboard)
   hub:
     build: .
+    image: pluxa-runtime:latest
     container_name: pluxa-hub
     command: ["hub"]
     restart: unless-stopped
@@ -46,7 +47,7 @@ services:
 
   # 4. Isolated Agent Container (Optional sandboxed container agent on Oracle Cloud)
   sandbox:
-    build: .
+    image: pluxa-runtime:latest
     container_name: pluxa-sandbox
     command:
       - "agent"
