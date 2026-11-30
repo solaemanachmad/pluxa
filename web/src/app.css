@@ -293,9 +293,14 @@ body {
   background: var(--surface);
   border: 1px solid var(--border);
   border-radius: 8px;
-  padding: 10px 12px;
+  padding: 12px;
   text-align: center;
   transition: transform 0.15s ease, border-color 0.15s ease;
+}
+
+.topo-node.active-node {
+  border-color: var(--emerald-border);
+  box-shadow: 0 0 0 1px var(--emerald-bg);
 }
 
 .topo-node:hover {
@@ -305,44 +310,68 @@ body {
 
 .topo-node strong {
   display: block;
-  font-size: 12px;
-}
-
-.topo-node small {
-  font-size: 11px;
-  color: var(--text-muted);
-  font-family: 'JetBrains Mono', monospace;
+  font-size: 12.5px;
+  font-weight: 600;
 }
 
 .topo-line {
-  width: 28px;
+  width: 36px;
   height: 2px;
   background: var(--border-strong);
   position: relative;
+  overflow: hidden;
 }
 
-/* OS Switcher Tabs on Landing Page */
-.os-tabs {
-  display: flex;
+.signal-dot {
+  position: absolute;
+  top: 0;
+  left: -10px;
+  width: 12px;
+  height: 2px;
+  background: var(--emerald);
+  animation: flowSignal 1.8s infinite linear;
+}
+
+@keyframes flowSignal {
+  0% { left: -12px; }
+  100% { left: 36px; }
+}
+
+/* OS Icon Selector Bar on Landing Page */
+.os-bar {
+  display: inline-flex;
   gap: 6px;
   margin-bottom: 10px;
-}
-
-.os-tab {
-  background: var(--surface-raised);
+  background: var(--bg-subtle);
+  padding: 4px;
+  border-radius: 9px;
   border: 1px solid var(--border);
-  color: var(--text-secondary);
-  padding: 5px 11px;
-  border-radius: 6px;
-  font-size: 12px;
-  font-weight: 500;
-  cursor: pointer;
 }
 
-.os-tab.active {
-  background: var(--primary);
-  color: var(--primary-fg);
-  border-color: var(--primary);
+.os-logo-btn {
+  background: transparent;
+  border: 1px solid transparent;
+  color: var(--text-secondary);
+  width: 36px;
+  height: 34px;
+  border-radius: 6px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition: all 0.14s ease;
+}
+
+.os-logo-btn:hover {
+  color: var(--text);
+  background: var(--surface-hover);
+}
+
+.os-logo-btn.active {
+  background: var(--surface);
+  color: var(--text);
+  border-color: var(--border-strong);
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.12);
 }
 
 /* Sign-In Card */

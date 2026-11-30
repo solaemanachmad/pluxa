@@ -1,16 +1,12 @@
 <script>
   import { onMount } from 'svelte';
 
-  // Theme state ('dark' | 'light')
   let theme = $state('dark');
-
-  // Authentication & Session state
   let authenticated = $state(false);
   let masterToken = $state('');
   let loginError = $state('');
   let authLoading = $state(false);
 
-  // Navigation & Fleet state
   let activeTab = $state('fleet');
   let hubOnline = $state(true);
   let version = $state('0.1.0');
@@ -19,18 +15,18 @@
   let devices = $state([]);
   let pendingPairs = $state([]);
 
-  // Landing page quick bootstrap tab ('windows' | 'unix' | 'cli')
-  let landingOs = $state('unix');
+  // Platform icon selector ('windows' | 'linux' | 'macos' | 'docker')
+  let selectedOs = $state('windows');
 
   // Interactive Machine Inspector state
   let selectedDevice = $state(null);
-  let inspectorTab = $state('files'); // 'files' | 'shell'
+  let inspectorTab = $state('files');
   let explorerPath = $state('.');
   let explorerEntries = $state([]);
   let explorerFileContent = $state('');
   let explorerLoading = $state(false);
   let quickCmd = $state('uname -a');
-  let quickShellOut = $state('// Select a machine and run a command to see live stdout/stderr.');
+  let quickShellOut = $state('// Select a machine and run a command.');
   let quickShellLoading = $state(false);
 
   // Enroll & Pairing state
@@ -41,7 +37,7 @@
   let builderDir = $state('./workspace');
   let builderEphemeral = $state(false);
 
-  // Advanced RPC Console state
+  // RPC Console state
   let playDevice = $state('');
   let playTool = $state('sys_info');
   let playPath = $state('.');
@@ -59,8 +55,13 @@
 
   let baseUrl = $derived(mcpEndpoint.replace(/\/mcp$/, ''));
   let wsUrl = $derived(baseUrl.replace(/^http/, 'ws') + '/ws/agent');
-  let psBootstrap = $derived(`irm ${baseUrl}/install.ps1 | iex`);
-  let shBootstrap = $derived(`curl -fsSL ${baseUrl}/install.sh | sh`);
+
+  let platformCommand = $derived.by(() => {
+    if (selectedOs === 'windows') return `irm ${baseUrl}/install.ps1 | iex`;
+    if (selectedOs === 'linux' || selectedOs === 'macos') return `curl -fsSL ${baseUrl}/install.sh | sh`;
+    return `docker run -d --name pluxa-node -v $(pwd):/workspace pluxa-runtime agent --hub ${wsUrl} --name docker-node`;
+  });
+
   let customCli = $derived(
     `agent --hub ${wsUrl} --name ${builderName || 'node-01'} --mode ${builderMode} --workspace ${builderDir || '.'}${builderEphemeral ? ' --ephemeral' : ''}`
   );
@@ -115,7 +116,7 @@
     if (e) e.preventDefault();
     loginError = '';
     if (!masterToken.trim()) {
-      loginError = 'Please enter your Master Token.';
+      loginError = 'Please enter your token.';
       return;
     }
     authLoading = true;
@@ -127,7 +128,7 @@
         selectMachine(devices[0]);
       }
     } else {
-      loginError = 'Invalid Master Token. Access denied.';
+      loginError = 'Invalid token. Access denied.';
     }
   }
 
@@ -316,7 +317,7 @@
       const j = await callMcpTool(playTool, args);
       playLatency = Math.round(performance.now() - t0);
       if (j.error) {
-        playOutput = `// JSON-RPC Error (${j.error.code})\n${j.error.message}`;
+        playOutput = `// Error (${j.error.code})\n${j.error.message}`;
       } else if (j.result && j.result.content && j.result.content[0]) {
         playOutput = j.result.content[0].text;
       } else {
@@ -336,14 +337,13 @@
     <div style="display:flex;align-items:center;gap:22px">
       <a class="brand" href="/">
         <span class="brand-icon">P</span>
-        <span>pluxa.tech</span>
-        <span class="brand-tag">v{version}</span>
+        <span>pluxa</span>
       </a>
 
       {#if authenticated}
         <nav class="nav-links desktop-nav">
           <button class="nav-btn" class:active={activeTab === 'fleet'} onclick={() => (activeTab = 'fleet')}>
-            Fleet
+            Machines
             <span class="count-pill">{devices.length}</span>
           </button>
           <button class="nav-btn" class:active={activeTab === 'enroll'} onclick={() => (activeTab = 'enroll')}>
@@ -353,7 +353,7 @@
             {/if}
           </button>
           <button class="nav-btn" class:active={activeTab === 'console'} onclick={() => (activeTab = 'console')}>
-            RPC Console
+            Console
           </button>
         </nav>
       {/if}
@@ -362,10 +362,10 @@
     <div class="topbar-actions">
       <div class="status-chip">
         <span class="pulse-dot" class:offline={!hubOnline}></span>
-        <span>{hubOnline ? 'Relay Healthy' : 'Offline'}</span>
+        <span>{hubOnline ? 'Operational' : 'Offline'}</span>
       </div>
 
-      <button class="icon-btn" onclick={toggleTheme} title="Toggle Dark / Light Theme">
+      <button class="icon-btn" onclick={toggleTheme} title="Toggle Theme">
         {theme === 'dark' ? '☀' : '☾'}
       </button>
 
@@ -377,85 +377,109 @@
 </header>
 
 {#if !authenticated}
-  <!-- PUBLIC FRONT PAGE (Zero device metadata exposed!) -->
+  <!-- PUBLIC FRONT PAGE -->
   <div class="landing-wrap">
     <div class="landing-grid">
       <div class="landing-hero">
         <div>
-          <span class="badge emerald">CLOUD-TO-EDGE MCP CONTROL PLANE</span>
-          <h1>Outbound device relay for isolated workstations &amp; containers.</h1>
-          <p>Connect remote machines over encrypted WebSocket tunnels without opening inbound firewall ports. Protected by per-device pairing and workspace sandboxing.</p>
+          <span class="badge emerald">REMOTE WORKSPACE</span>
+          <h1>Control any machine from your AI conversation.</h1>
+          <p>Connect workstations, lab computers, and containers in one command. Protected by device pairing and directory sandboxing.</p>
 
-          <!-- Interactive Architecture Topology Preview -->
+          <!-- Clean Visual Topology (Zero jargon) -->
           <div class="topology">
             <div class="topo-row">
               <div class="topo-node">
-                <strong>AI Client</strong>
-                <small>HTTPS / JSON-RPC</small>
+                <strong>AI Assistant</strong>
               </div>
-              <div class="topo-line"></div>
-              <div class="topo-node" style="border-color:var(--emerald-border)">
-                <strong>pluxa.tech</strong>
-                <small>Rust Relay Hub</small>
+              <div class="topo-line"><span class="signal-dot"></span></div>
+              <div class="topo-node active-node">
+                <strong>Pluxa</strong>
               </div>
-              <div class="topo-line"></div>
+              <div class="topo-line"><span class="signal-dot"></span></div>
               <div class="topo-node">
-                <strong>Edge Nodes</strong>
-                <small>Outbound WSS</small>
+                <strong>Your Machines</strong>
               </div>
             </div>
           </div>
         </div>
 
         <div>
-          <div class="os-tabs">
-            <button class="os-tab" class:active={landingOs === 'unix'} onclick={() => (landingOs = 'unix')}>
-              Linux / macOS
+          <!-- Clean OS Logo Bar (Windows, Linux, macOS, Docker) -->
+          <div class="os-bar">
+            <button
+              class="os-logo-btn"
+              class:active={selectedOs === 'windows'}
+              onclick={() => (selectedOs = 'windows')}
+              title="Windows"
+              aria-label="Windows"
+            >
+              <svg viewBox="0 0 24 24" width="17" height="17" fill="currentColor">
+                <path d="M3 5.3v6.35h7.25V4.3L3 5.3zm0 13.4l7.25 1V12.4H3v6.3zm8.1 1.12L21 21.2v-8.8h-9.9v7.42zm0-15.64v7.47H21V2.8l-9.9 1.38z"/>
+              </svg>
             </button>
-            <button class="os-tab" class:active={landingOs === 'windows'} onclick={() => (landingOs = 'windows')}>
-              Windows PowerShell
+
+            <button
+              class="os-logo-btn"
+              class:active={selectedOs === 'linux'}
+              onclick={() => (selectedOs = 'linux')}
+              title="Linux"
+              aria-label="Linux"
+            >
+              <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <polyline points="4 17 10 11 4 5"></polyline>
+                <line x1="12" y1="19" x2="20" y2="19"></line>
+              </svg>
             </button>
-            <button class="os-tab" class:active={landingOs === 'cli'} onclick={() => (landingOs = 'cli')}>
-              Agent Binary
+
+            <button
+              class="os-logo-btn"
+              class:active={selectedOs === 'macos'}
+              onclick={() => (selectedOs = 'macos')}
+              title="macOS"
+              aria-label="macOS"
+            >
+              <svg viewBox="0 0 24 24" width="17" height="17" fill="currentColor">
+                <path d="M18.71 19.5c-.83 1.24-1.71 2.45-3.05 2.47-1.34.03-1.77-.79-3.29-.79-1.53 0-2 .77-3.27.82-1.31.05-2.3-1.32-3.14-2.53C4.25 17 2.94 12.45 4.7 9.39c.87-1.52 2.43-2.48 4.12-2.51 1.28-.02 2.5.87 3.29.87.78 0 2.26-1.07 3.81-.91.65.03 2.47.26 3.64 1.98-.09.06-2.17 1.28-2.15 3.81.03 3.02 2.65 4.03 2.68 4.04-.03.07-.42 1.44-1.38 2.83M15.96 6.33c.64-.78 1.08-1.86.96-2.94-.93.04-2.06.62-2.72 1.4-.58.68-1.1 1.79-.96 2.84 1.04.08 2.08-.52 2.72-1.3z"/>
+              </svg>
+            </button>
+
+            <button
+              class="os-logo-btn"
+              class:active={selectedOs === 'docker'}
+              onclick={() => (selectedOs = 'docker')}
+              title="Docker Container"
+              aria-label="Docker Container"
+            >
+              <svg viewBox="0 0 24 24" width="18" height="18" fill="currentColor">
+                <path d="M13.5 11.2h2.1v2.1h-2.1v-2.1zm-2.6 0H13v2.1h-2.1v-2.1zm-2.6 0h2.1v2.1H8.3v-2.1zm-2.6 0h2.1v2.1H5.7v-2.1zm2.6-2.6h2.1v2.1H8.3V8.6zm2.6 0H13v2.1h-2.1V8.6zm2.6 0h2.1v2.1h-2.1V8.6zm0-2.6h2.1v2.1h-2.1V6zm8.2 7.2c-.5-.3-1.6-.4-2.4-.2-.1-.9-.7-1.7-1.4-2.2l-.3-.2-.2.3c-.4.6-.5 1.5-.1 2.2-.3.2-.9.4-1.7.4H3.1c-.4 1.5-.1 3.4 1 4.7 1.2 1.4 3 2.1 5.4 2.1 4.5 0 7.9-2.1 9.5-5.9.6 0 1.9 0 2.6-1.3l.1-.2-.2-.7z"/>
+              </svg>
             </button>
           </div>
 
           <div class="code-line">
-            {#if landingOs === 'unix'}
-              <span>{shBootstrap}</span>
-              <button class="btn" onclick={() => copyText(shBootstrap, 'l-sh')}>
-                {copiedKey === 'l-sh' ? 'Copied' : 'Copy'}
-              </button>
-            {:else if landingOs === 'windows'}
-              <span>{psBootstrap}</span>
-              <button class="btn" onclick={() => copyText(psBootstrap, 'l-ps')}>
-                {copiedKey === 'l-ps' ? 'Copied' : 'Copy'}
-              </button>
-            {:else}
-              <span>agent --hub {wsUrl} --name node-01 --mode workspace</span>
-              <button class="btn" onclick={() => copyText(`agent --hub ${wsUrl} --name node-01 --mode workspace`, 'l-cli')}>
-                {copiedKey === 'l-cli' ? 'Copied' : 'Copy'}
-              </button>
-            {/if}
+            <span>{platformCommand}</span>
+            <button class="btn" onclick={() => copyText(platformCommand, 'os-cmd')}>
+              {copiedKey === 'os-cmd' ? 'Copied' : 'Copy'}
+            </button>
           </div>
         </div>
       </div>
 
-      <!-- Private Console Sign-In Gate -->
+      <!-- Clean Sign-In Card -->
       <div class="auth-card">
-        <span class="badge" style="align-self:flex-start;margin-bottom:12px">PRIVATE WORKSPACE</span>
-        <h2>Unlock Control Plane</h2>
-        <p>Connected machines, filesystem paths, and live RPC execution are restricted to authenticated operators.</p>
+        <h2>Sign In</h2>
+        <p>Enter your token to access connected machines and live console.</p>
 
         <form onsubmit={handleSignIn}>
           <div class="field">
-            <label class="field-label" for="login-token">Master Token (PLUXA_TOKEN)</label>
+            <label class="field-label" for="login-token">Token</label>
             <input
               id="login-token"
               class="input mono"
               type="password"
               bind:value={masterToken}
-              placeholder="Enter operator token…"
+              placeholder="••••••••••••••••"
               autocomplete="current-password"
             />
           </div>
@@ -465,21 +489,20 @@
           {/if}
 
           <button class="btn btn-primary" type="submit" style="width:100%;padding:10px" disabled={authLoading}>
-            {authLoading ? 'Verifying…' : 'Unlock Console →'}
+            {authLoading ? 'Verifying…' : 'Continue →'}
           </button>
         </form>
 
         <div style="margin-top:24px;padding-top:16px;border-top:1px solid var(--border);display:flex;justify-content:space-between;font-size:12px;color:var(--text-muted)">
-          <span>MCP Endpoint</span>
+          <span>Endpoint</span>
           <span class="mono">{mcpEndpoint}</span>
         </div>
       </div>
     </div>
   </div>
 {:else}
-  <!-- AUTHENTICATED OPERATOR CONSOLE -->
+  <!-- AUTHENTICATED CONSOLE -->
   <main class="container">
-    <!-- Clean 3-Card Endpoint Strip -->
     <div class="endpoint-strip">
       <div class="strip-card">
         <div class="strip-meta">
@@ -493,7 +516,7 @@
 
       <div class="strip-card">
         <div class="strip-meta">
-          <span class="strip-label">LLM Router Gateway</span>
+          <span class="strip-label">LLM Router</span>
           <span class="strip-val">{routerUrl}</span>
         </div>
         <button class="btn" onclick={() => copyText(routerUrl, 'router')}>
@@ -503,7 +526,7 @@
 
       <div class="strip-card">
         <div class="strip-meta">
-          <span class="strip-label">Outbound Agent Relay</span>
+          <span class="strip-label">Agent Relay</span>
           <span class="strip-val">{wsUrl}</span>
         </div>
         <button class="btn" onclick={() => (activeTab = 'enroll')}>+ Enroll</button>
@@ -512,12 +535,11 @@
 
     {#if activeTab === 'fleet'}
       <div class="fleet-layout" class:with-drawer={selectedDevice !== null}>
-        <!-- Machine List Card -->
         <div class="card">
           <div class="card-head">
             <div>
-              <h2>Connected Fleet ({devices.length})</h2>
-              <p>Click any machine to inspect its live filesystem or run quick commands.</p>
+              <h2>Machines ({devices.length})</h2>
+              <p>Select a machine to browse files or run terminal commands.</p>
             </div>
             <button class="btn" onclick={() => fetchStatus()}>Refresh</button>
           </div>
@@ -525,7 +547,7 @@
           {#if devices.length === 0}
             <div style="padding:36px 20px;text-align:center;color:var(--text-secondary)">
               <strong>No machines connected</strong>
-              <p style="margin:4px 0 0;font-size:12.5px">Open the Enroll tab to pair a workstation or container.</p>
+              <p style="margin:4px 0 0;font-size:12.5px">Open the Enroll tab to connect a machine.</p>
             </div>
           {:else}
             <div class="machine-grid">
@@ -561,12 +583,11 @@
           {/if}
         </div>
 
-        <!-- Interactive Machine Inspector Drawer -->
         {#if selectedDevice}
           <div class="card">
             <div class="card-head">
               <div>
-                <h2>Inspector: {selectedDevice.device_id}</h2>
+                <h2>{selectedDevice.device_id}</h2>
                 <p class="mono" style="font-size:11.5px">{selectedDevice.workspace}</p>
               </div>
               <button class="btn" onclick={() => (selectedDevice = null)}>Close ✕</button>
@@ -574,10 +595,10 @@
 
             <div class="inspector-tabs">
               <button class="insp-tab" class:active={inspectorTab === 'files'} onclick={() => (inspectorTab = 'files')}>
-                File Explorer
+                Files
               </button>
               <button class="insp-tab" class:active={inspectorTab === 'shell'} onclick={() => (inspectorTab = 'shell')}>
-                Quick Terminal
+                Terminal
               </button>
             </div>
 
@@ -594,8 +615,8 @@
                 {#if explorerFileContent}
                   <div style="margin-bottom:10px">
                     <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px">
-                      <span class="field-label" style="margin:0">File Preview</span>
-                      <button class="btn" onclick={() => (explorerFileContent = '')}>← Back to folder</button>
+                      <span class="field-label" style="margin:0">Preview</span>
+                      <button class="btn" onclick={() => (explorerFileContent = '')}>← Back</button>
                     </div>
                     <pre class="terminal-box">{explorerFileContent}</pre>
                   </div>
@@ -603,7 +624,7 @@
                   <div class="file-list">
                     {#if explorerEntries.length === 0}
                       <div style="color:var(--text-muted);font-size:12.5px;padding:12px">
-                        Directory is empty or unreadable.
+                        Empty directory.
                       </div>
                     {:else}
                       {#each explorerEntries as entry}
@@ -627,10 +648,10 @@
                     class="input mono"
                     type="text"
                     bind:value={quickCmd}
-                    placeholder="Enter shell command…"
+                    placeholder="Enter command…"
                   />
                   <button class="btn btn-primary" type="submit" disabled={quickShellLoading}>
-                    {quickShellLoading ? 'Running…' : 'Execute'}
+                    {quickShellLoading ? 'Running…' : 'Run'}
                   </button>
                 </form>
                 <pre class="terminal-box">{quickShellOut}</pre>
@@ -646,8 +667,8 @@
         <div class="card">
           <div class="card-head">
             <div>
-              <h2>1. Agent Launch Configuration</h2>
-              <p>Generate a scoped command for your workstation or container.</p>
+              <h2>1. Agent Launch Command</h2>
+              <p>Configure access boundaries for your machine.</p>
             </div>
           </div>
           <div class="card-body">
@@ -657,7 +678,7 @@
                 <input id="e-name" class="input mono" type="text" bind:value={builderName} />
               </div>
               <div>
-                <label class="field-label" for="e-mode">Policy Mode</label>
+                <label class="field-label" for="e-mode">Access Mode</label>
                 <select id="e-mode" class="select" bind:value={builderMode}>
                   <option value="workspace">workspace (Sandboxed)</option>
                   <option value="readonly">readonly (Inspect only)</option>
@@ -665,7 +686,7 @@
                 </select>
               </div>
               <div>
-                <label class="field-label" for="e-dir">Workspace Path</label>
+                <label class="field-label" for="e-dir">Directory</label>
                 <input id="e-dir" class="input mono" type="text" bind:value={builderDir} />
               </div>
             </div>
@@ -673,12 +694,12 @@
             <div class="field">
               <label style="display:flex;align-items:center;gap:8px;cursor:pointer;font-size:12.5px;color:var(--text-secondary)">
                 <input type="checkbox" bind:checked={builderEphemeral} />
-                <span>Ephemeral mode (do not save device token on disk)</span>
+                <span>Ephemeral session (do not save token to disk)</span>
               </label>
             </div>
 
             <div class="field">
-              <span class="field-label">Generated CLI Command</span>
+              <span class="field-label">Command</span>
               <div class="code-line">
                 <span>{customCli}</span>
                 <button class="btn" onclick={() => copyText(customCli, 'c-cli')}>
@@ -692,8 +713,8 @@
         <div class="card">
           <div class="card-head">
             <div>
-              <h2>2. Approve Pairing Request</h2>
-              <p>Authorize the <code>PLX-XXXX</code> code displayed on the node.</p>
+              <h2>2. Approve Pairing Code</h2>
+              <p>Authorize the <code>PLX-XXXX</code> code shown in your terminal.</p>
             </div>
           </div>
           <div class="card-body">
@@ -706,9 +727,9 @@
               <p style="color:var(--emerald);font-size:12.5px;margin:0 0 12px">{pairNotice}</p>
             {/if}
 
-            <span class="field-label">Pending Queue ({pendingPairs.length})</span>
+            <span class="field-label">Pending ({pendingPairs.length})</span>
             {#if pendingPairs.length === 0}
-              <div style="color:var(--text-muted);font-size:12.5px">No devices waiting for approval.</div>
+              <div style="color:var(--text-muted);font-size:12.5px">No pending requests.</div>
             {:else}
               {#each pendingPairs as p (p.code)}
                 <div style="display:flex;justify-content:space-between;align-items:center;padding:8px 0;border-bottom:1px solid var(--border)">
@@ -730,14 +751,14 @@
         <div class="card">
           <div class="card-head">
             <div>
-              <h2>MCP JSON-RPC Dispatcher</h2>
-              <p>Execute any registered tool across your connected fleet.</p>
+              <h2>Tool Console</h2>
+              <p>Run tools on any connected machine.</p>
             </div>
           </div>
           <div class="card-body">
             <div class="field-grid">
               <div>
-                <label class="field-label" for="r-dev">Target Machine</label>
+                <label class="field-label" for="r-dev">Machine</label>
                 <select id="r-dev" class="select" bind:value={playDevice}>
                   {#each devices as d (d.device_id)}
                     <option value={d.device_id}>{d.device_id} ({d.mode})</option>
@@ -745,14 +766,14 @@
                 </select>
               </div>
               <div>
-                <label class="field-label" for="r-tool">Tool Name</label>
+                <label class="field-label" for="r-tool">Tool</label>
                 <select id="r-tool" class="select" bind:value={playTool}>
                   <option value="sys_info">sys_info</option>
                   <option value="fs_list">fs_list</option>
                   <option value="fs_read">fs_read</option>
                   <option value="fs_write">fs_write</option>
                   <option value="shell_exec">shell_exec</option>
-                  <option value="transfer_file">transfer_file (Cross-PC)</option>
+                  <option value="transfer_file">transfer_file</option>
                   <option value="list_devices">list_devices</option>
                 </select>
               </div>
@@ -788,14 +809,14 @@
             {/if}
 
             <button class="btn btn-primary" onclick={runConsoleTool} disabled={playLoading}>
-              {playLoading ? 'Executing…' : `Dispatch ${playTool}`}
+              {playLoading ? 'Running…' : `Run ${playTool}`}
             </button>
           </div>
         </div>
 
         <div class="card">
           <div class="card-head">
-            <h2>Tool Output</h2>
+            <h2>Output</h2>
             {#if playLatency !== null}
               <span class="badge emerald">{playLatency} ms</span>
             {/if}
@@ -808,11 +829,10 @@
     {/if}
   </main>
 
-  <!-- Mobile Bottom Navigation -->
   <nav class="mobile-nav">
     <button class:active={activeTab === 'fleet'} onclick={() => (activeTab = 'fleet')}>
       <span>🖥</span>
-      <span>Fleet ({devices.length})</span>
+      <span>Machines ({devices.length})</span>
     </button>
     <button class:active={activeTab === 'enroll'} onclick={() => (activeTab = 'enroll')}>
       <span>➕</span>
