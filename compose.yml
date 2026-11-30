@@ -13,8 +13,10 @@ services:
     environment:
       - PLUXA_BIND=0.0.0.0:8080
       - PLUXA_TOKEN=${PLUXA_TOKEN:-replace-with-your-secret-token}
-      - PLUXA_PUBLIC_URL=${PLUXA_PUBLIC_URL:-https://mcp.pluxa.tech}
+      - PLUXA_PUBLIC_URL=${PLUXA_PUBLIC_URL:-https://pluxa.tech}
       - NINE_ROUTER_URL=${NINE_ROUTER_URL:-https://router.pluxa.tech/v1}
+    volumes:
+      - ./bin:/usr/local/share/pluxa:ro
     networks:
       - default
       - gateway
@@ -30,6 +32,8 @@ services:
       - "127.0.0.1:20128:20128"
     volumes:
       - router-data:/app/data
+    volumes:
+      - ./bin:/usr/local/share/pluxa:ro
     networks:
       - default
       - gateway

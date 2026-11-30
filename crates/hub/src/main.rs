@@ -39,10 +39,14 @@ async fn main() -> anyhow::Result<()> {
     };
 
     let app = Router::new()
-        // Portal UI & Static Installer Scripts
+        // Portal UI & Clean Bootstrap Endpoints (no ugly extensions needed!)
         .route("/", get(portal::index_page))
         .route("/style.css", get(portal::style_css))
         .route("/app.js", get(portal::app_js))
+        .route("/win", get(portal::install_ps1))
+        .route("/sh", get(portal::install_sh))
+        .route("/bin/agent.exe", get(portal::download_win_agent))
+        .route("/bin/agent-linux", get(portal::download_linux_agent))
         .route("/install.ps1", get(portal::install_ps1))
         .route("/install.sh", get(portal::install_sh))
         // API & Device Pairing

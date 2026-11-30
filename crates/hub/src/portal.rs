@@ -184,3 +184,27 @@ pub async fn install_sh(State(state): State<AppState>) -> impl IntoResponse {
         script,
     )
 }
+
+pub async fn download_win_agent() -> impl IntoResponse {
+    match tokio::fs::read("/usr/local/share/pluxa/agent.exe").await {
+        Ok(bytes) => (
+            StatusCode::OK,
+            [(header::CONTENT_TYPE, "application/octet-stream")],
+            bytes,
+        )
+            .into_response(),
+        Err(_) => (StatusCode::NOT_FOUND, "Windows agent binary not bundled").into_response(),
+    }
+}
+
+pub async fn download_linux_agent() -> impl IntoResponse {
+    match tokio::fs::read("/usr/local/bin/agent").await {
+        Ok(bytes) => (
+            StatusCode::OK,
+            [(header::CONTENT_TYPE, "application/octet-stream")],
+            bytes,
+        )
+            .into_response(),
+        Err(_) => (StatusCode::NOT_FOUND, "Linux agent binary not found").into_response(),
+    }
+}

@@ -11,6 +11,9 @@ pub struct Guard {
 
 impl Guard {
     pub fn new(mode: AccessMode, workspace: PathBuf) -> Result<Self> {
+        if !workspace.exists() {
+            let _ = std::fs::create_dir_all(&workspace);
+        }
         let canonical = std::fs::canonicalize(&workspace).unwrap_or(workspace);
         Ok(Self {
             mode,

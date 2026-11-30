@@ -1,12 +1,27 @@
 #!/usr/bin/env sh
-# Pluxa Per-User Agent Bootstrap (Linux / macOS / Container)
+# Pluxa Zero-Config Agent Launcher (Linux / macOS)
 set -eu
 HUB_URL="__HUB_URL__"
 WS_URL="$(printf '%s' "$HUB_URL" | sed 's/^http/ws/')"
-ROOT="${XDG_DATA_HOME:-$HOME/.local/share}/pluxa"
-mkdir -p "$ROOT"
 
-echo "[Pluxa] Prepared user directory: $ROOT"
-echo "[Pluxa] Hub Endpoint: $HUB_URL"
-echo "Start the agent binary with:"
-echo "  ./agent --hub $WS_URL/ws/agent --name $(hostname) --mode workspace --workspace $(pwd)"
+BIN_DIR="${XDG_DATA_HOME:-$HOME/.local/share}/pluxa/bin"
+mkdir -p "$BIN_DIR"
+AGENT_BIN="$BIN_DIR/agent"
+
+if [ ! -x "$AGENT_BIN" ] || [ "${PLUXA_UPDATE:-0}" = "1" ]; then
+    echo "[Pluxa] Downloading Agent binary from $HUB_URL/bin/agent-linux ..."
+    curl -fsSL "$HUB_URL/bin/agent-linux" -o "$AGENT_BIN"
+    chmod +x "$AGENT_BIN"
+fi
+
+DEVICE_NAME="${PLUXA_NAME:-$(hostname)}"
+MODE="${PLUXA_MODE:-workspace}"
+WORK_DIR="${PLUXA_DIR:-$(pwd)/workspace}"
+mkdir -p "$WORK_DIR"
+
+echo "[Pluxa] Starting agent '$DEVICE_NAME' (mode: $MODE, dir: $WORK_DIR)..."
+if [ "${PLUXA_EPHEMERAL:-0}" = "1" ]; then
+    exec "$AGENT_BIN" --hub "$WS_URL/ws/agent" --name "$DEVICE_NAME" --mode "$MODE" --workspace "$WORK_DIR" --ephemeral
+else
+    exec "$AGENT_BIN" --hub "$WS_URL/ws/agent" --name "$DEVICE_NAME" --mode "$MODE" --workspace "$WORK_DIR"
+fi

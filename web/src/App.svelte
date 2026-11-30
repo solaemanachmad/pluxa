@@ -10,13 +10,14 @@
   let activeTab = $state('fleet');
   let hubOnline = $state(true);
   let version = $state('0.1.0');
-  let mcpEndpoint = $state('https://mcp.pluxa.tech/mcp');
+  let mcpEndpoint = $state('https://pluxa.tech/mcp');
   let routerUrl = $state('https://router.pluxa.tech/v1');
   let devices = $state([]);
   let pendingPairs = $state([]);
 
   // Platform icon selector ('windows' | 'linux' | 'macos' | 'docker')
   let selectedOs = $state('windows');
+  let enrollOs = $state('windows');
 
   // Interactive Machine Inspector state
   let selectedDevice = $state(null);
@@ -57,14 +58,22 @@
   let wsUrl = $derived(baseUrl.replace(/^http/, 'ws') + '/ws/agent');
 
   let platformCommand = $derived.by(() => {
-    if (selectedOs === 'windows') return `irm ${baseUrl}/install.ps1 | iex`;
-    if (selectedOs === 'linux' || selectedOs === 'macos') return `curl -fsSL ${baseUrl}/install.sh | sh`;
+    if (selectedOs === 'windows') return `irm ${baseUrl}/win | iex`;
+    if (selectedOs === 'linux' || selectedOs === 'macos') return `curl -fsSL ${baseUrl}/sh | sh`;
     return `docker run -d --name pluxa-node -v $(pwd):/workspace pluxa-runtime agent --hub ${wsUrl} --name docker-node`;
   });
 
-  let customCli = $derived(
-    `agent --hub ${wsUrl} --name ${builderName || 'node-01'} --mode ${builderMode} --workspace ${builderDir || '.'}${builderEphemeral ? ' --ephemeral' : ''}`
-  );
+  let customCli = $derived.by(() => {
+    const n = builderName || 'workstation-01';
+    const m = builderMode || 'workspace';
+    const d = builderDir || './workspace';
+    const eph = builderEphemeral ? "; $env:PLUXA_EPHEMERAL='1'" : '';
+    if (enrollOs === 'windows') {
+      return `$env:PLUXA_NAME='${n}'; $env:PLUXA_MODE='${m}'; $env:PLUXA_DIR='${d}'${eph}; irm ${baseUrl}/win | iex`;
+    }
+    const ephSh = builderEphemeral ? ' PLUXA_EPHEMERAL=1' : '';
+    return `PLUXA_NAME='${n}' PLUXA_MODE='${m}' PLUXA_DIR='${d}'${ephSh} sh -c "$(curl -fsSL ${baseUrl}/sh)"`;
+  });
 
   function applyTheme(next) {
     theme = next;
@@ -699,7 +708,32 @@
             </div>
 
             <div class="field">
-              <span class="field-label">Command</span>
+              <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px">
+                <span class="field-label" style="margin:0">One-Liner Command (Auto-downloads &amp; runs agent)</span>
+                <div class="os-bar" style="margin:0">
+                  <button
+                    class="os-logo-btn"
+                    class:active={enrollOs === 'windows'}
+                    onclick={() => (enrollOs = 'windows')}
+                    title="Windows PowerShell"
+                  >
+                    <svg viewBox="0 0 24 24" width="15" height="15" fill="currentColor">
+                      <path d="M3 5.3v6.35h7.25V4.3L3 5.3zm0 13.4l7.25 1V12.4H3v6.3zm8.1 1.12L21 21.2v-8.8h-9.9v7.42zm0-15.64v7.47H21V2.8l-9.9 1.38z"/>
+                    </svg>
+                  </button>
+                  <button
+                    class="os-logo-btn"
+                    class:active={enrollOs === 'linux'}
+                    onclick={() => (enrollOs = 'linux')}
+                    title="Linux / macOS"
+                  >
+                    <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                      <polyline points="4 17 10 11 4 5"></polyline>
+                      <line x1="12" y1="19" x2="20" y2="19"></line>
+                    </svg>
+                  </button>
+                </div>
+              </div>
               <div class="code-line">
                 <span>{customCli}</span>
                 <button class="btn" onclick={() => copyText(customCli, 'c-cli')}>

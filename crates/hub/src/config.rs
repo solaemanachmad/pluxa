@@ -18,7 +18,7 @@ impl Config {
             .unwrap_or_else(|_| "pluxa-dev-secret-token".to_string());
         let public_url = env::var("PLUXA_PUBLIC_URL")
             .or_else(|_| env::var("SYNAPSE_PUBLIC_URL"))
-            .unwrap_or_else(|_| "https://mcp.pluxa.tech".to_string());
+            .unwrap_or_else(|_| "https://pluxa.tech".to_string());
         let router_url = env::var("NINE_ROUTER_URL")
             .unwrap_or_else(|_| "https://router.pluxa.tech/v1".to_string());
 
