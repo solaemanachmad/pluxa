@@ -1,0 +1,77 @@
+mod cli;
+mod guard;
+mod modules;
+mod pair;
+mod tunnel;
+
+use clap::Parser;
+use cli::Cli;
+use guard::Guard;
+use modules::ModuleHost;
+use proto::DeviceInfo;
+use std::sync::Arc;
+use tracing::info;
+
+fn detect_hostname() -> String {
+    std::env::var("COMPUTERNAME")
+        .or_else(|_| std::env::var("HOSTNAME"))
+        .unwrap_or_else(|_| "unknown-pc".to_string())
+}
+
+fn is_running_in_container() -> bool {
+    std::path::Path::new("/.dockerenv").exists()
+        || std::env::var("CONTAINER").is_ok()
+        || std::env::var("KUBERNETES_SERVICE_HOST").is_ok()
+}
+
+#[tokio::main]
+async fn main() -> anyhow::Result<()> {
+    tracing_subscriber::fmt()
+        .with_env_filter(
+            std::env::var("RUST_LOG").unwrap_or_else(|_| "agent=info".to_string()),
+        )
+        .init();
+
+    let args = Cli::parse();
+    let hostname = detect_hostname();
+    let device_id = args.name.unwrap_or_else(|| hostname.to_lowercase());
+    let os = std::env::consts::OS.to_string();
+    let arch = std::env::consts::ARCH.to_string();
+
+    let guard = Guard::new(args.mode, args.workspace)?;
+    let host = Arc::new(ModuleHost::default_modules());
+
+    info!(
+        "Starting Pluxa Agent '{}' (OS: {}/{}, Mode: {}, Workspace: {})",
+        device_id,
+        os,
+        arch,
+        guard.mode.as_str(),
+        guard.workspace.display()
+    );
+
+    let token = pair::acquire_token(
+        &args.hub,
+        &device_id,
+        &os,
+        guard.mode,
+        args.token,
+        args.ephemeral,
+    )
+    .await?;
+
+    let info = DeviceInfo {
+        device_id,
+        os,
+        arch,
+        hostname,
+        mode: guard.mode,
+        workspace: guard.workspace.display().to_string(),
+        container: is_running_in_container(),
+        modules: host.module_names(),
+        tools: host.all_tools(),
+    };
+
+    tunnel::run_forever(args.hub, token, info, guard, host).await;
+    Ok(())
+}

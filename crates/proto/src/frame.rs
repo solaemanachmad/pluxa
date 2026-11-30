@@ -1,0 +1,49 @@
+use crate::mcp::ToolSpec;
+use crate::policy::AccessMode;
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+/// Information about a paired/connected PC agent.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DeviceInfo {
+    pub device_id: String,
+    pub os: String,
+    pub arch: String,
+    pub hostname: String,
+    pub mode: AccessMode,
+    pub workspace: String,
+    pub container: bool,
+    pub modules: Vec<String>,
+    pub tools: Vec<ToolSpec>,
+}
+
+/// Wire protocol frames exchanged over WebSocket between Hub (Oracle Cloud) and Agent (PC).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum Frame {
+    /// Sent by Agent upon WebSocket connection to register itself.
+    Register {
+        token: String,
+        info: DeviceInfo,
+    },
+    /// Sent by Hub confirming registration.
+    Registered {
+        ok: bool,
+        message: String,
+    },
+    /// Sent by Hub to execute a tool on a specific PC Agent.
+    Invoke {
+        call_id: String,
+        tool: String,
+        args: Value,
+    },
+    /// Sent by Agent returning the output of a tool invocation.
+    Output {
+        call_id: String,
+        ok: bool,
+        data: Value,
+    },
+    /// Heartbeat ping/pong.
+    Ping,
+    Pong,
+}

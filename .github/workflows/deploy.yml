@@ -1,0 +1,54 @@
+name: Build & Deploy Pluxa
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  # Job 1: Verify & Build Windows + Linux Agent Binaries automatically
+  build-agents:
+    strategy:
+      matrix:
+        include:
+          - os: ubuntu-latest
+            target: x86_64-unknown-linux-gnu
+            artifact: pluxa-agent-linux-amd64
+            bin: target/release/agent
+          - os: windows-latest
+            target: x86_64-pc-windows-msvc
+            artifact: pluxa-agent-windows-amd64.exe
+            bin: target/release/agent.exe
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Build Agent Release Binary
+        run: cargo build --release -p agent
+      - name: Upload Agent Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.artifact }}
+          path: ${{ matrix.bin }}
+
+  # Job 2: Auto-Deploy to Oracle Cloud VPS via SSH when pushed to main
+  deploy-oracle:
+    needs: build-agents
+    runs-on: ubuntu-latest
+    if: ${{ secrets.ORACLE_HOST != '' }}
+    steps:
+      - name: Deploy to Oracle Cloud via SSH
+        uses: appleboy/ssh-action@v1.0.3
+        with:
+          host: ${{ secrets.ORACLE_HOST }}
+          username: ${{ secrets.ORACLE_USER }}
+          key: ${{ secrets.ORACLE_SSH_KEY }}
+          script: |
+            set -e
+            cd ~/pluxa
+            git pull origin main
+            docker compose -f compose.yml up -d --build
+            docker image prune -f

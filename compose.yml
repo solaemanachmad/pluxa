@@ -1,0 +1,72 @@
+services:
+  # 1. Caddy (Automatic Let's Encrypt HTTPS for pluxa.tech, mcp.pluxa.tech, router.pluxa.tech)
+  caddy:
+    image: caddy:2-alpine
+    container_name: pluxa-caddy
+    restart: unless-stopped
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
+      - caddy-config:/config
+    depends_on:
+      - hub
+      - router
+
+  # 2. Pluxa Hub (Multi-Device Remote MCP Broker & Svelte 5 Dashboard)
+  hub:
+    build: .
+    container_name: pluxa-hub
+    command: ["hub"]
+    restart: unless-stopped
+    expose:
+      - "8080"
+    ports:
+      - "127.0.0.1:8080:8080"
+    environment:
+      - PLUXA_BIND=0.0.0.0:8080
+      - PLUXA_TOKEN=${PLUXA_TOKEN:-replace-with-your-secret-token}
+      - PLUXA_PUBLIC_URL=${PLUXA_PUBLIC_URL:-https://mcp.pluxa.tech}
+      - NINE_ROUTER_URL=${NINE_ROUTER_URL:-https://router.pluxa.tech/v1}
+
+  # 3. 9Router (Unified Multi-Provider LLM Proxy & Auto-Fallback Gateway)
+  router:
+    image: ghcr.io/decolua/9router:latest
+    container_name: pluxa-9router
+    restart: unless-stopped
+    expose:
+      - "20128"
+    ports:
+      - "127.0.0.1:20128:20128"
+    volumes:
+      - router-data:/app/data
+
+  # 4. Isolated Agent Container (Optional sandboxed container agent on Oracle Cloud)
+  sandbox:
+    build: .
+    container_name: pluxa-sandbox
+    command:
+      - "agent"
+      - "--hub"
+      - "ws://hub:8080/ws/agent"
+      - "--name"
+      - "oracle-sandbox-01"
+      - "--mode"
+      - "workspace"
+      - "--workspace"
+      - "/workspace"
+      - "--token"
+      - "${PLUXA_TOKEN:-replace-with-your-secret-token}"
+    restart: unless-stopped
+    depends_on:
+      - hub
+    volumes:
+      - ./sandbox:/workspace
+
+volumes:
+  caddy-data:
+  caddy-config:
+  router-data:

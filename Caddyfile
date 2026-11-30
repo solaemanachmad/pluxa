@@ -1,0 +1,7 @@
+mcp.pluxa.tech, pluxa.tech {
+    reverse_proxy hub:8080
+}
+
+router.pluxa.tech {
+    reverse_proxy router:20128
+}
