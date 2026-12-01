@@ -82,6 +82,7 @@ pub fn client_ip(req: &Request) -> String {
 
 /// Middleware enforcing OWASP security headers on every response (OWASP A03 / A05).
 pub async fn headers(req: Request, next: Next) -> Response {
+    let is_oauth = req.uri().path().starts_with("/oauth/");
     let mut res = next.run(req).await;
     let h = res.headers_mut();
     h.insert(
@@ -101,11 +102,14 @@ pub async fn headers(req: Request, next: Next) -> Response {
         header::HeaderName::from_static("permissions-policy"),
         HeaderValue::from_static("camera=(), microphone=(), geolocation=()"),
     );
+    let csp = if is_oauth {
+        "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; img-src 'self' data:; connect-src 'self' wss: https:; frame-ancestors 'none'; base-uri 'self'; form-action 'self' https: http://localhost:* http://127.0.0.1:*"
+    } else {
+        "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; img-src 'self' data:; connect-src 'self' wss: https:; frame-ancestors 'none'; base-uri 'self'; form-action 'self'"
+    };
     h.insert(
         header::CONTENT_SECURITY_POLICY,
-        HeaderValue::from_static(
-            "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; img-src 'self' data:; connect-src 'self' wss: https:; frame-ancestors 'none'; base-uri 'self'; form-action 'self'",
-        ),
+        HeaderValue::from_static(csp),
     );
     res
 }
