@@ -12,7 +12,12 @@ $AgentExe = Join-Path $BinDir 'agent.exe'
 $QueryUpdate = '__UPDATE__'
 if (-not (Test-Path -LiteralPath $AgentExe) -or $QueryUpdate -eq '1' -or $env:PLUXA_UPDATE -eq '1') {
     Write-Host "[Pluxa] Downloading Windows Agent from $HubUrl/bin/agent.exe ..." -ForegroundColor Cyan
-    Invoke-WebRequest -UseBasicParsing -Uri "$HubUrl/bin/agent.exe" -OutFile $AgentExe
+    if (Get-Command curl.exe -ErrorAction SilentlyContinue) {
+        & curl.exe -fsSL "$HubUrl/bin/agent.exe" -o $AgentExe
+        if ($LASTEXITCODE -ne 0) { throw "Failed to download agent.exe (curl exit $LASTEXITCODE)" }
+    } else {
+        Invoke-WebRequest -UseBasicParsing -Uri "$HubUrl/bin/agent.exe" -OutFile $AgentExe
+    }
 }
 
 if ($env:Path -notlike "*$BinDir*") {
