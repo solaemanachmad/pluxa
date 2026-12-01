@@ -84,6 +84,7 @@ pub async fn list_remote_tools(ext: &ExtensionRow) -> Result<Vec<ToolSpec>> {
             name: format!("{}-{}", ext.slug, clean_name),
             description: format!("[{}] {}", ext.name, desc),
             input_schema: schema,
+            annotations: item.get("annotations").cloned(),
         });
     }
     Ok(out)

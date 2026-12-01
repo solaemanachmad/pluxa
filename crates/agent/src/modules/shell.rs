@@ -30,6 +30,7 @@ impl Module for ShellModule {
                     },
                     "required": ["command"]
                 }),
+                annotations: None,
             },
             ToolSpec {
                 name: "info".to_string(),
@@ -40,6 +41,7 @@ impl Module for ShellModule {
                         "device": { "type": "string", "description": "Target machine name or ID" }
                     }
                 }),
+                annotations: None,
             },
         ]
     }

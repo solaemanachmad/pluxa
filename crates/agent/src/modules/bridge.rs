@@ -16,20 +16,21 @@ impl Module for BridgeModule {
 
     fn tools(&self) -> Vec<ToolSpec> {
         vec![ToolSpec {
-            name: "bridge_status".to_string(),
+            name: "bridge".to_string(),
             description: "Check available local plugin modules and custom runtime integrations on the target machine.".to_string(),
             input_schema: json!({
                 "type": "object",
                 "properties": {
-                    "device": { "type": "string", "description": "Target machine device_id" }
+                    "device": { "type": "string", "description": "Target machine name or ID" }
                 }
             }),
+            annotations: None,
         }]
     }
 
     async fn execute(&self, tool: &str, _args: Value, guard: &Guard) -> Result<Value> {
         match tool {
-            "bridge_status" => Ok(json!({
+            "bridge" | "bridge_status" => Ok(json!({
                 "status": "ready",
                 "workspace": guard.workspace.display().to_string(),
                 "extensible": true,

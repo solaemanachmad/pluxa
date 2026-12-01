@@ -11,6 +11,29 @@ use proto::{JsonRpcRequest, JsonRpcResponse, ToolResult, ToolSpec};
 use serde_json::{json, Value};
 use std::time::Instant;
 
+fn default_annotations(name: &str) -> Value {
+    match name {
+        "devices" | "info" | "files" | "read" | "screen" => json!({
+            "readOnlyHint": true,
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": false
+        }),
+        "write" | "transfer" | "clip" => json!({
+            "readOnlyHint": false,
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": false
+        }),
+        _ => json!({
+            "readOnlyHint": false,
+            "destructiveHint": false,
+            "idempotentHint": false,
+            "openWorldHint": false
+        }),
+    }
+}
+
 /// Streamable HTTP JSON-RPC 2.0 MCP Endpoint (`POST /mcp`).
 /// Returns RFC 9728 `WWW-Authenticate` header on 401 so ChatGPT Web & Claude.ai Web
 /// automatically launch the Pluxa OAuth 2.0 + PKCE Email login flow!
@@ -65,6 +88,7 @@ pub async fn mcp_handler(
                         "type": "object",
                         "properties": {}
                     }),
+                    annotations: Some(default_annotations("devices")),
                 },
                 ToolSpec {
                     name: "transfer".to_string(),
@@ -79,6 +103,7 @@ pub async fn mcp_handler(
                         },
                         "required": ["from", "source", "to", "target"]
                     }),
+                    annotations: Some(default_annotations("transfer")),
                 },
             ];
 
@@ -101,6 +126,9 @@ pub async fn mcp_handler(
                         "sys_info" => "info".to_string(),
                         _ => t.name,
                     };
+                    if t.annotations.is_none() {
+                        t.annotations = Some(default_annotations(&t.name));
+                    }
                     if seen.insert(t.name.clone()) {
                         tools.push(t);
                     }

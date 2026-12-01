@@ -26,6 +26,7 @@ impl Module for FsModule {
                     },
                     "required": ["path"]
                 }),
+                annotations: None,
             },
             ToolSpec {
                 name: "read".to_string(),
@@ -38,6 +39,7 @@ impl Module for FsModule {
                     },
                     "required": ["path"]
                 }),
+                annotations: None,
             },
             ToolSpec {
                 name: "write".to_string(),
@@ -51,6 +53,7 @@ impl Module for FsModule {
                     },
                     "required": ["path", "content"]
                 }),
+                annotations: None,
             },
         ]
     }

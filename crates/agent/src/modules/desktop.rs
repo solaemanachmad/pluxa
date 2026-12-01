@@ -28,6 +28,7 @@ impl Module for DesktopModule {
                         "width": { "type": "integer", "description": "Max scaled width in pixels (default 1280)" }
                     }
                 }),
+                annotations: None,
             },
             ToolSpec {
                 name: "click".to_string(),
@@ -42,6 +43,7 @@ impl Module for DesktopModule {
                     },
                     "required": ["x", "y"]
                 }),
+                annotations: None,
             },
             ToolSpec {
                 name: "type".to_string(),
@@ -54,6 +56,7 @@ impl Module for DesktopModule {
                         "key": { "type": "string", "description": "Optional key or combo: enter, tab, esc, backspace, ctrl+c, ctrl+v, ctrl+a, ctrl+s, alt+tab, alt+f4, win" }
                     }
                 }),
+                annotations: None,
             },
             ToolSpec {
                 name: "scroll".to_string(),
@@ -68,6 +71,7 @@ impl Module for DesktopModule {
                     },
                     "required": ["delta"]
                 }),
+                annotations: None,
             },
             ToolSpec {
                 name: "open".to_string(),
@@ -80,6 +84,7 @@ impl Module for DesktopModule {
                     },
                     "required": ["target"]
                 }),
+                annotations: None,
             },
             ToolSpec {
                 name: "clip".to_string(),
@@ -91,6 +96,7 @@ impl Module for DesktopModule {
                         "text": { "type": "string", "description": "Optional text to copy to clipboard; omit to read current clipboard" }
                     }
                 }),
+                annotations: None,
             },
         ]
     }
