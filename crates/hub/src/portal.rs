@@ -1,4 +1,5 @@
 use crate::auth;
+use crate::mail;
 use crate::totp;
 use crate::AppState;
 use axum::{
@@ -44,6 +45,24 @@ pub struct TotpDisableReq {
 #[derive(Debug, Deserialize)]
 pub struct RevokeSessionReq {
     pub id: String,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct VerifyEmailReq {
+    pub email: String,
+    pub otp: String,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct ForgotReq {
+    pub email: String,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct ResetReq {
+    pub email: String,
+    pub otp: String,
+    pub password: String,
 }
 
 #[derive(Debug, Deserialize)]
@@ -107,18 +126,154 @@ pub async fn register_user(
         }
     };
 
+    // If Resend API key is configured, require 6-digit Email OTP verification before granting a session
+    if !state.config.resend_api_key.is_empty() {
+        let otp = mail::generate_otp();
+        if let Err(e) = state.db.set_email_otp(&user.id, &otp, 10).await {
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({ "ok": false, "error": e.to_string() })),
+            );
+        }
+        if let Err(e) = mail::send_otp(
+            &state.config.resend_api_key,
+            &state.config.mail_from,
+            &user.email,
+            "Verify your Pluxa account",
+            "Verify your email address",
+            &otp,
+        )
+        .await
+        {
+            return (
+                StatusCode::BAD_GATEWAY,
+                Json(json!({ "ok": false, "error": format!("Failed sending verification email: {}", e) })),
+            );
+        }
+        return (
+            StatusCode::CREATED,
+            Json(json!({
+                "ok": true,
+                "verify_required": true,
+                "email": user.email,
+                "message": "Verification code sent to your email."
+            })),
+        );
+    }
+
+    // Fallback when RESEND_API_KEY is not configured yet
+    let _ = state.db.mark_email_verified(&user.id).await;
     match state.db.create_session(&user.id, "web", 30).await {
         Ok(token) => (
             StatusCode::CREATED,
             Json(json!({
                 "ok": true,
                 "token": token,
-                "user": { "id": user.id, "email": user.email, "role": user.role }
+                "user": auth::principal_from_user(user)
             })),
         ),
         Err(e) => (
             StatusCode::INTERNAL_SERVER_ERROR,
             Json(json!({ "ok": false, "error": e.to_string() })),
+        ),
+    }
+}
+
+/// Verify 6-digit Email OTP sent via Resend (`POST /api/auth/verify`).
+pub async fn verify_email(
+    State(state): State<AppState>,
+    Json(req): Json<VerifyEmailReq>,
+) -> impl IntoResponse {
+    let user = match state.db.verify_email_otp(&req.email, &req.otp).await {
+        Ok(Some(u)) => u,
+        _ => {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(json!({ "ok": false, "error": "Invalid or expired 6-digit verification code." })),
+            );
+        }
+    };
+
+    match state.db.create_session(&user.id, "web", 30).await {
+        Ok(token) => (
+            StatusCode::OK,
+            Json(json!({
+                "ok": true,
+                "token": token,
+                "user": auth::principal_from_user(user)
+            })),
+        ),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "ok": false, "error": e.to_string() })),
+        ),
+    }
+}
+
+/// Request a 6-digit password reset code via Resend (`POST /api/auth/forgot`).
+pub async fn forgot_password(
+    State(state): State<AppState>,
+    Json(req): Json<ForgotReq>,
+) -> impl IntoResponse {
+    if state.config.resend_api_key.is_empty() {
+        return (
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(json!({ "ok": false, "error": "Email delivery (Resend) is not configured yet." })),
+        );
+    }
+
+    if let Ok(Some(user)) = state.db.find_user_by_email(&req.email).await {
+        let otp = mail::generate_otp();
+        if state.db.set_email_otp(&user.id, &otp, 10).await.is_ok() {
+            let _ = mail::send_otp(
+                &state.config.resend_api_key,
+                &state.config.mail_from,
+                &user.email,
+                "Reset your Pluxa password",
+                "Password reset code",
+                &otp,
+            )
+            .await;
+        }
+    }
+
+    // Generic message prevents email enumeration (OWASP A07)
+    (
+        StatusCode::OK,
+        Json(json!({
+            "ok": true,
+            "message": "If an account exists for that email, a 6-digit reset code has been sent."
+        })),
+    )
+}
+
+/// Complete password reset with 6-digit Email OTP (`POST /api/auth/reset`).
+pub async fn reset_password(
+    State(state): State<AppState>,
+    Json(req): Json<ResetReq>,
+) -> impl IntoResponse {
+    let new_hash = match auth::hash_password(&req.password) {
+        Ok(h) => h,
+        Err(e) => {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(json!({ "ok": false, "error": e.to_string() })),
+            );
+        }
+    };
+
+    match state
+        .db
+        .consume_reset_otp(&req.email, &req.otp, &new_hash)
+        .await
+    {
+        Ok(Some(_)) => (
+            StatusCode::OK,
+            Json(json!({ "ok": true, "message": "Password updated. Please sign in with your new password." })),
+        ),
+        _ => (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "ok": false, "error": "Invalid or expired reset code." })),
         ),
     }
 }
@@ -137,6 +292,29 @@ pub async fn login_user(
             );
         }
     };
+
+    if !state.config.resend_api_key.is_empty() && !user.email_verified {
+        let otp = mail::generate_otp();
+        let _ = state.db.set_email_otp(&user.id, &otp, 10).await;
+        let _ = mail::send_otp(
+            &state.config.resend_api_key,
+            &state.config.mail_from,
+            &user.email,
+            "Verify your Pluxa account",
+            "Verify your email address",
+            &otp,
+        )
+        .await;
+        return (
+            StatusCode::OK,
+            Json(json!({
+                "ok": false,
+                "verify_required": true,
+                "email": user.email,
+                "error": "Email not verified yet. A fresh 6-digit code was sent to your inbox."
+            })),
+        );
+    }
 
     if user.totp_enabled {
         if req.code.trim().is_empty() {

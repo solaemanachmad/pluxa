@@ -1,6 +1,7 @@
 mod auth;
 mod config;
 mod db;
+mod mail;
 mod mcp;
 mod oauth;
 mod portal;
@@ -66,7 +67,10 @@ async fn main() -> anyhow::Result<()> {
         // Email Auth, Account, 2FA, Pairing & Control Plane API
         .route("/api/status", get(portal::status_api))
         .route("/api/auth/register", post(portal::register_user))
+        .route("/api/auth/verify", post(portal::verify_email))
         .route("/api/auth/login", post(portal::login_user))
+        .route("/api/auth/forgot", post(portal::forgot_password))
+        .route("/api/auth/reset", post(portal::reset_password))
         .route("/api/auth/logout", post(portal::logout_user))
         .route("/api/account/profile", post(portal::update_profile))
         .route("/api/account/password", post(portal::change_password))

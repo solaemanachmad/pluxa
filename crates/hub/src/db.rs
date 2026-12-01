@@ -17,6 +17,7 @@ pub struct User {
     #[serde(skip_serializing)]
     pub totp_secret: Option<String>,
     pub totp_enabled: bool,
+    pub email_verified: bool,
     pub created_at: DateTime<Utc>,
 }
 
@@ -131,6 +132,9 @@ impl Db {
             r#"ALTER TABLE users ADD COLUMN IF NOT EXISTS username TEXT NOT NULL DEFAULT ''"#,
             r#"ALTER TABLE users ADD COLUMN IF NOT EXISTS totp_secret TEXT"#,
             r#"ALTER TABLE users ADD COLUMN IF NOT EXISTS totp_enabled BOOLEAN NOT NULL DEFAULT FALSE"#,
+            r#"ALTER TABLE users ADD COLUMN IF NOT EXISTS email_verified BOOLEAN NOT NULL DEFAULT FALSE"#,
+            r#"ALTER TABLE users ADD COLUMN IF NOT EXISTS otp_hash TEXT"#,
+            r#"ALTER TABLE users ADD COLUMN IF NOT EXISTS otp_expires TIMESTAMPTZ"#,
         ];
 
         for sql in stmts {
@@ -155,7 +159,7 @@ impl Db {
 
         let row = sqlx::query(
             "INSERT INTO users (id, email, username, password_hash, role) VALUES ($1, $2, $3, $4, $5)
-             RETURNING id, email, username, password_hash, role, totp_secret, totp_enabled, created_at",
+             RETURNING id, email, username, password_hash, role, totp_secret, totp_enabled, email_verified, created_at",
         )
         .bind(&id)
         .bind(&norm)
@@ -178,6 +182,7 @@ impl Db {
             role: r.get("role"),
             totp_secret: r.get("totp_secret"),
             totp_enabled: r.get("totp_enabled"),
+            email_verified: r.get("email_verified"),
             created_at: r.get("created_at"),
         }
     }
@@ -185,7 +190,7 @@ impl Db {
     pub async fn find_user_by_email(&self, email: &str) -> Result<Option<User>> {
         let norm = email.trim().to_lowercase();
         let row = sqlx::query(
-            "SELECT id, email, username, password_hash, role, totp_secret, totp_enabled, created_at FROM users WHERE email = $1",
+            "SELECT id, email, username, password_hash, role, totp_secret, totp_enabled, email_verified, created_at FROM users WHERE email = $1",
         )
         .bind(&norm)
         .fetch_optional(&self.pool)
@@ -196,12 +201,78 @@ impl Db {
 
     pub async fn find_user_by_id(&self, user_id: &str) -> Result<Option<User>> {
         let row = sqlx::query(
-            "SELECT id, email, username, password_hash, role, totp_secret, totp_enabled, created_at FROM users WHERE id = $1",
+            "SELECT id, email, username, password_hash, role, totp_secret, totp_enabled, email_verified, created_at FROM users WHERE id = $1",
         )
         .bind(user_id)
         .fetch_optional(&self.pool)
         .await?;
 
+        Ok(row.as_ref().map(Self::row_to_user))
+    }
+
+    pub async fn set_email_otp(&self, user_id: &str, raw_otp: &str, mins: i64) -> Result<()> {
+        let hashed = token_hash(raw_otp.trim());
+        let exp = Utc::now() + Duration::minutes(mins);
+        sqlx::query("UPDATE users SET otp_hash = $1, otp_expires = $2 WHERE id = $3")
+            .bind(&hashed)
+            .bind(exp)
+            .bind(user_id)
+            .execute(&self.pool)
+            .await?;
+        Ok(())
+    }
+
+    pub async fn mark_email_verified(&self, user_id: &str) -> Result<()> {
+        sqlx::query("UPDATE users SET email_verified = TRUE, otp_hash = NULL, otp_expires = NULL WHERE id = $1")
+            .bind(user_id)
+            .execute(&self.pool)
+            .await?;
+        Ok(())
+    }
+
+    pub async fn verify_email_otp(&self, email: &str, raw_otp: &str) -> Result<Option<User>> {
+        let norm = email.trim().to_lowercase();
+        let hashed = token_hash(raw_otp.trim());
+        let row = sqlx::query(
+            "UPDATE users
+             SET email_verified = TRUE, otp_hash = NULL, otp_expires = NULL
+             WHERE email = $1 AND otp_hash = $2 AND otp_expires > NOW()
+             RETURNING id, email, username, password_hash, role, totp_secret, totp_enabled, email_verified, created_at",
+        )
+        .bind(&norm)
+        .bind(&hashed)
+        .fetch_optional(&self.pool)
+        .await?;
+        Ok(row.as_ref().map(Self::row_to_user))
+    }
+
+    pub async fn consume_reset_otp(
+        &self,
+        email: &str,
+        raw_otp: &str,
+        new_hash: &str,
+    ) -> Result<Option<User>> {
+        let norm = email.trim().to_lowercase();
+        let hashed = token_hash(raw_otp.trim());
+        let row = sqlx::query(
+            "UPDATE users
+             SET password_hash = $3, email_verified = TRUE, otp_hash = NULL, otp_expires = NULL
+             WHERE email = $1 AND otp_hash = $2 AND otp_expires > NOW()
+             RETURNING id, email, username, password_hash, role, totp_secret, totp_enabled, email_verified, created_at",
+        )
+        .bind(&norm)
+        .bind(&hashed)
+        .bind(new_hash)
+        .fetch_optional(&self.pool)
+        .await?;
+
+        if let Some(ref r) = row {
+            let uid: String = r.get("id");
+            sqlx::query("DELETE FROM sessions WHERE user_id = $1")
+                .bind(&uid)
+                .execute(&self.pool)
+                .await?;
+        }
         Ok(row.as_ref().map(Self::row_to_user))
     }
 
@@ -313,7 +384,7 @@ impl Db {
     pub async fn verify_session(&self, raw_token: &str) -> Result<Option<User>> {
         let hashed = token_hash(raw_token);
         let row = sqlx::query(
-            "SELECT u.id, u.email, u.username, u.password_hash, u.role, u.totp_secret, u.totp_enabled, u.created_at
+            "SELECT u.id, u.email, u.username, u.password_hash, u.role, u.totp_secret, u.totp_enabled, u.email_verified, u.created_at
              FROM sessions s
              JOIN users u ON u.id = s.user_id
              WHERE (s.token = $1 OR s.token = $2) AND s.expires_at > NOW()",

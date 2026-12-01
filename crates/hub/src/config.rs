@@ -9,6 +9,8 @@ pub struct Config {
     pub research_url: String,
     pub database_url: String,
     pub open_signup: bool,
+    pub resend_api_key: String,
+    pub mail_from: String,
 }
 
 impl Config {
@@ -31,6 +33,9 @@ impl Config {
             .or_else(|_| env::var("PLUXA_OPEN_SIGNUP"))
             .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
             .unwrap_or(false);
+        let resend_api_key = env::var("RESEND_API_KEY").unwrap_or_default().trim().to_string();
+        let mail_from = env::var("MAIL_FROM")
+            .unwrap_or_else(|_| "Pluxa <noreply@pluxa.tech>".to_string());
 
         Self {
             bind_addr,
@@ -40,6 +45,8 @@ impl Config {
             research_url,
             database_url,
             open_signup,
+            resend_api_key,
+            mail_from,
         }
     }
 }

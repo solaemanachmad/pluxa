@@ -39,6 +39,8 @@ services:
       - PLUXA_PUBLIC_URL=${PLUXA_PUBLIC_URL:-https://pluxa.tech}
       - NINE_ROUTER_URL=${NINE_ROUTER_URL:-https://router.pluxa.tech/v1}
       - RESEARCH_URL=${RESEARCH_URL:-https://research.pluxa.tech}
+      - RESEND_API_KEY=${RESEND_API_KEY:-}
+      - MAIL_FROM=${MAIL_FROM:-Pluxa <noreply@pluxa.tech>}
       - DATABASE_URL=postgresql://pluxa:${PLUXA_DB_PASS:-pluxa-db-secret}@pluxa-db:5432/pluxa
     volumes:
       - ./bin:/usr/local/share/pluxa:ro

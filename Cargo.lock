@@ -868,6 +868,7 @@ dependencies = [
  "proto",
  "qrcode",
  "rand_core",
+ "reqwest",
  "serde",
  "serde_json",
  "sha1",

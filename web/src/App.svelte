@@ -7,13 +7,15 @@
   let currentUser = $state(null);
   let openSignup = $state(true);
 
-  // Email / Password + 2FA auth form state
-  let authMode = $state('login'); // 'login' | 'register'
+  // Email / Password + 2FA + Email OTP auth form state
+  let authMode = $state('login'); // 'login' | 'register' | 'verify' | 'forgot' | 'reset'
   let email = $state('');
   let password = $state('');
+  let emailOtp = $state('');
   let totpLoginCode = $state('');
   let totpRequired = $state(false);
   let loginError = $state('');
+  let authNotice = $state('');
   let authLoading = $state(false);
 
   // Account & 2FA Settings state
@@ -318,6 +320,84 @@
   async function handleAuthSubmit(e) {
     if (e) e.preventDefault();
     loginError = '';
+    authNotice = '';
+
+    if (authMode === 'verify') {
+      authLoading = true;
+      try {
+        const r = await fetch('/api/auth/verify', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ email: email.trim(), otp: emailOtp.trim() })
+        });
+        const j = await r.json();
+        if (r.ok && j.ok && j.token) {
+          sessionToken = j.token;
+          localStorage.setItem('pluxa_session', j.token);
+          emailOtp = '';
+          password = '';
+          authMode = 'login';
+          await fetchStatus(j.token);
+          await fetchAuditLogs();
+        } else {
+          loginError = j.error || 'Verification failed.';
+        }
+      } catch (err) {
+        loginError = `Network error: ${err.message}`;
+      } finally {
+        authLoading = false;
+      }
+      return;
+    }
+
+    if (authMode === 'forgot') {
+      authLoading = true;
+      try {
+        const r = await fetch('/api/auth/forgot', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ email: email.trim() })
+        });
+        const j = await r.json();
+        if (r.ok && j.ok) {
+          authNotice = j.message || 'Reset code sent to your email.';
+          authMode = 'reset';
+        } else {
+          loginError = j.error || 'Failed to send reset code.';
+        }
+      } catch (err) {
+        loginError = `Network error: ${err.message}`;
+      } finally {
+        authLoading = false;
+      }
+      return;
+    }
+
+    if (authMode === 'reset') {
+      authLoading = true;
+      try {
+        const r = await fetch('/api/auth/reset', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ email: email.trim(), otp: emailOtp.trim(), password })
+        });
+        const j = await r.json();
+        if (r.ok && j.ok) {
+          authNotice = j.message || 'Password updated. Sign in below.';
+          emailOtp = '';
+          password = '';
+          authMode = 'login';
+        } else {
+          loginError = j.error || 'Reset failed.';
+        }
+      } catch (err) {
+        loginError = `Network error: ${err.message}`;
+      } finally {
+        authLoading = false;
+      }
+      return;
+    }
+
     if (!email.trim() || !password) {
       loginError = 'Enter both email and password.';
       return;
@@ -331,7 +411,10 @@
         body: JSON.stringify({ email: email.trim(), password, code: totpLoginCode.trim() })
       });
       const j = await r.json();
-      if (j.totp_required && !j.ok) {
+      if (j.verify_required) {
+        authMode = 'verify';
+        authNotice = j.message || j.error || 'Enter the 6-digit code sent to your email.';
+      } else if (j.totp_required && !j.ok) {
         totpRequired = true;
         loginError = j.error || 'Enter your 6-digit 2FA code.';
       } else if (r.ok && j.ok && j.token) {
@@ -746,9 +829,9 @@
         </div>
       </div>
 
-      <!-- Production Email Sign-In / Register Card -->
+      <!-- Production Email Sign-In / Register / Verify / Reset Card -->
       <div class="auth-card">
-        {#if openSignup}
+        {#if openSignup && (authMode === 'login' || authMode === 'register')}
           <div style="display:flex;gap:8px;margin-bottom:18px">
             <button
               class="btn"
@@ -756,6 +839,7 @@
               onclick={() => {
                 authMode = 'login';
                 loginError = '';
+                authNotice = '';
               }}
             >
               Sign In
@@ -766,6 +850,7 @@
               onclick={() => {
                 authMode = 'register';
                 loginError = '';
+                authNotice = '';
               }}
             >
               Create Account
@@ -773,11 +858,19 @@
           </div>
         {/if}
 
-        <h2>{authMode === 'register' ? 'Create Account' : 'Sign In'}</h2>
+        <h2>
+          {#if authMode === 'register'}Create Account
+          {:else if authMode === 'verify'}Verify Email
+          {:else if authMode === 'forgot'}Forgot Password
+          {:else if authMode === 'reset'}Set New Password
+          {:else}Sign In{/if}
+        </h2>
         <p>
-          {authMode === 'register'
-            ? 'Register your email to manage private machines and connect AI assistants via OAuth 2.0.'
-            : 'Sign in with your email to access your private fleet and console.'}
+          {#if authMode === 'register'}Register with your email to manage private machines and connect AI assistants.
+          {:else if authMode === 'verify'}Enter the 6-digit verification code sent to {email}.
+          {:else if authMode === 'forgot'}We will send a 6-digit reset code to your email.
+          {:else if authMode === 'reset'}Enter the 6-digit code from your email and choose a new password.
+          {:else}Sign in with your email to access your private fleet and console.{/if}
         </p>
 
         <form onsubmit={handleAuthSubmit}>
@@ -794,18 +887,39 @@
             />
           </div>
 
-          <div class="field">
-            <label class="field-label" for="auth-pass">Password</label>
-            <input
-              id="auth-pass"
-              class="input"
-              type="password"
-              required
-              bind:value={password}
-              placeholder={authMode === 'register' ? 'Minimum 8 characters' : '••••••••'}
-              autocomplete={authMode === 'register' ? 'new-password' : 'current-password'}
-            />
-          </div>
+          {#if authMode === 'verify' || authMode === 'reset'}
+            <div class="field">
+              <label class="field-label" for="auth-otp">6-Digit Email Code</label>
+              <input
+                id="auth-otp"
+                class="input mono"
+                type="text"
+                inputmode="numeric"
+                maxlength="6"
+                required
+                bind:value={emailOtp}
+                placeholder="123456"
+                autocomplete="one-time-code"
+              />
+            </div>
+          {/if}
+
+          {#if authMode === 'login' || authMode === 'register' || authMode === 'reset'}
+            <div class="field">
+              <label class="field-label" for="auth-pass">
+                {authMode === 'reset' ? 'New Password' : 'Password'}
+              </label>
+              <input
+                id="auth-pass"
+                class="input"
+                type="password"
+                required
+                bind:value={password}
+                placeholder={authMode === 'login' ? '••••••••' : 'Minimum 8 characters'}
+                autocomplete={authMode === 'login' ? 'current-password' : 'new-password'}
+              />
+            </div>
+          {/if}
 
           {#if totpRequired && authMode === 'login'}
             <div class="field">
@@ -824,14 +938,50 @@
             </div>
           {/if}
 
+          {#if authNotice}
+            <p style="color:var(--emerald);font-size:12.5px;margin:0 0 12px">{authNotice}</p>
+          {/if}
           {#if loginError}
             <p style="color:var(--red);font-size:12.5px;margin:0 0 12px">{loginError}</p>
           {/if}
 
           <button class="btn btn-primary" type="submit" style="width:100%;padding:10px" disabled={authLoading}>
-            {authLoading ? 'Please wait…' : authMode === 'register' ? 'Create Account →' : 'Sign In →'}
+            {#if authLoading}Please wait…
+            {:else if authMode === 'register'}Create Account →
+            {:else if authMode === 'verify'}Verify &amp; Sign In →
+            {:else if authMode === 'forgot'}Send Reset Code →
+            {:else if authMode === 'reset'}Update Password →
+            {:else}Sign In →{/if}
           </button>
         </form>
+
+        <div style="margin-top:14px;display:flex;justify-content:space-between;font-size:12px">
+          {#if authMode === 'login'}
+            <button
+              type="button"
+              style="background:none;border:none;color:var(--text-secondary);cursor:pointer;padding:0;font-size:12px"
+              onclick={() => {
+                authMode = 'forgot';
+                loginError = '';
+                authNotice = '';
+              }}
+            >
+              Forgot password?
+            </button>
+          {:else}
+            <button
+              type="button"
+              style="background:none;border:none;color:var(--text-secondary);cursor:pointer;padding:0;font-size:12px"
+              onclick={() => {
+                authMode = 'login';
+                loginError = '';
+                authNotice = '';
+              }}
+            >
+              ← Back to Sign In
+            </button>
+          {/if}
+        </div>
 
         <div style="margin-top:22px;padding-top:14px;border-top:1px solid var(--border);display:flex;justify-content:space-between;font-size:12px;color:var(--text-muted)">
           <span>MCP OAuth 2.0</span>
