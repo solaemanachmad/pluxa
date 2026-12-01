@@ -22,9 +22,14 @@ if ($UserPath -notlike "*$BinDir*") {
 }
 
 $DefaultWorkDir = Join-Path $env:USERPROFILE 'Pluxa\workspace'
-$DeviceName = if ($env:PLUXA_NAME) { $env:PLUXA_NAME } else { $env:COMPUTERNAME.ToLower() }
-$Mode = if ($env:PLUXA_MODE) { $env:PLUXA_MODE } else { 'workspace' }
-$WorkDir = if ($env:PLUXA_DIR) { $env:PLUXA_DIR } else { $DefaultWorkDir }
+$QueryName = '__NAME__'
+$QueryMode = '__MODE__'
+$QueryDir = '__DIR__'
+$QueryEphemeral = '__EPHEMERAL__'
+
+$DeviceName = if ($QueryName) { $QueryName } elseif ($env:PLUXA_NAME) { $env:PLUXA_NAME } else { $env:COMPUTERNAME.ToLower() }
+$Mode = if ($QueryMode) { $QueryMode } elseif ($env:PLUXA_MODE) { $env:PLUXA_MODE } else { 'workspace' }
+$WorkDir = if ($QueryDir) { $QueryDir } elseif ($env:PLUXA_DIR) { $env:PLUXA_DIR } else { $DefaultWorkDir }
 
 # Guard against running from C:\Windows\System32 with a relative path
 if ([System.IO.Path]::IsPathRooted($WorkDir)) {
@@ -41,6 +46,6 @@ New-Item -ItemType Directory -Force -Path $WorkDir | Out-Null
 
 Write-Host "[Pluxa] Starting agent '$DeviceName' (mode: $Mode, dir: $WorkDir)..." -ForegroundColor Green
 $ArgsList = @('--hub', "$WsUrl/ws/agent", '--name', $DeviceName, '--mode', $Mode, '--workspace', $WorkDir)
-if ($env:PLUXA_EPHEMERAL -eq '1') { $ArgsList += '--ephemeral' }
+if ($QueryEphemeral -eq '1' -or $env:PLUXA_EPHEMERAL -eq '1') { $ArgsList += '--ephemeral' }
 
 & $AgentExe @ArgsList

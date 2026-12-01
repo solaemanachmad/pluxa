@@ -3,7 +3,7 @@ use crate::mail;
 use crate::totp;
 use crate::AppState;
 use axum::{
-    extract::{Path, State},
+    extract::{Path, Query, State},
     http::{header, HeaderMap, StatusCode},
     response::{Html, IntoResponse},
     Json,
@@ -779,18 +779,69 @@ pub async fn app_js() -> impl IntoResponse {
     )
 }
 
-pub async fn install_ps1(State(state): State<AppState>) -> impl IntoResponse {
-    let script = include_str!("../../../web/install.ps1")
-        .replace("__HUB_URL__", &state.config.public_url);
+#[derive(Debug, Default, Deserialize)]
+pub struct InstallQuery {
+    pub name: Option<String>,
+    pub mode: Option<String>,
+    pub dir: Option<String>,
+    pub ephemeral: Option<String>,
+}
+
+fn sanitize_name(v: Option<&str>) -> String {
+    v.unwrap_or_default()
+        .trim()
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
+        .take(64)
+        .collect()
+}
+
+fn sanitize_mode(v: Option<&str>) -> &'static str {
+    match v.map(str::trim) {
+        Some("readonly") => "readonly",
+        Some("workspace") => "workspace",
+        Some("full") => "full",
+        _ => "",
+    }
+}
+
+fn sanitize_dir(v: Option<&str>) -> String {
+    v.unwrap_or_default()
+        .trim()
+        .chars()
+        .filter(|c| {
+            c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-' | '/' | '\\' | ':' | ' ')
+        })
+        .take(160)
+        .collect()
+}
+
+fn render_install(template: &str, hub_url: &str, q: &InstallQuery) -> String {
+    let eph = matches!(q.ephemeral.as_deref().map(str::trim), Some("1" | "true"));
+    template
+        .replace("__HUB_URL__", hub_url)
+        .replace("__NAME__", &sanitize_name(q.name.as_deref()))
+        .replace("__MODE__", sanitize_mode(q.mode.as_deref()))
+        .replace("__DIR__", &sanitize_dir(q.dir.as_deref()))
+        .replace("__EPHEMERAL__", if eph { "1" } else { "" })
+}
+
+pub async fn install_ps1(
+    State(state): State<AppState>,
+    Query(q): Query<InstallQuery>,
+) -> impl IntoResponse {
+    let script = render_install(include_str!("../../../web/install.ps1"), &state.config.public_url, &q);
     (
         [(header::CONTENT_TYPE, "text/plain; charset=utf-8")],
         script,
     )
 }
 
-pub async fn install_sh(State(state): State<AppState>) -> impl IntoResponse {
-    let script = include_str!("../../../web/install.sh")
-        .replace("__HUB_URL__", &state.config.public_url);
+pub async fn install_sh(
+    State(state): State<AppState>,
+    Query(q): Query<InstallQuery>,
+) -> impl IntoResponse {
+    let script = render_install(include_str!("../../../web/install.sh"), &state.config.public_url, &q);
     (
         [(header::CONTENT_TYPE, "text/plain; charset=utf-8")],
         script,

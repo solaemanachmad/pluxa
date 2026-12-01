@@ -14,13 +14,18 @@ if [ ! -x "$AGENT_BIN" ] || [ "${PLUXA_UPDATE:-0}" = "1" ]; then
     chmod +x "$AGENT_BIN"
 fi
 
-DEVICE_NAME="${PLUXA_NAME:-$(hostname)}"
-MODE="${PLUXA_MODE:-workspace}"
-WORK_DIR="${PLUXA_DIR:-$HOME/pluxa-workspace}"
+Q_NAME='__NAME__'
+Q_MODE='__MODE__'
+Q_DIR='__DIR__'
+Q_EPHEMERAL='__EPHEMERAL__'
+
+DEVICE_NAME="${Q_NAME:-${PLUXA_NAME:-$(hostname)}}"
+MODE="${Q_MODE:-${PLUXA_MODE:-workspace}}"
+WORK_DIR="${Q_DIR:-${PLUXA_DIR:-$HOME/pluxa-workspace}}"
 mkdir -p "$WORK_DIR"
 
 echo "[Pluxa] Starting agent '$DEVICE_NAME' (mode: $MODE, dir: $WORK_DIR)..."
-if [ "${PLUXA_EPHEMERAL:-0}" = "1" ]; then
+if [ "$Q_EPHEMERAL" = "1" ] || [ "${PLUXA_EPHEMERAL:-0}" = "1" ]; then
     exec "$AGENT_BIN" --hub "$WS_URL/ws/agent" --name "$DEVICE_NAME" --mode "$MODE" --workspace "$WORK_DIR" --ephemeral
 else
     exec "$AGENT_BIN" --hub "$WS_URL/ws/agent" --name "$DEVICE_NAME" --mode "$MODE" --workspace "$WORK_DIR"

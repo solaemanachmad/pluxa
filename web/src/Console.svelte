@@ -18,8 +18,14 @@
   } = $props();
 
   let activeTab = $state('fleet');
+  let sidebarCollapsed = $state(false);
   let auditLogs = $state([]);
   let activeSessions = $state([]);
+
+  function toggleSidebar() {
+    sidebarCollapsed = !sidebarCollapsed;
+    localStorage.setItem('pluxa_sidebar', sidebarCollapsed ? '1' : '0');
+  }
 
   // Machine Inspector state
   let selectedDevice = $state(null);
@@ -36,9 +42,9 @@
   let enrollOs = $state('windows');
   let pairCode = $state('');
   let pairNotice = $state('');
-  let builderName = $state('workstation-01');
+  let builderName = $state('');
   let builderMode = $state('workspace');
-  let builderDir = $state('./workspace');
+  let builderDir = $state('');
   let builderEphemeral = $state(false);
 
   // RPC Console state
@@ -86,15 +92,20 @@
   let baseUrl = $derived(mcpEndpoint.replace(/\/mcp$/, ''));
 
   let customCli = $derived.by(() => {
-    const n = builderName || 'workstation-01';
-    const m = builderMode || 'workspace';
-    const d = builderDir || './workspace';
-    const eph = builderEphemeral ? "; $env:PLUXA_EPHEMERAL='1'" : '';
+    const params = new URLSearchParams();
+    const n = builderName.trim();
+    const d = builderDir.trim();
+    if (n) params.set('name', n);
+    if (builderMode && builderMode !== 'workspace') params.set('mode', builderMode);
+    if (d) params.set('dir', d);
+    if (builderEphemeral) params.set('ephemeral', '1');
+    const qs = params.toString();
+    const path = enrollOs === 'windows' ? '/win' : '/sh';
+    const url = qs ? `${baseUrl}${path}?${qs}` : `${baseUrl}${path}`;
     if (enrollOs === 'windows') {
-      return `$env:PLUXA_NAME='${n}'; $env:PLUXA_MODE='${m}'; $env:PLUXA_DIR='${d}'${eph}; irm ${baseUrl}/win | iex`;
+      return qs ? `irm "${url}" | iex` : `irm ${url} | iex`;
     }
-    const ephSh = builderEphemeral ? ' PLUXA_EPHEMERAL=1' : '';
-    return `PLUXA_NAME='${n}' PLUXA_MODE='${m}' PLUXA_DIR='${d}'${ephSh} sh -c "$(curl -fsSL ${baseUrl}/sh)"`;
+    return qs ? `curl -fsSL "${url}" | sh` : `curl -fsSL ${url} | sh`;
   });
 
   let mcpConfigSnippet = $derived(
@@ -172,6 +183,7 @@
   }
 
   onMount(() => {
+    sidebarCollapsed = localStorage.getItem('pluxa_sidebar') === '1';
     fetchAuditLogs();
   });
 
@@ -378,74 +390,86 @@
   }
 </script>
 
-<div class="console-shell">
-  <!-- Clean Desktop Left Sidebar -->
+<div class="console-shell" class:collapsed={sidebarCollapsed}>
+  <!-- Clean Desktop Left Sidebar (Collapsible) -->
   <aside class="sidebar">
     <div class="sidebar-top">
       <div class="sidebar-brand">
-        <button class="brand" onclick={() => navigate('/')}>
+        <button class="brand" onclick={() => navigate('/')} title="Pluxa Home">
           <span class="brand-mark">P</span>
-          <span>pluxa</span>
+          {#if !sidebarCollapsed}<span>pluxa</span>{/if}
         </button>
-        <span class="dot-live" title="Operational"></span>
+        {#if !sidebarCollapsed}
+          <span class="dot-live" title="Operational"></span>
+        {/if}
       </div>
 
       <nav class="side-nav">
-        <button class="side-item" class:active={activeTab === 'fleet'} onclick={() => (activeTab = 'fleet')}>
+        <button class="side-item" class:active={activeTab === 'fleet'} onclick={() => (activeTab = 'fleet')} title="Machines">
           <span class="side-item-left">
-            <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="3" width="20" height="14" rx="2"/><line x1="8" y1="21" x2="16" y2="21"/><line x1="12" y1="17" x2="12" y2="21"/></svg>
-            Machines
+            <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="3" width="20" height="14" rx="2"/><line x1="8" y1="21" x2="16" y2="21"/><line x1="12" y1="17" x2="12" y2="21"/></svg>
+            {#if !sidebarCollapsed}<span>Machines</span>{/if}
           </span>
-          <span class="badge">{devices.length}</span>
+          {#if !sidebarCollapsed}<span class="badge">{devices.length}</span>{/if}
         </button>
 
-        <button class="side-item" class:active={activeTab === 'enroll'} onclick={() => (activeTab = 'enroll')}>
+        <button class="side-item" class:active={activeTab === 'enroll'} onclick={() => (activeTab = 'enroll')} title="Enroll Machine">
           <span class="side-item-left">
-            <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><line x1="12" y1="8" x2="12" y2="16"/><line x1="8" y1="12" x2="16" y2="12"/></svg>
-            Enroll
+            <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><line x1="12" y1="8" x2="12" y2="16"/><line x1="8" y1="12" x2="16" y2="12"/></svg>
+            {#if !sidebarCollapsed}<span>Enroll</span>{/if}
           </span>
-          {#if pendingPairs.length > 0}
+          {#if !sidebarCollapsed && pendingPairs.length > 0}
             <span class="badge amber">{pendingPairs.length}</span>
+          {:else if sidebarCollapsed && pendingPairs.length > 0}
+            <span class="dot-amber"></span>
           {/if}
         </button>
 
-        <button class="side-item" class:active={activeTab === 'console'} onclick={() => (activeTab = 'console')}>
+        <button class="side-item" class:active={activeTab === 'console'} onclick={() => (activeTab = 'console')} title="Tool Console">
           <span class="side-item-left">
-            <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2"><polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/></svg>
-            Console
+            <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2"><polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/></svg>
+            {#if !sidebarCollapsed}<span>Console</span>{/if}
           </span>
         </button>
 
-        <button class="side-item" class:active={activeTab === 'audit'} onclick={() => { activeTab = 'audit'; fetchAuditLogs(); }}>
+        <button class="side-item" class:active={activeTab === 'audit'} onclick={() => { activeTab = 'audit'; fetchAuditLogs(); }} title="Activity Log">
           <span class="side-item-left">
-            <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/></svg>
-            Activity
+            <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/></svg>
+            {#if !sidebarCollapsed}<span>Activity</span>{/if}
           </span>
         </button>
 
-        <button class="side-item" class:active={activeTab === 'account'} onclick={() => { activeTab = 'account'; fetchSessions(); }}>
+        <button class="side-item" class:active={activeTab === 'account'} onclick={() => { activeTab = 'account'; fetchSessions(); }} title="Account & Security">
           <span class="side-item-left">
-            <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>
-            Account
+            <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>
+            {#if !sidebarCollapsed}<span>Account</span>{/if}
           </span>
         </button>
       </nav>
 
       <div class="sidebar-section">
-        <div class="sidebar-label">Services</div>
-        <a class="sidebar-ext" href={routerUrl.replace(/\/v1$/, '')} target="_blank" rel="noopener noreferrer">
-          <span>LLM Router</span>
-          <span>↗</span>
+        {#if !sidebarCollapsed}
+          <div class="sidebar-label">Services</div>
+        {/if}
+        <a class="sidebar-ext" href={routerUrl.replace(/\/v1$/, '')} target="_blank" rel="noopener noreferrer" title="LLM Router">
+          <span class="side-item-left">
+            <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2"><circle cx="18" cy="5" r="3"/><circle cx="6" cy="12" r="3"/><circle cx="18" cy="19" r="3"/><line x1="8.59" y1="13.51" x2="15.42" y2="17.49"/><line x1="15.41" y1="6.51" x2="8.59" y2="10.49"/></svg>
+            {#if !sidebarCollapsed}<span>LLM Router</span>{/if}
+          </span>
+          {#if !sidebarCollapsed}<span>↗</span>{/if}
         </a>
-        <a class="sidebar-ext" href={researchUrl} target="_blank" rel="noopener noreferrer">
-          <span>Research Hub</span>
-          <span>↗</span>
+        <a class="sidebar-ext" href={researchUrl} target="_blank" rel="noopener noreferrer" title="Research Hub">
+          <span class="side-item-left">
+            <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/></svg>
+            {#if !sidebarCollapsed}<span>Research Hub</span>{/if}
+          </span>
+          {#if !sidebarCollapsed}<span>↗</span>{/if}
         </a>
       </div>
     </div>
 
     <div class="sidebar-bottom">
-      {#if currentUser}
+      {#if !sidebarCollapsed && currentUser}
         <div class="user-chip">
           <div class="user-chip-meta">
             <div class="user-chip-name">@{currentUser.username || 'admin'}</div>
@@ -459,15 +483,41 @@
             {/if}
           </button>
         </div>
+        <button class="btn" style="width:100%" onclick={onSignOut}>Sign Out</button>
+      {:else}
+        <div class="sidebar-collapsed-actions">
+          <button class="icon-btn" onclick={toggleTheme} title="Toggle Theme">
+            {#if theme === 'dark'}
+              <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M4.93 4.93l1.41 1.41m11.32 11.32l1.41 1.41M2 12h2m16 0h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>
+            {:else}
+              <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>
+            {/if}
+          </button>
+          <button class="icon-btn" onclick={onSignOut} title="Sign Out">
+            <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><polyline points="16 17 21 12 16 7"/><line x1="21" y1="12" x2="9" y2="12"/></svg>
+          </button>
+        </div>
       {/if}
-      <button class="btn" style="width:100%" onclick={onSignOut}>Sign Out</button>
     </div>
   </aside>
 
   <!-- Main Workspace Area -->
   <div class="console-content">
     <header class="console-header">
-      <h1>{tabTitles[activeTab]}</h1>
+      <div style="display:flex;align-items:center;gap:10px">
+        <button
+          class="icon-btn sidebar-toggle-btn"
+          onclick={toggleSidebar}
+          title={sidebarCollapsed ? 'Expand sidebar' : 'Collapse sidebar'}
+          aria-label="Toggle sidebar"
+        >
+          <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <rect x="3" y="3" width="18" height="18" rx="2"/>
+            <line x1="9" y1="3" x2="9" y2="21"/>
+          </svg>
+        </button>
+        <h1>{tabTitles[activeTab]}</h1>
+      </div>
       <div style="display:flex;align-items:center;gap:8px">
         <button class="btn btn-sm" onclick={() => copyText(mcpEndpoint, 'hdr-mcp')}>
           {copiedKey === 'hdr-mcp' ? 'Copied MCP URL' : 'Copy MCP URL'}
@@ -628,22 +678,23 @@
               </div>
             </div>
             <div class="card-body">
-              <div class="field-grid">
-                <div>
-                  <label class="field-label" for="e-name">Device ID</label>
-                  <input id="e-name" class="input mono" type="text" bind:value={builderName} />
+              <div class="field">
+                <span class="field-label">Access Mode</span>
+                <div class="mode-segment" role="radiogroup" aria-label="Access Mode">
+                  <button type="button" class="mode-opt" class:active={builderMode === 'readonly'} onclick={() => (builderMode = 'readonly')}>Read Only</button>
+                  <button type="button" class="mode-opt" class:active={builderMode === 'workspace'} onclick={() => (builderMode = 'workspace')}>Workspace</button>
+                  <button type="button" class="mode-opt" class:active={builderMode === 'full'} onclick={() => (builderMode = 'full')}>Full</button>
                 </div>
+              </div>
+
+              <div class="field-grid-2">
                 <div>
-                  <label class="field-label" for="e-mode">Access Mode</label>
-                  <select id="e-mode" class="select" bind:value={builderMode}>
-                    <option value="workspace">workspace (Sandboxed)</option>
-                    <option value="readonly">readonly (Inspect only)</option>
-                    <option value="full">full (Unrestricted)</option>
-                  </select>
+                  <label class="field-label" for="e-name">Machine Name</label>
+                  <input id="e-name" class="input mono" type="text" bind:value={builderName} placeholder="Auto (hostname)" />
                 </div>
                 <div>
                   <label class="field-label" for="e-dir">Directory</label>
-                  <input id="e-dir" class="input mono" type="text" bind:value={builderDir} />
+                  <input id="e-dir" class="input mono" type="text" bind:value={builderDir} placeholder="Auto (default workspace)" />
                 </div>
               </div>
 
