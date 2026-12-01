@@ -27,6 +27,13 @@ fn token_cache_path(device_id: &str) -> PathBuf {
         .join(format!("{device_id}.token"))
 }
 
+pub fn clear_saved_token(device_id: &str) {
+    let cache_file = token_cache_path(device_id);
+    if cache_file.exists() {
+        let _ = std::fs::remove_file(&cache_file);
+    }
+}
+
 /// Obtains a valid device token: from CLI flag, saved cache, or interactive browser pairing flow.
 pub async fn acquire_token(
     hub_ws_url: &str,

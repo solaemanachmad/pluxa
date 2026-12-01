@@ -9,18 +9,25 @@ use std::time::Duration;
 use tokio_tungstenite::{connect_async, tungstenite::Message};
 use tracing::{error, info, warn};
 
+pub enum TunnelExit {
+    Disconnected,
+    AuthRejected,
+}
+
 /// Keeps a persistent outbound WebSocket tunnel from the local PC to the Oracle Cloud Hub.
 /// Automatically reconnects if the internet drops or the Hub restarts.
-pub async fn run_forever(
+/// Returns `TunnelExit::AuthRejected` if the Hub explicitly rejected the device token.
+pub async fn run_until_rejected(
     hub_ws_url: String,
     token: String,
     info: DeviceInfo,
     guard: Guard,
     host: Arc<ModuleHost>,
-) {
+) -> TunnelExit {
     loop {
         match connect_once(&hub_ws_url, &token, &info, &guard, &host).await {
-            Ok(_) => warn!("Disconnected from Hub. Reconnecting in 4s..."),
+            Ok(TunnelExit::AuthRejected) => return TunnelExit::AuthRejected,
+            Ok(TunnelExit::Disconnected) => warn!("Disconnected from Hub. Reconnecting in 4s..."),
             Err(e) => error!("Tunnel connection error: {}. Retrying in 5s...", e),
         }
         tokio::time::sleep(Duration::from_secs(4)).await;
@@ -33,7 +40,7 @@ async fn connect_once(
     info: &DeviceInfo,
     guard: &Guard,
     host: &Arc<ModuleHost>,
-) -> Result<()> {
+) -> Result<TunnelExit> {
     info!("Connecting outbound tunnel to {} ...", hub_ws_url);
     let (ws_stream, _) = connect_async(hub_ws_url).await?;
     let (mut ws_tx, mut ws_rx) = ws_stream.split();
@@ -65,7 +72,7 @@ async fn connect_once(
                             info!("Hub Confirmed: {}", message);
                         } else {
                             error!("Hub Rejected Registration: {}", message);
-                            return Ok(());
+                            return Ok(TunnelExit::AuthRejected);
                         }
                     }
                     Frame::Invoke {
@@ -104,5 +111,5 @@ async fn connect_once(
         }
     }
 
-    Ok(())
+    Ok(TunnelExit::Disconnected)
 }

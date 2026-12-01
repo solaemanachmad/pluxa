@@ -50,20 +50,10 @@ async fn main() -> anyhow::Result<()> {
         guard.workspace.display()
     );
 
-    let token = pair::acquire_token(
-        &args.hub,
-        &device_id,
-        &os,
-        guard.mode,
-        args.token,
-        args.ephemeral,
-    )
-    .await?;
-
     let info = DeviceInfo {
         name: device_id.clone(),
-        device_id,
-        os,
+        device_id: device_id.clone(),
+        os: os.clone(),
         arch,
         hostname,
         mode: guard.mode,
@@ -73,6 +63,34 @@ async fn main() -> anyhow::Result<()> {
         tools: host.all_tools(),
     };
 
-    tunnel::run_forever(args.hub, token, info, guard, host).await;
+    let mut explicit_token = args.token.clone();
+    loop {
+        let token = pair::acquire_token(
+            &args.hub,
+            &device_id,
+            &os,
+            guard.mode,
+            explicit_token.take(),
+            args.ephemeral,
+        )
+        .await?;
+
+        match tunnel::run_until_rejected(
+            args.hub.clone(),
+            token,
+            info.clone(),
+            guard.clone(),
+            host.clone(),
+        )
+        .await
+        {
+            tunnel::TunnelExit::AuthRejected => {
+                tracing::warn!("Clearing rejected device token and starting fresh pairing...");
+                pair::clear_saved_token(&device_id);
+                tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+            }
+            tunnel::TunnelExit::Disconnected => break,
+        }
+    }
     Ok(())
 }

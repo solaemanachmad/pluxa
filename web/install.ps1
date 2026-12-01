@@ -1,6 +1,7 @@
 # Pluxa Zero-Config Agent Launcher (Windows PowerShell)
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
+[Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
 $HubUrl = '__HUB_URL__'
 $WsUrl = $HubUrl -replace '^http', 'ws'
 

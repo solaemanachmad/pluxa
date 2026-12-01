@@ -56,11 +56,13 @@ async fn handle_agent_socket(socket: WebSocket, state: AppState) {
                 let Some(owner_id) =
                     auth::verify_agent_token(&token, &state.db, &state.config.master_token).await
                 else {
+                    warn!("Rejected unauthorized/revoked token for device '{}'", info.device_id);
                     let _ = tx.send(Frame::Registered {
                         ok: false,
                         message: "Unauthorized or revoked device token. Pair device again."
                             .to_string(),
                     });
+                    tokio::time::sleep(std::time::Duration::from_millis(150)).await;
                     break;
                 };
 
