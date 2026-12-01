@@ -46,6 +46,9 @@
   let explorerEntries = $state([]);
   let explorerFileContent = $state('');
   let explorerLoading = $state(false);
+  let fileClipboard = $state(null);
+  let pasteBusy = $state(false);
+  let pasteNotice = $state('');
   let quickCmd = $state('');
   let termLines = $state([]);
   let termHistory = $state([]);
@@ -467,6 +470,52 @@
     loadDirectory(parts.length ? parts.join('/') : '.');
   }
 
+  function entryFullPath(name) {
+    if (!explorerPath || explorerPath === '.') return name;
+    const sep = explorerPath.includes('\\') ? '\\' : '/';
+    const trimmed = explorerPath.endsWith('/') || explorerPath.endsWith('\\')
+      ? explorerPath.slice(0, -1)
+      : explorerPath;
+    return `${trimmed}${sep}${name}`;
+  }
+
+  function copyFileToClipboard(entry, e) {
+    if (e) e.stopPropagation();
+    if (!selectedDevice || entry.type === 'dir') return;
+    fileClipboard = {
+      deviceId: selectedDevice.device_id,
+      deviceName: selectedDevice.name || selectedDevice.device_id,
+      path: entryFullPath(entry.name),
+      fileName: entry.name
+    };
+    pasteNotice = '';
+  }
+
+  async function pasteClipboardHere() {
+    if (!selectedDevice || !fileClipboard || pasteBusy) return;
+    pasteBusy = true;
+    pasteNotice = '';
+    try {
+      const targetPath = entryFullPath(fileClipboard.fileName);
+      const j = await callMcpTool('transfer', {
+        from: fileClipboard.deviceId,
+        source: fileClipboard.path,
+        to: selectedDevice.device_id,
+        target: targetPath
+      });
+      if (j.result?.isError) {
+        pasteNotice = j.result.content?.[0]?.text || 'Transfer failed.';
+      } else {
+        pasteNotice = `Pasted ${fileClipboard.fileName}`;
+        await loadDirectory(explorerPath || '.');
+      }
+    } catch (err) {
+      pasteNotice = `Error: ${err.message}`;
+    } finally {
+      pasteBusy = false;
+    }
+  }
+
   async function openEntry(entry) {
     if (!selectedDevice) return;
     const nextPath = explorerPath === '.' ? entry.name : `${explorerPath}/${entry.name}`;
@@ -734,32 +783,33 @@
   <aside class="sidebar">
     <div class="sidebar-top">
       <div class="sidebar-brand">
-        <button class="brand" onclick={() => navigate('/')} title="Pluxa Home">
-          <span class="brand-mark">P</span>
-          {#if !sidebarCollapsed}<span>pluxa</span>{/if}
-        </button>
-        {#if !sidebarCollapsed}
+        {#if sidebarCollapsed}
+          <button
+            class="brand-expand-btn"
+            onclick={toggleSidebar}
+            title="Expand sidebar"
+            aria-label="Expand sidebar"
+          >
+            <span class="brand-mark brand-mark-idle">P</span>
+            <span class="brand-mark brand-mark-hover">
+              <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="2"/><line x1="9" y1="3" x2="9" y2="21"/><polyline points="14 9 17 12 14 15"/></svg>
+            </span>
+          </button>
+        {:else}
+          <button class="brand" onclick={() => navigate('/')} title="Pluxa Home">
+            <span class="brand-mark">P</span>
+            <span>pluxa</span>
+          </button>
           <button
             class="rail-toggle"
             onclick={toggleSidebar}
             title="Collapse sidebar"
             aria-label="Collapse sidebar"
           >
-            <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="15 18 9 12 15 6"/></svg>
+            <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="2"/><line x1="9" y1="3" x2="9" y2="21"/></svg>
           </button>
         {/if}
       </div>
-
-      {#if sidebarCollapsed}
-        <button
-          class="rail-toggle rail-expand"
-          onclick={toggleSidebar}
-          title="Expand sidebar"
-          aria-label="Expand sidebar"
-        >
-          <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 18 15 12 9 6"/></svg>
-        </button>
-      {/if}
 
       <nav class="side-nav">
         <button class="side-item" class:active={activeTab === 'fleet'} onclick={() => (activeTab = 'fleet')} title="Machines">
@@ -1575,6 +1625,26 @@
             </button>
           </div>
 
+          {#if fileClipboard}
+            <div class="clip-bar">
+              <div class="clip-bar-info">
+                <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="var(--emerald)" stroke-width="2"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
+                <span class="mono">{fileClipboard.deviceName} / {fileClipboard.fileName}</span>
+              </div>
+              <div style="display:flex;align-items:center;gap:6px;flex-shrink:0">
+                <button class="btn btn-sm btn-emerald" onclick={pasteClipboardHere} disabled={pasteBusy}>
+                  {pasteBusy ? 'Pasting…' : 'Paste'}
+                </button>
+                <button class="icon-btn" style="width:26px;height:26px" onclick={() => { fileClipboard = null; pasteNotice = ''; }} title="Clear clipboard">
+                  <svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+                </button>
+              </div>
+            </div>
+          {/if}
+          {#if pasteNotice}
+            <div style="font-size:12px;color:var(--emerald);margin-bottom:8px">{pasteNotice}</div>
+          {/if}
+
           {#if explorerFileContent}
             <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px">
               <button class="btn btn-sm" onclick={() => (explorerFileContent = '')}>← Back</button>
@@ -1588,7 +1658,7 @@
             </div>
             <pre class="terminal-box" style="max-height:calc(100vh - 230px)">{explorerFileContent}</pre>
           {:else}
-            <div class="file-list" style="max-height:calc(100vh - 210px)">
+            <div class="file-list" style="max-height:calc(100vh - 245px)">
               {#if explorerEntries.length === 0}
                 <div style="color:var(--text-muted);font-size:12.5px;padding:16px;text-align:center">Empty directory.</div>
               {:else}
@@ -1602,7 +1672,23 @@
                       {/if}
                       <span>{entry.name}</span>
                     </span>
-                    <span style="color:var(--text-muted);font-size:11.5px">{entry.type === 'dir' ? '' : `${entry.size} B`}</span>
+                    <span class="file-item-right">
+                      <span style="color:var(--text-muted);font-size:11.5px">{entry.type === 'dir' ? '' : `${entry.size} B`}</span>
+                      {#if entry.type !== 'dir'}
+                        <button
+                          class="file-copy-btn"
+                          class:copied={fileClipboard?.deviceId === selectedDevice?.device_id && fileClipboard?.fileName === entry.name}
+                          onclick={(e) => copyFileToClipboard(entry, e)}
+                          title="Copy file to paste on another machine"
+                        >
+                          {#if fileClipboard?.deviceId === selectedDevice?.device_id && fileClipboard?.fileName === entry.name}
+                            <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="var(--emerald)" stroke-width="2.5"><polyline points="20 6 9 17 4 12"/></svg>
+                          {:else}
+                            <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
+                          {/if}
+                        </button>
+                      {/if}
+                    </span>
                   </div>
                 {/each}
               {/if}
