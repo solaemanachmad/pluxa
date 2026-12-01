@@ -67,6 +67,9 @@ services:
     image: ghcr.io/decolua/9router:latest
     container_name: pluxa-router
     restart: unless-stopped
+    environment:
+      - INITIAL_PASSWORD=${ROUTER_PASS:-}
+      - TRUST_PROXY=true
     expose:
       - "20128"
     ports:
