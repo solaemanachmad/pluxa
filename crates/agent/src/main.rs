@@ -61,6 +61,7 @@ async fn main() -> anyhow::Result<()> {
     .await?;
 
     let info = DeviceInfo {
+        name: device_id.clone(),
         device_id,
         os,
         arch,

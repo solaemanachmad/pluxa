@@ -82,6 +82,12 @@ pub struct RevokeRequest {
     pub device_id: String,
 }
 
+#[derive(Debug, Deserialize)]
+pub struct RenameRequest {
+    pub device_id: String,
+    pub name: String,
+}
+
 /// Register a new Email + Password account (`POST /api/auth/register`).
 /// The first registered account automatically becomes `admin`.
 pub async fn register_user(
@@ -681,6 +687,52 @@ pub async fn revoke_device(
             Json(json!({ "ok": false, "error": e.to_string() })),
         ),
     }
+}
+
+/// Renames a machine's display name / alias without changing its underlying hostname or token.
+pub async fn rename_device(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(req): Json<RenameRequest>,
+) -> impl IntoResponse {
+    let Some(principal) =
+        auth::resolve_principal(&headers, &state.db, &state.config.master_token).await
+    else {
+        return (
+            StatusCode::UNAUTHORIZED,
+            Json(json!({ "ok": false, "error": "Unauthorized" })),
+        );
+    };
+
+    let clean = req.name.trim();
+    if clean.is_empty() || clean.len() > 64 {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "ok": false, "error": "Name must be between 1 and 64 characters." })),
+        );
+    }
+
+    let db_updated = state
+        .db
+        .rename_device(&principal.user_id, &req.device_id, clean, principal.is_admin())
+        .await
+        .unwrap_or(0);
+    let live_updated = state
+        .registry
+        .rename(&principal.user_id, principal.is_admin(), &req.device_id, clean)
+        .await;
+
+    if db_updated == 0 && !live_updated {
+        return (
+            StatusCode::NOT_FOUND,
+            Json(json!({ "ok": false, "error": "Device not found or access denied." })),
+        );
+    }
+
+    (
+        StatusCode::OK,
+        Json(json!({ "ok": true, "device_id": req.device_id, "name": clean })),
+    )
 }
 
 /// Returns recent audit logs for the authenticated user (`GET /api/audit`).

@@ -32,6 +32,7 @@ pub struct SessionInfo {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PairedDevice {
     pub device_id: String,
+    pub name: String,
     pub user_id: String,
     pub os: String,
     pub mode: String,
@@ -135,6 +136,7 @@ impl Db {
             r#"ALTER TABLE users ADD COLUMN IF NOT EXISTS email_verified BOOLEAN NOT NULL DEFAULT FALSE"#,
             r#"ALTER TABLE users ADD COLUMN IF NOT EXISTS otp_hash TEXT"#,
             r#"ALTER TABLE users ADD COLUMN IF NOT EXISTS otp_expires TIMESTAMPTZ"#,
+            r#"ALTER TABLE devices ADD COLUMN IF NOT EXISTS name TEXT NOT NULL DEFAULT ''"#,
         ];
 
         for sql in stmts {
@@ -417,16 +419,56 @@ impl Db {
     ) -> Result<()> {
         let hashed = token_hash(raw_token);
         sqlx::query(
-            "INSERT INTO devices (token, user_id, device_id, os, mode) VALUES ($1, $2, $3, $4, $5)",
+            "INSERT INTO devices (token, user_id, device_id, name, os, mode) VALUES ($1, $2, $3, $4, $5, $6)",
         )
         .bind(&hashed)
         .bind(user_id)
+        .bind(device_id)
         .bind(device_id)
         .bind(os)
         .bind(mode)
         .execute(&self.pool)
         .await?;
         Ok(())
+    }
+
+    pub async fn get_device_name(&self, device_id: &str) -> Option<String> {
+        let row = sqlx::query(
+            "SELECT name FROM devices WHERE device_id = $1 AND revoked = FALSE ORDER BY last_seen DESC LIMIT 1",
+        )
+        .bind(device_id)
+        .fetch_optional(&self.pool)
+        .await
+        .ok()
+        .flatten()?;
+        let name: String = row.get("name");
+        if name.trim().is_empty() { None } else { Some(name) }
+    }
+
+    pub async fn rename_device(
+        &self,
+        user_id: &str,
+        device_id: &str,
+        new_name: &str,
+        is_admin: bool,
+    ) -> Result<u64> {
+        let res = if is_admin {
+            sqlx::query("UPDATE devices SET name = $1 WHERE device_id = $2 AND revoked = FALSE")
+                .bind(new_name)
+                .bind(device_id)
+                .execute(&self.pool)
+                .await?
+        } else {
+            sqlx::query(
+                "UPDATE devices SET name = $1 WHERE device_id = $2 AND user_id = $3 AND revoked = FALSE",
+            )
+            .bind(new_name)
+            .bind(device_id)
+            .bind(user_id)
+            .execute(&self.pool)
+            .await?
+        };
+        Ok(res.rows_affected())
     }
 
     /// Returns `Some((user_id, device_id))` if the device token is valid and not revoked.
@@ -448,14 +490,14 @@ impl Db {
     pub async fn list_paired_devices(&self, user_id: &str, is_admin: bool) -> Result<Vec<PairedDevice>> {
         let rows = if is_admin {
             sqlx::query(
-                "SELECT device_id, user_id, os, mode, revoked, created_at, last_seen
+                "SELECT device_id, CASE WHEN name <> '' THEN name ELSE device_id END AS name, user_id, os, mode, revoked, created_at, last_seen
                  FROM devices WHERE revoked = FALSE ORDER BY last_seen DESC",
             )
             .fetch_all(&self.pool)
             .await?
         } else {
             sqlx::query(
-                "SELECT device_id, user_id, os, mode, revoked, created_at, last_seen
+                "SELECT device_id, CASE WHEN name <> '' THEN name ELSE device_id END AS name, user_id, os, mode, revoked, created_at, last_seen
                  FROM devices WHERE user_id = $1 AND revoked = FALSE ORDER BY last_seen DESC",
             )
             .bind(user_id)
@@ -467,6 +509,7 @@ impl Db {
             .into_iter()
             .map(|r| PairedDevice {
                 device_id: r.get("device_id"),
+                name: r.get("name"),
                 user_id: r.get("user_id"),
                 os: r.get("os"),
                 mode: r.get("mode"),

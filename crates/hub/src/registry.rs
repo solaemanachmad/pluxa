@@ -53,6 +53,23 @@ impl Registry {
             .collect()
     }
 
+    pub async fn rename(
+        &self,
+        user_id: &str,
+        is_admin: bool,
+        device_id: &str,
+        new_name: &str,
+    ) -> bool {
+        let mut devices = self.devices.write().await;
+        if let Some(dev) = devices.get_mut(device_id) {
+            if dev.owner_id == user_id || (is_admin && dev.owner_id == "system") {
+                dev.info.name = new_name.to_string();
+                return true;
+            }
+        }
+        false
+    }
+
     /// Dispatches a tool call to a specific PC agent after verifying ownership isolation.
     pub async fn invoke_on_device(
         &self,
@@ -65,12 +82,20 @@ impl Registry {
     ) -> Result<(bool, Value)> {
         let tx = {
             let devices = self.devices.read().await;
-            let dev = devices.get(device_id).ok_or_else(|| {
-                anyhow!(
-                    "Device '{}' is not currently connected. Call 'list_devices' to check online machines.",
-                    device_id
-                )
-            })?;
+            let dev = devices
+                .get(device_id)
+                .or_else(|| {
+                    devices.values().find(|d| {
+                        (d.owner_id == user_id || (is_admin && d.owner_id == "system"))
+                            && d.info.name.eq_ignore_ascii_case(device_id)
+                    })
+                })
+                .ok_or_else(|| {
+                    anyhow!(
+                        "Device '{}' is not currently connected. Call 'list_devices' to check online machines.",
+                        device_id
+                    )
+                })?;
             let allowed = dev.owner_id == user_id || (is_admin && dev.owner_id == "system");
             if !allowed {
                 return Err(anyhow!(

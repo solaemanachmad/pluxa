@@ -7,6 +7,8 @@ use serde_json::Value;
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DeviceInfo {
     pub device_id: String,
+    #[serde(default)]
+    pub name: String,
     pub os: String,
     pub arch: String,
     pub hostname: String,

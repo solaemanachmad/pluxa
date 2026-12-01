@@ -86,6 +86,7 @@ async fn main() -> anyhow::Result<()> {
         .route("/api/pair/request", post(portal::request_pair))
         .route("/api/pair/poll/:code", get(portal::poll_pair))
         .route("/api/pair/approve", post(portal::approve_pair))
+        .route("/api/devices/rename", post(portal::rename_device))
         .route("/api/devices/revoke", post(portal::revoke_device))
         .route("/api/audit", get(portal::audit_logs))
         // MCP OAuth 2.0 + PKCE + Dynamic Client Registration (ChatGPT & Claude.ai Web)

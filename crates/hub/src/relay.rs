@@ -52,7 +52,7 @@ async fn handle_agent_socket(socket: WebSocket, state: AppState) {
         };
 
         match frame {
-            Frame::Register { token, info } => {
+            Frame::Register { token, mut info } => {
                 let Some(owner_id) =
                     auth::verify_agent_token(&token, &state.db, &state.config.master_token).await
                 else {
@@ -65,9 +65,15 @@ async fn handle_agent_socket(socket: WebSocket, state: AppState) {
                 };
 
                 let dev_id = info.device_id.clone();
+                if let Some(saved_name) = state.db.get_device_name(&dev_id).await {
+                    info.name = saved_name;
+                } else if info.name.trim().is_empty() {
+                    info.name = dev_id.clone();
+                }
+
                 info!(
-                    "Device registered: '{}' owner='{}' ({}/{}, mode: {:?}, container: {})",
-                    dev_id, owner_id, info.os, info.arch, info.mode, info.container
+                    "Device registered: '{}' (name='{}') owner='{}' ({}/{}, mode: {:?}, container: {})",
+                    dev_id, info.name, owner_id, info.os, info.arch, info.mode, info.container
                 );
                 state.registry.register(owner_id, info, tx.clone()).await;
                 registered_device_id = Some(dev_id.clone());
