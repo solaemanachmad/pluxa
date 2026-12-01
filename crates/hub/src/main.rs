@@ -54,8 +54,12 @@ async fn main() -> anyhow::Result<()> {
     };
 
     let app = Router::new()
-        // Portal UI & Zero-Config Bootstrap Endpoints
+        // Portal SPA Routes & Zero-Config Bootstrap Endpoints
         .route("/", get(portal::index_page))
+        .route("/login", get(portal::index_page))
+        .route("/signup", get(portal::index_page))
+        .route("/forgot", get(portal::index_page))
+        .route("/console", get(portal::index_page))
         .route("/style.css", get(portal::style_css))
         .route("/app.js", get(portal::app_js))
         .route("/win", get(portal::install_ps1))
