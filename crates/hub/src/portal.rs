@@ -1019,6 +1019,7 @@ pub struct InstallQuery {
     pub mode: Option<String>,
     pub dir: Option<String>,
     pub ephemeral: Option<String>,
+    pub update: Option<String>,
 }
 
 fn sanitize_name(v: Option<&str>) -> String {
@@ -1052,12 +1053,14 @@ fn sanitize_dir(v: Option<&str>) -> String {
 
 fn render_install(template: &str, hub_url: &str, q: &InstallQuery) -> String {
     let eph = matches!(q.ephemeral.as_deref().map(str::trim), Some("1" | "true"));
+    let upd = matches!(q.update.as_deref().map(str::trim), Some("1" | "true"));
     template
         .replace("__HUB_URL__", hub_url)
         .replace("__NAME__", &sanitize_name(q.name.as_deref()))
         .replace("__MODE__", sanitize_mode(q.mode.as_deref()))
         .replace("__DIR__", &sanitize_dir(q.dir.as_deref()))
         .replace("__EPHEMERAL__", if eph { "1" } else { "" })
+        .replace("__UPDATE__", if upd { "1" } else { "" })
 }
 
 pub async fn install_ps1(

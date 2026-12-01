@@ -9,7 +9,8 @@ $BinDir = Join-Path $env:LOCALAPPDATA 'Pluxa\bin'
 New-Item -ItemType Directory -Force -Path $BinDir | Out-Null
 $AgentExe = Join-Path $BinDir 'agent.exe'
 
-if (-not (Test-Path -LiteralPath $AgentExe) -or $env:PLUXA_UPDATE -eq '1') {
+$QueryUpdate = '__UPDATE__'
+if (-not (Test-Path -LiteralPath $AgentExe) -or $QueryUpdate -eq '1' -or $env:PLUXA_UPDATE -eq '1') {
     Write-Host "[Pluxa] Downloading Windows Agent from $HubUrl/bin/agent.exe ..." -ForegroundColor Cyan
     Invoke-WebRequest -UseBasicParsing -Uri "$HubUrl/bin/agent.exe" -OutFile $AgentExe
 }

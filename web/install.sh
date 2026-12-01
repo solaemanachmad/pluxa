@@ -8,7 +8,8 @@ BIN_DIR="${XDG_DATA_HOME:-$HOME/.local/share}/pluxa/bin"
 mkdir -p "$BIN_DIR"
 AGENT_BIN="$BIN_DIR/agent"
 
-if [ ! -x "$AGENT_BIN" ] || [ "${PLUXA_UPDATE:-0}" = "1" ]; then
+Q_UPDATE='__UPDATE__'
+if [ ! -x "$AGENT_BIN" ] || [ "$Q_UPDATE" = "1" ] || [ "${PLUXA_UPDATE:-0}" = "1" ]; then
     echo "[Pluxa] Downloading Agent binary from $HUB_URL/bin/agent-linux ..."
     curl -fsSL "$HUB_URL/bin/agent-linux" -o "$AGENT_BIN"
     chmod +x "$AGENT_BIN"

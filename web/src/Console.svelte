@@ -785,15 +785,12 @@
       <div class="sidebar-brand">
         {#if sidebarCollapsed}
           <button
-            class="brand-expand-btn"
+            class="rail-toggle"
             onclick={toggleSidebar}
             title="Expand sidebar"
             aria-label="Expand sidebar"
           >
-            <span class="brand-mark brand-mark-idle">P</span>
-            <span class="brand-mark brand-mark-hover">
-              <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="2"/><line x1="9" y1="3" x2="9" y2="21"/><polyline points="14 9 17 12 14 15"/></svg>
-            </span>
+            <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 18 15 12 9 6"/></svg>
           </button>
         {:else}
           <button class="brand" onclick={() => navigate('/')} title="Pluxa Home">
@@ -806,7 +803,7 @@
             title="Collapse sidebar"
             aria-label="Collapse sidebar"
           >
-            <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="2"/><line x1="9" y1="3" x2="9" y2="21"/></svg>
+            <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="15 18 9 12 15 6"/></svg>
           </button>
         {/if}
       </div>
