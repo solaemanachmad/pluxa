@@ -3,19 +3,30 @@
 
   let theme = $state('dark');
   let authenticated = $state(false);
-  let masterToken = $state('');
+  let sessionToken = $state('');
+  let currentUser = $state(null);
+  let openSignup = $state(true);
+
+  // Email / Password auth form state
+  let authMode = $state('login'); // 'login' | 'register'
+  let email = $state('');
+  let password = $state('');
   let loginError = $state('');
   let authLoading = $state(false);
 
+  // Navigation & Fleet state
   let activeTab = $state('fleet');
   let hubOnline = $state(true);
-  let version = $state('0.1.0');
+  let version = $state('0.2.0');
   let mcpEndpoint = $state('https://pluxa.tech/mcp');
   let routerUrl = $state('https://router.pluxa.tech/v1');
+  let researchUrl = $state('https://research.pluxa.tech');
   let devices = $state([]);
+  let pairedDevices = $state([]);
   let pendingPairs = $state([]);
+  let auditLogs = $state([]);
 
-  // Platform icon selector ('windows' | 'linux' | 'macos' | 'docker')
+  // Platform icon selector
   let selectedOs = $state('windows');
   let enrollOs = $state('windows');
 
@@ -26,7 +37,7 @@
   let explorerEntries = $state([]);
   let explorerFileContent = $state('');
   let explorerLoading = $state(false);
-  let quickCmd = $state('uname -a');
+  let quickCmd = $state('hostname');
   let quickShellOut = $state('// Select a machine and run a command.');
   let quickShellLoading = $state(false);
 
@@ -75,6 +86,23 @@
     return `PLUXA_NAME='${n}' PLUXA_MODE='${m}' PLUXA_DIR='${d}'${ephSh} sh -c "$(curl -fsSL ${baseUrl}/sh)"`;
   });
 
+  let mcpConfigSnippet = $derived(
+    JSON.stringify(
+      {
+        mcpServers: {
+          pluxa: {
+            url: mcpEndpoint,
+            headers: {
+              Authorization: `Bearer ${sessionToken || '<YOUR_TOKEN>'}`
+            }
+          }
+        }
+      },
+      null,
+      2
+    )
+  );
+
   function applyTheme(next) {
     theme = next;
     document.documentElement.setAttribute('data-theme', next);
@@ -86,20 +114,24 @@
   }
 
   async function fetchStatus(tokenToUse) {
-    const tok = (tokenToUse !== undefined ? tokenToUse : masterToken).trim();
-    const headers = tok ? { 'x-pluxa-token': tok } : {};
+    const tok = (tokenToUse !== undefined ? tokenToUse : sessionToken).trim();
+    const headers = tok ? { Authorization: `Bearer ${tok}` } : {};
     try {
       const r = await fetch('/api/status', { cache: 'no-store', headers });
       const j = await r.json();
       if (!r.ok || !j.ok) throw new Error('Offline');
       hubOnline = true;
-      version = j.version || '0.1.0';
+      version = j.version || '0.2.0';
       if (j.mcp_endpoint) mcpEndpoint = j.mcp_endpoint;
       if (j.nine_router_url) routerUrl = j.nine_router_url;
+      if (j.research_url) researchUrl = j.research_url;
+      if (typeof j.open_signup === 'boolean') openSignup = j.open_signup;
 
       if (j.authenticated) {
         authenticated = true;
+        currentUser = j.user || null;
         devices = j.online_devices || [];
+        pairedDevices = j.paired_devices || [];
         pendingPairs = j.pending_pairs || [];
         if (!playDevice && devices.length > 0) {
           playDevice = devices[0].device_id;
@@ -111,7 +143,9 @@
         return true;
       } else {
         authenticated = false;
+        currentUser = null;
         devices = [];
+        pairedDevices = [];
         pendingPairs = [];
         return false;
       }
@@ -121,46 +155,88 @@
     }
   }
 
-  async function handleSignIn(e) {
-    if (e) e.preventDefault();
-    loginError = '';
-    if (!masterToken.trim()) {
-      loginError = 'Please enter your token.';
-      return;
-    }
-    authLoading = true;
-    const ok = await fetchStatus(masterToken);
-    authLoading = false;
-    if (ok) {
-      sessionStorage.setItem('pluxa_token', masterToken.trim());
-      if (devices.length > 0 && !selectedDevice) {
-        selectMachine(devices[0]);
-      }
-    } else {
-      loginError = 'Invalid token. Access denied.';
+  async function fetchAuditLogs() {
+    if (!authenticated || !sessionToken) return;
+    try {
+      const r = await fetch('/api/audit', {
+        cache: 'no-store',
+        headers: { Authorization: `Bearer ${sessionToken}` }
+      });
+      const j = await r.json();
+      if (r.ok && j.ok) auditLogs = j.logs || [];
+    } catch {
+      // ignore transient error
     }
   }
 
-  function handleSignOut() {
-    masterToken = '';
+  async function handleAuthSubmit(e) {
+    if (e) e.preventDefault();
+    loginError = '';
+    if (!email.trim() || !password) {
+      loginError = 'Enter both email and password.';
+      return;
+    }
+    authLoading = true;
+    const endpoint = authMode === 'register' ? '/api/auth/register' : '/api/auth/login';
+    try {
+      const r = await fetch(endpoint, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ email: email.trim(), password })
+      });
+      const j = await r.json();
+      if (r.ok && j.ok && j.token) {
+        sessionToken = j.token;
+        localStorage.setItem('pluxa_session', j.token);
+        password = '';
+        await fetchStatus(j.token);
+        await fetchAuditLogs();
+      } else {
+        loginError = j.error || 'Authentication failed.';
+      }
+    } catch (err) {
+      loginError = `Network error: ${err.message}`;
+    } finally {
+      authLoading = false;
+    }
+  }
+
+  async function handleSignOut() {
+    if (sessionToken) {
+      try {
+        await fetch('/api/auth/logout', {
+          method: 'POST',
+          headers: { Authorization: `Bearer ${sessionToken}` }
+        });
+      } catch {}
+    }
+    sessionToken = '';
     authenticated = false;
+    currentUser = null;
     selectedDevice = null;
     devices = [];
+    pairedDevices = [];
     pendingPairs = [];
-    sessionStorage.removeItem('pluxa_token');
+    auditLogs = [];
+    localStorage.removeItem('pluxa_session');
   }
 
   onMount(() => {
     const savedTheme = localStorage.getItem('pluxa_theme') || 'dark';
     applyTheme(savedTheme);
 
-    const savedTok = sessionStorage.getItem('pluxa_token');
+    const savedTok = localStorage.getItem('pluxa_session');
     if (savedTok) {
-      masterToken = savedTok;
+      sessionToken = savedTok;
     }
-    fetchStatus(savedTok || '');
+    fetchStatus(savedTok || '').then(ok => {
+      if (ok) fetchAuditLogs();
+    });
 
-    const timer = setInterval(() => fetchStatus(), 3500);
+    const timer = setInterval(() => {
+      fetchStatus();
+      if (activeTab === 'audit') fetchAuditLogs();
+    }, 3500);
     return () => clearInterval(timer);
   });
 
@@ -181,7 +257,7 @@
       method: 'POST',
       headers: {
         'content-type': 'application/json',
-        'x-pluxa-token': masterToken.trim()
+        Authorization: `Bearer ${sessionToken.trim()}`
       },
       body: JSON.stringify({
         jsonrpc: '2.0',
@@ -196,6 +272,7 @@
   async function selectMachine(device) {
     selectedDevice = device;
     playDevice = device.device_id;
+    quickCmd = device.os === 'windows' ? 'dir' : 'uname -a';
     explorerPath = '.';
     explorerFileContent = '';
     await loadDirectory('.');
@@ -282,13 +359,13 @@
         method: 'POST',
         headers: {
           'content-type': 'application/json',
-          'x-pluxa-token': masterToken.trim()
+          Authorization: `Bearer ${sessionToken.trim()}`
         },
         body: JSON.stringify({ code })
       });
       const j = await r.json();
       if (r.ok && j.ok) {
-        pairNotice = `Approved ${j.device_id} (${j.code}).`;
+        pairNotice = `Approved ${j.device_id} (${j.code}). Saved permanently to PostgreSQL.`;
         pairCode = '';
         fetchStatus();
       } else {
@@ -297,6 +374,25 @@
     } catch (e) {
       pairNotice = `Network error: ${e.message}`;
     }
+  }
+
+  async function revokeDevice(deviceId) {
+    try {
+      const r = await fetch('/api/devices/revoke', {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          Authorization: `Bearer ${sessionToken.trim()}`
+        },
+        body: JSON.stringify({ device_id: deviceId })
+      });
+      if (r.ok) {
+        if (selectedDevice && selectedDevice.device_id === deviceId) {
+          selectedDevice = null;
+        }
+        fetchStatus();
+      }
+    } catch {}
   }
 
   async function runConsoleTool() {
@@ -332,6 +428,7 @@
       } else {
         playOutput = JSON.stringify(j, null, 2);
       }
+      fetchAuditLogs();
     } catch (e) {
       playOutput = `// Request failed\n${e.message}`;
     } finally {
@@ -364,6 +461,16 @@
           <button class="nav-btn" class:active={activeTab === 'console'} onclick={() => (activeTab = 'console')}>
             Console
           </button>
+          <button
+            class="nav-btn"
+            class:active={activeTab === 'audit'}
+            onclick={() => {
+              activeTab = 'audit';
+              fetchAuditLogs();
+            }}
+          >
+            Activity
+          </button>
         </nav>
       {/if}
     </div>
@@ -379,7 +486,10 @@
       </button>
 
       {#if authenticated}
-        <button class="btn" onclick={handleSignOut}>Lock</button>
+        {#if currentUser}
+          <span class="badge desktop-nav">{currentUser.email}</span>
+        {/if}
+        <button class="btn" onclick={handleSignOut}>Sign Out</button>
       {/if}
     </div>
   </div>
@@ -393,9 +503,9 @@
         <div>
           <span class="badge emerald">REMOTE WORKSPACE</span>
           <h1>Control any machine from your AI conversation.</h1>
-          <p>Connect workstations, lab computers, and containers in one command. Protected by device pairing and directory sandboxing.</p>
+          <p>Connect workstations, lab computers, and containers in one command. Protected by per-user accounts, OAuth 2.0, and directory sandboxing.</p>
 
-          <!-- Clean Visual Topology (Zero jargon) -->
+          <!-- Clean Visual Topology -->
           <div class="topology">
             <div class="topo-row">
               <div class="topo-node">
@@ -414,7 +524,7 @@
         </div>
 
         <div>
-          <!-- Clean OS Logo Bar (Windows, Linux, macOS, Docker) -->
+          <!-- OS Logo Selector Bar -->
           <div class="os-bar">
             <button
               class="os-logo-btn"
@@ -475,21 +585,64 @@
         </div>
       </div>
 
-      <!-- Clean Sign-In Card -->
+      <!-- Production Email Sign-In / Register Card -->
       <div class="auth-card">
-        <h2>Sign In</h2>
-        <p>Enter your token to access connected machines and live console.</p>
+        <div style="display:flex;gap:8px;margin-bottom:18px">
+          <button
+            class="btn"
+            class:btn-primary={authMode === 'login'}
+            onclick={() => {
+              authMode = 'login';
+              loginError = '';
+            }}
+          >
+            Sign In
+          </button>
+          {#if openSignup}
+            <button
+              class="btn"
+              class:btn-primary={authMode === 'register'}
+              onclick={() => {
+                authMode = 'register';
+                loginError = '';
+              }}
+            >
+              Create Account
+            </button>
+          {/if}
+        </div>
 
-        <form onsubmit={handleSignIn}>
+        <h2>{authMode === 'register' ? 'Create Account' : 'Sign In'}</h2>
+        <p>
+          {authMode === 'register'
+            ? 'Register your email to manage private machines and connect AI assistants via OAuth 2.0.'
+            : 'Sign in with your email to access your private fleet and console.'}
+        </p>
+
+        <form onsubmit={handleAuthSubmit}>
           <div class="field">
-            <label class="field-label" for="login-token">Token</label>
+            <label class="field-label" for="auth-email">Email</label>
             <input
-              id="login-token"
-              class="input mono"
+              id="auth-email"
+              class="input"
+              type="email"
+              required
+              bind:value={email}
+              placeholder="you@example.com"
+              autocomplete="email"
+            />
+          </div>
+
+          <div class="field">
+            <label class="field-label" for="auth-pass">Password</label>
+            <input
+              id="auth-pass"
+              class="input"
               type="password"
-              bind:value={masterToken}
-              placeholder="••••••••••••••••"
-              autocomplete="current-password"
+              required
+              bind:value={password}
+              placeholder={authMode === 'register' ? 'Minimum 8 characters' : '••••••••'}
+              autocomplete={authMode === 'register' ? 'new-password' : 'current-password'}
             />
           </div>
 
@@ -498,12 +651,12 @@
           {/if}
 
           <button class="btn btn-primary" type="submit" style="width:100%;padding:10px" disabled={authLoading}>
-            {authLoading ? 'Verifying…' : 'Continue →'}
+            {authLoading ? 'Please wait…' : authMode === 'register' ? 'Create Account →' : 'Sign In →'}
           </button>
         </form>
 
-        <div style="margin-top:24px;padding-top:16px;border-top:1px solid var(--border);display:flex;justify-content:space-between;font-size:12px;color:var(--text-muted)">
-          <span>Endpoint</span>
+        <div style="margin-top:22px;padding-top:14px;border-top:1px solid var(--border);display:flex;justify-content:space-between;font-size:12px;color:var(--text-muted)">
+          <span>MCP OAuth 2.0</span>
           <span class="mono">{mcpEndpoint}</span>
         </div>
       </div>
@@ -515,7 +668,7 @@
     <div class="endpoint-strip">
       <div class="strip-card">
         <div class="strip-meta">
-          <span class="strip-label">MCP Endpoint</span>
+          <span class="strip-label">MCP Endpoint (OAuth 2.0 + Bearer)</span>
           <span class="strip-val">{mcpEndpoint}</span>
         </div>
         <button class="btn" onclick={() => copyText(mcpEndpoint, 'mcp')}>
@@ -535,10 +688,12 @@
 
       <div class="strip-card">
         <div class="strip-meta">
-          <span class="strip-label">Agent Relay</span>
-          <span class="strip-val">{wsUrl}</span>
+          <span class="strip-label">Research Hub</span>
+          <span class="strip-val">{researchUrl}</span>
         </div>
-        <button class="btn" onclick={() => (activeTab = 'enroll')}>+ Enroll</button>
+        <a class="btn" href={researchUrl} target="_blank" rel="noopener noreferrer" style="text-decoration:none">
+          Open ↗
+        </a>
       </div>
     </div>
 
@@ -547,7 +702,7 @@
         <div class="card">
           <div class="card-head">
             <div>
-              <h2>Machines ({devices.length})</h2>
+              <h2>Online Machines ({devices.length})</h2>
               <p>Select a machine to browse files or run terminal commands.</p>
             </div>
             <button class="btn" onclick={() => fetchStatus()}>Refresh</button>
@@ -555,7 +710,7 @@
 
           {#if devices.length === 0}
             <div style="padding:36px 20px;text-align:center;color:var(--text-secondary)">
-              <strong>No machines connected</strong>
+              <strong>No machines online</strong>
               <p style="margin:4px 0 0;font-size:12.5px">Open the Enroll tab to connect a machine.</p>
             </div>
           {:else}
@@ -590,6 +745,27 @@
               {/each}
             </div>
           {/if}
+
+          {#if pairedDevices.length > 0}
+            <div style="border-top:1px solid var(--border);padding:14px 18px">
+              <span class="field-label">Saved Paired Devices (PostgreSQL)</span>
+              {#each pairedDevices as pd (pd.device_id + pd.created_at)}
+                <div style="display:flex;justify-content:space-between;align-items:center;padding:8px 0;border-bottom:1px solid var(--border)">
+                  <div>
+                    <strong style="font-size:13px">{pd.device_id}</strong>
+                    <span class="badge" style="margin-left:6px">{pd.os} · {pd.mode}</span>
+                  </div>
+                  <button
+                    class="btn"
+                    style="color:var(--red);border-color:rgba(239,68,68,0.3)"
+                    onclick={() => revokeDevice(pd.device_id)}
+                  >
+                    Revoke
+                  </button>
+                </div>
+              {/each}
+            </div>
+          {/if}
         </div>
 
         {#if selectedDevice}
@@ -607,7 +783,7 @@
                 Files
               </button>
               <button class="insp-tab" class:active={inspectorTab === 'shell'} onclick={() => (inspectorTab = 'shell')}>
-                Terminal
+                Terminal ({selectedDevice.os === 'windows' ? 'PowerShell' : 'Shell'})
               </button>
             </div>
 
@@ -657,7 +833,7 @@
                     class="input mono"
                     type="text"
                     bind:value={quickCmd}
-                    placeholder="Enter command…"
+                    placeholder={selectedDevice.os === 'windows' ? 'dir, whoami, hostname…' : 'uname -a, ls -la…'}
                   />
                   <button class="btn btn-primary" type="submit" disabled={quickShellLoading}>
                     {quickShellLoading ? 'Running…' : 'Run'}
@@ -709,13 +885,13 @@
 
             <div class="field">
               <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px">
-                <span class="field-label" style="margin:0">One-Liner Command (Auto-downloads &amp; runs agent)</span>
+                <span class="field-label" style="margin:0">One-Liner Command</span>
                 <div class="os-bar" style="margin:0">
                   <button
                     class="os-logo-btn"
                     class:active={enrollOs === 'windows'}
                     onclick={() => (enrollOs = 'windows')}
-                    title="Windows PowerShell"
+                    title="Windows"
                   >
                     <svg viewBox="0 0 24 24" width="15" height="15" fill="currentColor">
                       <path d="M3 5.3v6.35h7.25V4.3L3 5.3zm0 13.4l7.25 1V12.4H3v6.3zm8.1 1.12L21 21.2v-8.8h-9.9v7.42zm0-15.64v7.47H21V2.8l-9.9 1.38z"/>
@@ -845,6 +1021,16 @@
             <button class="btn btn-primary" onclick={runConsoleTool} disabled={playLoading}>
               {playLoading ? 'Running…' : `Run ${playTool}`}
             </button>
+
+            <div style="margin-top:22px;padding-top:16px;border-top:1px solid var(--border)">
+              <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px">
+                <span class="field-label" style="margin:0">Personal MCP Client Config (mcp.json)</span>
+                <button class="btn" onclick={() => copyText(mcpConfigSnippet, 'mcp-json')}>
+                  {copiedKey === 'mcp-json' ? 'Copied' : 'Copy JSON'}
+                </button>
+              </div>
+              <pre class="terminal-box" style="min-height:110px">{mcpConfigSnippet}</pre>
+            </div>
           </div>
         </div>
 
@@ -861,12 +1047,61 @@
         </div>
       </div>
     {/if}
+
+    {#if activeTab === 'audit'}
+      <div class="card">
+        <div class="card-head">
+          <div>
+            <h2>Audit Log</h2>
+            <p>Recent MCP tool executions recorded in PostgreSQL.</p>
+          </div>
+          <button class="btn" onclick={fetchAuditLogs}>Refresh</button>
+        </div>
+
+        {#if auditLogs.length === 0}
+          <div style="padding:32px;text-align:center;color:var(--text-muted)">
+            No tool executions recorded yet.
+          </div>
+        {:else}
+          <div class="card-body" style="padding:0;overflow-x:auto">
+            <table style="width:100%;border-collapse:collapse;text-align:left">
+              <thead>
+                <tr style="border-bottom:1px solid var(--border);font-size:11px;color:var(--text-muted);text-transform:uppercase">
+                  <th style="padding:10px 16px">Time</th>
+                  <th style="padding:10px 16px">Machine</th>
+                  <th style="padding:10px 16px">Tool</th>
+                  <th style="padding:10px 16px">Status</th>
+                  <th style="padding:10px 16px">Latency</th>
+                </tr>
+              </thead>
+              <tbody>
+                {#each auditLogs as log (log.id)}
+                  <tr style="border-bottom:1px solid var(--border);font-size:12.5px">
+                    <td class="mono" style="padding:10px 16px;color:var(--text-muted)">
+                      {new Date(log.created_at).toLocaleString()}
+                    </td>
+                    <td class="mono" style="padding:10px 16px">{log.device_id}</td>
+                    <td class="mono" style="padding:10px 16px">{log.tool}</td>
+                    <td style="padding:10px 16px">
+                      <span class="badge" class:emerald={log.ok} style={!log.ok ? 'color:var(--red)' : ''}>
+                        {log.ok ? 'ok' : 'error'}
+                      </span>
+                    </td>
+                    <td class="mono" style="padding:10px 16px">{log.duration_ms} ms</td>
+                  </tr>
+                {/each}
+              </tbody>
+            </table>
+          </div>
+        {/if}
+      </div>
+    {/if}
   </main>
 
   <nav class="mobile-nav">
     <button class:active={activeTab === 'fleet'} onclick={() => (activeTab = 'fleet')}>
       <span>🖥</span>
-      <span>Machines ({devices.length})</span>
+      <span>Machines</span>
     </button>
     <button class:active={activeTab === 'enroll'} onclick={() => (activeTab = 'enroll')}>
       <span>➕</span>
@@ -875,6 +1110,16 @@
     <button class:active={activeTab === 'console'} onclick={() => (activeTab = 'console')}>
       <span>⚡</span>
       <span>Console</span>
+    </button>
+    <button
+      class:active={activeTab === 'audit'}
+      onclick={() => {
+        activeTab = 'audit';
+        fetchAuditLogs();
+      }}
+    >
+      <span>📋</span>
+      <span>Activity</span>
     </button>
   </nav>
 {/if}

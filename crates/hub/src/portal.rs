@@ -1,3 +1,4 @@
+use crate::auth;
 use crate::AppState;
 use axum::{
     extract::{Path, State},
@@ -8,6 +9,12 @@ use axum::{
 use proto::AccessMode;
 use serde::Deserialize;
 use serde_json::{json, Value};
+
+#[derive(Debug, Deserialize)]
+pub struct AuthFormReq {
+    pub email: String,
+    pub password: String,
+}
 
 #[derive(Debug, Deserialize)]
 pub struct PairRequest {
@@ -21,24 +28,108 @@ pub struct ApproveRequest {
     pub code: String,
 }
 
-fn is_authorized(headers: &HeaderMap, state: &AppState) -> bool {
-    if let Some(auth) = headers.get("authorization").and_then(|v| v.to_str().ok()) {
-        let token = auth.strip_prefix("Bearer ").unwrap_or(auth).trim();
-        if token == state.config.master_token {
-            return true;
+#[derive(Debug, Deserialize)]
+pub struct RevokeRequest {
+    pub device_id: String,
+}
+
+/// Register a new Email + Password account (`POST /api/auth/register`).
+/// The first registered account automatically becomes `admin`.
+pub async fn register_user(
+    State(state): State<AppState>,
+    Json(req): Json<AuthFormReq>,
+) -> impl IntoResponse {
+    if !state.config.open_signup {
+        let count = state.db.count_users().await.unwrap_or(1);
+        if count > 0 {
+            return (
+                StatusCode::FORBIDDEN,
+                Json(json!({ "ok": false, "error": "Public registration is disabled." })),
+            );
         }
     }
-    if let Some(key) = headers
-        .get("x-pluxa-token")
-        .or_else(|| headers.get("x-synapse-token"))
-        .or_else(|| headers.get("x-nexus-token"))
-        .and_then(|v| v.to_str().ok())
-    {
-        if key.trim() == state.config.master_token {
-            return true;
-        }
+
+    let email = req.email.trim().to_lowercase();
+    if !email.contains('@') || email.len() < 5 {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "ok": false, "error": "Please enter a valid email address." })),
+        );
     }
-    false
+
+    let hash = match auth::hash_password(&req.password) {
+        Ok(h) => h,
+        Err(e) => {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(json!({ "ok": false, "error": e.to_string() })),
+            );
+        }
+    };
+
+    let user = match state.db.create_user(&email, &hash).await {
+        Ok(u) => u,
+        Err(_) => {
+            return (
+                StatusCode::CONFLICT,
+                Json(json!({ "ok": false, "error": "An account with this email already exists." })),
+            );
+        }
+    };
+
+    match state.db.create_session(&user.id, "web", 30).await {
+        Ok(token) => (
+            StatusCode::CREATED,
+            Json(json!({
+                "ok": true,
+                "token": token,
+                "user": { "id": user.id, "email": user.email, "role": user.role }
+            })),
+        ),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "ok": false, "error": e.to_string() })),
+        ),
+    }
+}
+
+/// Sign in with Email + Password (`POST /api/auth/login`).
+pub async fn login_user(
+    State(state): State<AppState>,
+    Json(req): Json<AuthFormReq>,
+) -> impl IntoResponse {
+    let user = match state.db.find_user_by_email(&req.email).await {
+        Ok(Some(u)) if auth::verify_password(&req.password, &u.password_hash) => u,
+        _ => {
+            return (
+                StatusCode::UNAUTHORIZED,
+                Json(json!({ "ok": false, "error": "Invalid email or password." })),
+            );
+        }
+    };
+
+    match state.db.create_session(&user.id, "web", 30).await {
+        Ok(token) => (
+            StatusCode::OK,
+            Json(json!({
+                "ok": true,
+                "token": token,
+                "user": { "id": user.id, "email": user.email, "role": user.role }
+            })),
+        ),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "ok": false, "error": e.to_string() })),
+        ),
+    }
+}
+
+/// Sign out & revoke current session token (`POST /api/auth/logout`).
+pub async fn logout_user(State(state): State<AppState>, headers: HeaderMap) -> impl IntoResponse {
+    if let Some(tok) = auth::extract_bearer(&headers) {
+        let _ = state.db.delete_session(&tok).await;
+    }
+    Json(json!({ "ok": true }))
 }
 
 /// Starts a pairing session from a PC Agent (`POST /api/pair/request`).
@@ -47,7 +138,7 @@ pub async fn request_pair(
     Json(req): Json<PairRequest>,
 ) -> impl IntoResponse {
     let session = state
-        .auth
+        .pairs
         .create_pair_code(req.device_id, req.os, req.mode)
         .await;
     Json(json!({
@@ -62,7 +153,7 @@ pub async fn poll_pair(
     State(state): State<AppState>,
     Path(code): Path<String>,
 ) -> impl IntoResponse {
-    match state.auth.poll_code(&code).await {
+    match state.pairs.poll_code(&code).await {
         Some(s) => (
             StatusCode::OK,
             Json(json!({
@@ -78,21 +169,27 @@ pub async fn poll_pair(
     }
 }
 
-/// Approves a pairing code from the web dashboard (`POST /api/pair/approve`).
+/// Approves a pairing code and permanently binds the device to the logged-in user in PostgreSQL.
 pub async fn approve_pair(
     State(state): State<AppState>,
     headers: HeaderMap,
     Json(req): Json<ApproveRequest>,
 ) -> impl IntoResponse {
-    if !is_authorized(&headers, &state) {
+    let Some(principal) =
+        auth::resolve_principal(&headers, &state.db, &state.config.master_token).await
+    else {
         return (
             StatusCode::UNAUTHORIZED,
-            Json(json!({ "ok": false, "error": "Invalid Master Token" })),
+            Json(json!({ "ok": false, "error": "Unauthorized" })),
         );
-    }
+    };
 
-    match state.auth.approve_code(&req.code).await {
-        Some(s) => (
+    match state
+        .pairs
+        .approve_code(&req.code, &principal.user_id, &state.db)
+        .await
+    {
+        Ok(Some(s)) => (
             StatusCode::OK,
             Json(json!({
                 "ok": true,
@@ -101,46 +198,121 @@ pub async fn approve_pair(
                 "approved": s.approved
             })),
         ),
-        None => (
+        Ok(None) => (
             StatusCode::NOT_FOUND,
             Json(json!({ "ok": false, "error": "Pairing code not found" })),
+        ),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "ok": false, "error": e.to_string() })),
         ),
     }
 }
 
-/// Status endpoint (`GET /api/status`).
-/// Unauthenticated requests ONLY receive public health & version (zero device metadata leaked!).
-/// Authenticated requests receive the private fleet list and pending pairing codes.
+/// Revokes a paired device permanently in PostgreSQL and removes it from live registry.
+pub async fn revoke_device(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(req): Json<RevokeRequest>,
+) -> impl IntoResponse {
+    let Some(principal) =
+        auth::resolve_principal(&headers, &state.db, &state.config.master_token).await
+    else {
+        return (
+            StatusCode::UNAUTHORIZED,
+            Json(json!({ "ok": false, "error": "Unauthorized" })),
+        );
+    };
+
+    match state
+        .db
+        .revoke_device(&principal.user_id, &req.device_id, principal.is_admin())
+        .await
+    {
+        Ok(_) => {
+            state.registry.unregister(&req.device_id).await;
+            (
+                StatusCode::OK,
+                Json(json!({ "ok": true, "revoked": req.device_id })),
+            )
+        }
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "ok": false, "error": e.to_string() })),
+        ),
+    }
+}
+
+/// Returns recent audit logs for the authenticated user (`GET /api/audit`).
+pub async fn audit_logs(State(state): State<AppState>, headers: HeaderMap) -> impl IntoResponse {
+    let Some(principal) =
+        auth::resolve_principal(&headers, &state.db, &state.config.master_token).await
+    else {
+        return (
+            StatusCode::UNAUTHORIZED,
+            Json(json!({ "ok": false, "error": "Unauthorized" })),
+        );
+    };
+
+    match state
+        .db
+        .list_audit_logs(&principal.user_id, principal.is_admin())
+        .await
+    {
+        Ok(logs) => (StatusCode::OK, Json(json!({ "ok": true, "logs": logs }))),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "ok": false, "error": e.to_string() })),
+        ),
+    }
+}
+
+/// Status endpoint (`GET /api/status`). Zero metadata leaked to unauthenticated callers.
 pub async fn status_api(
     State(state): State<AppState>,
     headers: HeaderMap,
 ) -> (StatusCode, Json<Value>) {
-    let authed = is_authorized(&headers, &state);
-    if !authed {
+    let Some(principal) =
+        auth::resolve_principal(&headers, &state.db, &state.config.master_token).await
+    else {
+        let user_count = state.db.count_users().await.unwrap_or(0);
         return (
             StatusCode::OK,
             Json(json!({
                 "ok": true,
                 "authenticated": false,
                 "hub": "pluxa",
-                "version": "0.1.0",
+                "version": "0.2.0",
+                "open_signup": state.config.open_signup || user_count == 0,
                 "mcp_endpoint": format!("{}/mcp", state.config.public_url),
             })),
         );
-    }
+    };
 
-    let devices = state.registry.list_devices().await;
-    let pending = state.auth.list_pending().await;
+    let devices = state
+        .registry
+        .list_devices_for(&principal.user_id, principal.is_admin())
+        .await;
+    let paired = state
+        .db
+        .list_paired_devices(&principal.user_id, principal.is_admin())
+        .await
+        .unwrap_or_default();
+    let pending = state.pairs.list_pending().await;
+
     (
         StatusCode::OK,
         Json(json!({
             "ok": true,
             "authenticated": true,
             "hub": "pluxa",
-            "version": "0.1.0",
+            "version": "0.2.0",
+            "user": principal,
             "mcp_endpoint": format!("{}/mcp", state.config.public_url),
             "nine_router_url": state.config.router_url,
+            "research_url": state.config.research_url,
             "online_devices": devices,
+            "paired_devices": paired,
             "pending_pairs": pending,
         })),
     )

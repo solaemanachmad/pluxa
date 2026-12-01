@@ -1,49 +1,41 @@
+use crate::auth::{self, AuthPrincipal};
 use crate::AppState;
 use axum::{
     extract::State,
-    http::{HeaderMap, StatusCode},
+    http::{header, HeaderMap, StatusCode},
+    response::IntoResponse,
     Json,
 };
 use proto::{JsonRpcRequest, JsonRpcResponse, ToolResult, ToolSpec};
 use serde_json::{json, Value};
-
-fn check_bearer(headers: &HeaderMap, state: &AppState) -> bool {
-    if let Some(auth) = headers.get("authorization").and_then(|v| v.to_str().ok()) {
-        let token = auth.strip_prefix("Bearer ").unwrap_or(auth).trim();
-        if token == state.config.master_token {
-            return true;
-        }
-    }
-    if let Some(key) = headers
-        .get("x-pluxa-token")
-        .or_else(|| headers.get("x-synapse-token"))
-        .or_else(|| headers.get("x-nexus-token"))
-        .and_then(|v| v.to_str().ok())
-    {
-        if key.trim() == state.config.master_token {
-            return true;
-        }
-    }
-    false
-}
+use std::time::Instant;
 
 /// Streamable HTTP JSON-RPC 2.0 MCP Endpoint (`POST /mcp`).
-/// Compatible with Claude, ChatGPT, WorkBuddy, Cursor, Gemini CLI, Qwen-Agent, OpenWebUI.
+/// Returns RFC 9728 `WWW-Authenticate` header on 401 so ChatGPT Web & Claude.ai Web
+/// automatically launch the Pluxa OAuth 2.0 + PKCE Email login flow!
 pub async fn mcp_handler(
     State(state): State<AppState>,
     headers: HeaderMap,
     Json(req): Json<JsonRpcRequest>,
-) -> (StatusCode, Json<JsonRpcResponse>) {
-    if !check_bearer(&headers, &state) {
+) -> impl IntoResponse {
+    let Some(principal) =
+        auth::resolve_principal(&headers, &state.db, &state.config.master_token).await
+    else {
+        let challenge = format!(
+            "Bearer resource_metadata=\"{}/.well-known/oauth-protected-resource\"",
+            state.config.public_url
+        );
         return (
             StatusCode::UNAUTHORIZED,
+            [(header::WWW_AUTHENTICATE, challenge)],
             Json(JsonRpcResponse::err(
                 req.id,
                 -32001,
-                "Unauthorized: Provide valid Bearer token or X-Nexus-Token header.",
+                "Unauthorized: Sign in via OAuth 2.0 or provide a valid Bearer token.",
             )),
-        );
-    }
+        )
+            .into_response();
+    };
 
     let id = req.id.clone();
     match req.method.as_str() {
@@ -55,17 +47,19 @@ pub async fn mcp_handler(
                 },
                 "serverInfo": {
                     "name": "pluxa-hub",
-                    "version": "0.1.0"
+                    "version": "0.2.0"
                 }
             });
-            (StatusCode::OK, Json(JsonRpcResponse::ok(id, result)))
+            (StatusCode::OK, Json(JsonRpcResponse::ok(id, result))).into_response()
         }
-        "notifications/initialized" => (StatusCode::OK, Json(JsonRpcResponse::ok(id, json!({})))),
+        "notifications/initialized" => {
+            (StatusCode::OK, Json(JsonRpcResponse::ok(id, json!({})))).into_response()
+        }
         "tools/list" => {
             let mut tools = vec![
                 ToolSpec {
                     name: "list_devices".to_string(),
-                    description: "List all online paired PCs/containers connected to this Nexus Hub, including their OS, access mode (readonly/workspace/full), workspace root, and enabled modules.".to_string(),
+                    description: "List all online paired machines and containers belonging to your Pluxa account.".to_string(),
                     input_schema: json!({
                         "type": "object",
                         "properties": {}
@@ -73,22 +67,24 @@ pub async fn mcp_handler(
                 },
                 ToolSpec {
                     name: "transfer_file".to_string(),
-                    description: "Transfer a file directly from one connected PC (source_device) to another connected PC (target_device) through the Hub.".to_string(),
+                    description: "Transfer a file directly from one of your connected machines (source_device) to another (target_device).".to_string(),
                     input_schema: json!({
                         "type": "object",
                         "properties": {
-                            "source_device": { "type": "string", "description": "Source PC device_id" },
-                            "source_path": { "type": "string", "description": "File path on source PC" },
-                            "target_device": { "type": "string", "description": "Destination PC device_id" },
-                            "target_path": { "type": "string", "description": "File path on destination PC" }
+                            "source_device": { "type": "string", "description": "Source machine device_id" },
+                            "source_path": { "type": "string", "description": "File path on source machine" },
+                            "target_device": { "type": "string", "description": "Destination machine device_id" },
+                            "target_path": { "type": "string", "description": "File path on destination machine" }
                         },
                         "required": ["source_device", "source_path", "target_device", "target_path"]
                     }),
                 },
             ];
 
-            // Aggregate dynamic tools exposed by connected PC agents
-            let devices = state.registry.list_devices().await;
+            let devices = state
+                .registry
+                .list_devices_for(&principal.user_id, principal.is_admin())
+                .await;
             let mut seen = std::collections::HashSet::new();
             seen.insert("list_devices".to_string());
             seen.insert("transfer_file".to_string());
@@ -105,6 +101,7 @@ pub async fn mcp_handler(
                 StatusCode::OK,
                 Json(JsonRpcResponse::ok(id, json!({ "tools": tools }))),
             )
+                .into_response()
         }
         "tools/call" => {
             let params = req.params.unwrap_or_else(|| json!({}));
@@ -114,9 +111,9 @@ pub async fn mcp_handler(
                 .unwrap_or_default();
             let args = params.get("arguments").cloned().unwrap_or_else(|| json!({}));
 
-            let tool_result = dispatch_tool(&state, name, args).await;
+            let tool_result = dispatch_tool(&state, &principal, name, args).await;
             let val = serde_json::to_value(tool_result).unwrap_or_else(|_| json!({}));
-            (StatusCode::OK, Json(JsonRpcResponse::ok(id, val)))
+            (StatusCode::OK, Json(JsonRpcResponse::ok(id, val))).into_response()
         }
         other => (
             StatusCode::OK,
@@ -125,14 +122,24 @@ pub async fn mcp_handler(
                 -32601,
                 format!("Method not found: {}", other),
             )),
-        ),
+        )
+            .into_response(),
     }
 }
 
-async fn dispatch_tool(state: &AppState, name: &str, args: Value) -> ToolResult {
+async fn dispatch_tool(
+    state: &AppState,
+    principal: &AuthPrincipal,
+    name: &str,
+    args: Value,
+) -> ToolResult {
+    let started = Instant::now();
     match name {
         "list_devices" => {
-            let devices = state.registry.list_devices().await;
+            let devices = state
+                .registry
+                .list_devices_for(&principal.user_id, principal.is_admin())
+                .await;
             let summary: Vec<Value> = devices
                 .into_iter()
                 .map(|d| {
@@ -174,10 +181,16 @@ async fn dispatch_tool(state: &AppState, name: &str, args: Value) -> ToolResult 
                 return ToolResult::error("source_device and target_device are required");
             }
 
-            // 1. Read content from source_device
             let read_res = state
                 .registry
-                .invoke_on_device(src_dev, "fs_read", json!({ "path": src_path }), 30)
+                .invoke_on_device(
+                    &principal.user_id,
+                    principal.is_admin(),
+                    src_dev,
+                    "fs_read",
+                    json!({ "path": src_path }),
+                    30,
+                )
                 .await;
             let content = match read_res {
                 Ok((true, data)) => data
@@ -186,15 +199,26 @@ async fn dispatch_tool(state: &AppState, name: &str, args: Value) -> ToolResult 
                     .unwrap_or_default()
                     .to_string(),
                 Ok((false, err)) => {
-                    return ToolResult::error(format!("Failed reading from '{}': {}", src_dev, err))
+                    state
+                        .db
+                        .log_audit(
+                            &principal.user_id,
+                            src_dev,
+                            "transfer_file",
+                            false,
+                            started.elapsed().as_millis() as i32,
+                        )
+                        .await;
+                    return ToolResult::error(format!("Failed reading from '{}': {}", src_dev, err));
                 }
                 Err(e) => return ToolResult::error(e.to_string()),
             };
 
-            // 2. Write content to target_device
             let write_res = state
                 .registry
                 .invoke_on_device(
+                    &principal.user_id,
+                    principal.is_admin(),
                     dst_dev,
                     "fs_write",
                     json!({ "path": dst_path, "content": content }),
@@ -202,52 +226,91 @@ async fn dispatch_tool(state: &AppState, name: &str, args: Value) -> ToolResult 
                 )
                 .await;
 
+            let ms = started.elapsed().as_millis() as i32;
             match write_res {
-                Ok((true, _)) => ToolResult::text(format!(
-                    "Transferred '{}' ({}) -> '{}' ({}) ({} bytes)",
-                    src_path,
-                    src_dev,
-                    dst_path,
-                    dst_dev,
-                    content.len()
-                )),
+                Ok((true, _)) => {
+                    state
+                        .db
+                        .log_audit(&principal.user_id, dst_dev, "transfer_file", true, ms)
+                        .await;
+                    ToolResult::text(format!(
+                        "Transferred '{}' ({}) -> '{}' ({}) ({} bytes)",
+                        src_path,
+                        src_dev,
+                        dst_path,
+                        dst_dev,
+                        content.len()
+                    ))
+                }
                 Ok((false, err)) => {
+                    state
+                        .db
+                        .log_audit(&principal.user_id, dst_dev, "transfer_file", false, ms)
+                        .await;
                     ToolResult::error(format!("Failed writing to '{}': {}", dst_dev, err))
                 }
                 Err(e) => ToolResult::error(e.to_string()),
             }
         }
         tool_name => {
-            // Forward to target device specified in `args.device`
             let device_id = match args.get("device").and_then(|v| v.as_str()) {
                 Some(d) if !d.is_empty() => d.to_string(),
                 _ => {
-                    // If only 1 PC is connected, auto-select it for convenience!
-                    let list = state.registry.list_devices().await;
+                    let list = state
+                        .registry
+                        .list_devices_for(&principal.user_id, principal.is_admin())
+                        .await;
                     if list.len() == 1 {
                         list[0].device_id.clone()
                     } else {
                         return ToolResult::error(
-                            "Multiple or zero PCs connected. Please specify the 'device' parameter (call 'list_devices' first).",
+                            "Multiple or zero machines connected. Specify the 'device' parameter (call 'list_devices' first).",
                         );
                     }
                 }
             };
 
-            match state
+            let result = state
                 .registry
-                .invoke_on_device(&device_id, tool_name, args, 60)
-                .await
-            {
-                Ok((true, data)) => ToolResult::text(
-                    serde_json::to_string_pretty(&data).unwrap_or_else(|_| data.to_string()),
-                ),
-                Ok((false, err)) => ToolResult::error(format!(
-                    "[{}] Error: {}",
-                    device_id,
-                    serde_json::to_string_pretty(&err).unwrap_or_else(|_| err.to_string())
-                )),
-                Err(e) => ToolResult::error(e.to_string()),
+                .invoke_on_device(
+                    &principal.user_id,
+                    principal.is_admin(),
+                    &device_id,
+                    tool_name,
+                    args,
+                    60,
+                )
+                .await;
+
+            let ms = started.elapsed().as_millis() as i32;
+            match result {
+                Ok((true, data)) => {
+                    state
+                        .db
+                        .log_audit(&principal.user_id, &device_id, tool_name, true, ms)
+                        .await;
+                    ToolResult::text(
+                        serde_json::to_string_pretty(&data).unwrap_or_else(|_| data.to_string()),
+                    )
+                }
+                Ok((false, err)) => {
+                    state
+                        .db
+                        .log_audit(&principal.user_id, &device_id, tool_name, false, ms)
+                        .await;
+                    ToolResult::error(format!(
+                        "[{}] Error: {}",
+                        device_id,
+                        serde_json::to_string_pretty(&err).unwrap_or_else(|_| err.to_string())
+                    ))
+                }
+                Err(e) => {
+                    state
+                        .db
+                        .log_audit(&principal.user_id, &device_id, tool_name, false, ms)
+                        .await;
+                    ToolResult::error(e.to_string())
+                }
             }
         }
     }

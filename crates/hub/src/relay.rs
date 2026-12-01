@@ -1,3 +1,4 @@
+use crate::auth;
 use crate::AppState;
 use axum::{
     extract::{
@@ -25,7 +26,6 @@ async fn handle_agent_socket(socket: WebSocket, state: AppState) {
 
     let mut registered_device_id: Option<String> = None;
 
-    // Task forwarding outbound Frames from Hub to Agent WebSocket
     let send_task = tokio::spawn(async move {
         while let Some(frame) = rx.recv().await {
             if let Ok(json) = serde_json::to_string(&frame) {
@@ -53,24 +53,23 @@ async fn handle_agent_socket(socket: WebSocket, state: AppState) {
 
         match frame {
             Frame::Register { token, info } => {
-                if !state
-                    .auth
-                    .verify_agent_token(&token, &state.config.master_token)
-                    .await
-                {
+                let Some(owner_id) =
+                    auth::verify_agent_token(&token, &state.db, &state.config.master_token).await
+                else {
                     let _ = tx.send(Frame::Registered {
                         ok: false,
-                        message: "Unauthorized device token. Pair device first.".to_string(),
+                        message: "Unauthorized or revoked device token. Pair device again."
+                            .to_string(),
                     });
                     break;
-                }
+                };
 
                 let dev_id = info.device_id.clone();
                 info!(
-                    "Device registered: '{}' ({}/{}, mode: {:?}, container: {})",
-                    dev_id, info.os, info.arch, info.mode, info.container
+                    "Device registered: '{}' owner='{}' ({}/{}, mode: {:?}, container: {})",
+                    dev_id, owner_id, info.os, info.arch, info.mode, info.container
                 );
-                state.registry.register(info, tx.clone()).await;
+                state.registry.register(owner_id, info, tx.clone()).await;
                 registered_device_id = Some(dev_id.clone());
 
                 let _ = tx.send(Frame::Registered {

@@ -1,0 +1,420 @@
+use anyhow::{anyhow, Result};
+use chrono::{DateTime, Duration, Utc};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use sqlx::{postgres::PgPoolOptions, PgPool, Row};
+use uuid::Uuid;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct User {
+    pub id: String,
+    pub email: String,
+    #[serde(skip_serializing)]
+    pub password_hash: String,
+    pub role: String,
+    pub created_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PairedDevice {
+    pub device_id: String,
+    pub user_id: String,
+    pub os: String,
+    pub mode: String,
+    pub revoked: bool,
+    pub created_at: DateTime<Utc>,
+    pub last_seen: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AuditEntry {
+    pub id: i64,
+    pub user_id: String,
+    pub device_id: String,
+    pub tool: String,
+    pub ok: bool,
+    pub duration_ms: i32,
+    pub created_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone)]
+pub struct OAuthCodeRecord {
+    pub code: String,
+    pub client_id: String,
+    pub user_id: String,
+    pub redirect_uri: String,
+    pub code_challenge: String,
+    pub code_challenge_method: String,
+    pub expires_at: DateTime<Utc>,
+}
+
+#[derive(Clone)]
+pub struct Db {
+    pool: PgPool,
+}
+
+impl Db {
+    pub async fn connect(database_url: &str) -> Result<Self> {
+        let pool = PgPoolOptions::new()
+            .max_connections(10)
+            .connect(database_url)
+            .await?;
+
+        let db = Self { pool };
+        db.migrate().await?;
+        Ok(db)
+    }
+
+    async fn migrate(&self) -> Result<()> {
+        let stmts = [
+            r#"CREATE TABLE IF NOT EXISTS users (
+                id TEXT PRIMARY KEY,
+                email TEXT UNIQUE NOT NULL,
+                password_hash TEXT NOT NULL,
+                role TEXT NOT NULL DEFAULT 'user',
+                created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+            )"#,
+            r#"CREATE TABLE IF NOT EXISTS sessions (
+                token TEXT PRIMARY KEY,
+                user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                label TEXT NOT NULL DEFAULT 'web',
+                created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+                expires_at TIMESTAMPTZ NOT NULL
+            )"#,
+            r#"CREATE TABLE IF NOT EXISTS devices (
+                token TEXT PRIMARY KEY,
+                user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                device_id TEXT NOT NULL,
+                os TEXT NOT NULL,
+                mode TEXT NOT NULL,
+                revoked BOOLEAN NOT NULL DEFAULT FALSE,
+                created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+                last_seen TIMESTAMPTZ NOT NULL DEFAULT NOW()
+            )"#,
+            r#"CREATE TABLE IF NOT EXISTS oauth_clients (
+                client_id TEXT PRIMARY KEY,
+                client_name TEXT NOT NULL,
+                redirect_uris JSONB NOT NULL,
+                created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+            )"#,
+            r#"CREATE TABLE IF NOT EXISTS oauth_codes (
+                code TEXT PRIMARY KEY,
+                client_id TEXT NOT NULL,
+                user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                redirect_uri TEXT NOT NULL,
+                code_challenge TEXT NOT NULL,
+                code_challenge_method TEXT NOT NULL DEFAULT 'S256',
+                expires_at TIMESTAMPTZ NOT NULL
+            )"#,
+            r#"CREATE TABLE IF NOT EXISTS audit_logs (
+                id BIGSERIAL PRIMARY KEY,
+                user_id TEXT NOT NULL,
+                device_id TEXT NOT NULL,
+                tool TEXT NOT NULL,
+                ok BOOLEAN NOT NULL,
+                duration_ms INTEGER NOT NULL,
+                created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+            )"#,
+        ];
+
+        for sql in stmts {
+            sqlx::query(sql).execute(&self.pool).await?;
+        }
+        Ok(())
+    }
+
+    pub async fn count_users(&self) -> Result<i64> {
+        let row = sqlx::query("SELECT COUNT(*) as cnt FROM users")
+            .fetch_one(&self.pool)
+            .await?;
+        Ok(row.get::<i64, _>("cnt"))
+    }
+
+    pub async fn create_user(&self, email: &str, password_hash: &str) -> Result<User> {
+        let norm = email.trim().to_lowercase();
+        let existing = self.count_users().await?;
+        let role = if existing == 0 { "admin" } else { "user" };
+        let id = Uuid::new_v4().to_string();
+
+        let row = sqlx::query(
+            "INSERT INTO users (id, email, password_hash, role) VALUES ($1, $2, $3, $4)
+             RETURNING id, email, password_hash, role, created_at",
+        )
+        .bind(&id)
+        .bind(&norm)
+        .bind(password_hash)
+        .bind(role)
+        .fetch_one(&self.pool)
+        .await
+        .map_err(|e| anyhow!("Email already registered or database error: {}", e))?;
+
+        Ok(User {
+            id: row.get("id"),
+            email: row.get("email"),
+            password_hash: row.get("password_hash"),
+            role: row.get("role"),
+            created_at: row.get("created_at"),
+        })
+    }
+
+    pub async fn find_user_by_email(&self, email: &str) -> Result<Option<User>> {
+        let norm = email.trim().to_lowercase();
+        let row = sqlx::query(
+            "SELECT id, email, password_hash, role, created_at FROM users WHERE email = $1",
+        )
+        .bind(&norm)
+        .fetch_optional(&self.pool)
+        .await?;
+
+        Ok(row.map(|r| User {
+            id: r.get("id"),
+            email: r.get("email"),
+            password_hash: r.get("password_hash"),
+            role: r.get("role"),
+            created_at: r.get("created_at"),
+        }))
+    }
+
+    pub async fn create_session(&self, user_id: &str, label: &str, days: i64) -> Result<String> {
+        let token = format!("plxs_{}", Uuid::new_v4().simple());
+        let expires = Utc::now() + Duration::days(days);
+        sqlx::query(
+            "INSERT INTO sessions (token, user_id, label, expires_at) VALUES ($1, $2, $3, $4)",
+        )
+        .bind(&token)
+        .bind(user_id)
+        .bind(label)
+        .bind(expires)
+        .execute(&self.pool)
+        .await?;
+        Ok(token)
+    }
+
+    pub async fn verify_session(&self, token: &str) -> Result<Option<User>> {
+        let row = sqlx::query(
+            "SELECT u.id, u.email, u.password_hash, u.role, u.created_at
+             FROM sessions s
+             JOIN users u ON u.id = s.user_id
+             WHERE s.token = $1 AND s.expires_at > NOW()",
+        )
+        .bind(token)
+        .fetch_optional(&self.pool)
+        .await?;
+
+        Ok(row.map(|r| User {
+            id: r.get("id"),
+            email: r.get("email"),
+            password_hash: r.get("password_hash"),
+            role: r.get("role"),
+            created_at: r.get("created_at"),
+        }))
+    }
+
+    pub async fn delete_session(&self, token: &str) -> Result<()> {
+        sqlx::query("DELETE FROM sessions WHERE token = $1")
+            .bind(token)
+            .execute(&self.pool)
+            .await?;
+        Ok(())
+    }
+
+    pub async fn save_device(
+        &self,
+        token: &str,
+        user_id: &str,
+        device_id: &str,
+        os: &str,
+        mode: &str,
+    ) -> Result<()> {
+        sqlx::query(
+            "INSERT INTO devices (token, user_id, device_id, os, mode) VALUES ($1, $2, $3, $4, $5)",
+        )
+        .bind(token)
+        .bind(user_id)
+        .bind(device_id)
+        .bind(os)
+        .bind(mode)
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
+    /// Returns `Some((user_id, device_id))` if the device token is valid and not revoked.
+    pub async fn verify_device_token(&self, token: &str) -> Result<Option<(String, String)>> {
+        let row = sqlx::query(
+            "UPDATE devices SET last_seen = NOW()
+             WHERE token = $1 AND revoked = FALSE
+             RETURNING user_id, device_id",
+        )
+        .bind(token)
+        .fetch_optional(&self.pool)
+        .await?;
+
+        Ok(row.map(|r| (r.get("user_id"), r.get("device_id"))))
+    }
+
+    pub async fn list_paired_devices(&self, user_id: &str, is_admin: bool) -> Result<Vec<PairedDevice>> {
+        let rows = if is_admin {
+            sqlx::query(
+                "SELECT device_id, user_id, os, mode, revoked, created_at, last_seen
+                 FROM devices WHERE revoked = FALSE ORDER BY last_seen DESC",
+            )
+            .fetch_all(&self.pool)
+            .await?
+        } else {
+            sqlx::query(
+                "SELECT device_id, user_id, os, mode, revoked, created_at, last_seen
+                 FROM devices WHERE user_id = $1 AND revoked = FALSE ORDER BY last_seen DESC",
+            )
+            .bind(user_id)
+            .fetch_all(&self.pool)
+            .await?
+        };
+
+        Ok(rows
+            .into_iter()
+            .map(|r| PairedDevice {
+                device_id: r.get("device_id"),
+                user_id: r.get("user_id"),
+                os: r.get("os"),
+                mode: r.get("mode"),
+                revoked: r.get("revoked"),
+                created_at: r.get("created_at"),
+                last_seen: r.get("last_seen"),
+            })
+            .collect())
+    }
+
+    pub async fn revoke_device(&self, user_id: &str, device_id: &str, is_admin: bool) -> Result<u64> {
+        let res = if is_admin {
+            sqlx::query("UPDATE devices SET revoked = TRUE WHERE device_id = $1")
+                .bind(device_id)
+                .execute(&self.pool)
+                .await?
+        } else {
+            sqlx::query("UPDATE devices SET revoked = TRUE WHERE device_id = $1 AND user_id = $2")
+                .bind(device_id)
+                .bind(user_id)
+                .execute(&self.pool)
+                .await?
+        };
+        Ok(res.rows_affected())
+    }
+
+    pub async fn create_oauth_client(
+        &self,
+        client_id: &str,
+        client_name: &str,
+        redirect_uris: Value,
+    ) -> Result<()> {
+        sqlx::query(
+            "INSERT INTO oauth_clients (client_id, client_name, redirect_uris) VALUES ($1, $2, $3)",
+        )
+        .bind(client_id)
+        .bind(client_name)
+        .bind(redirect_uris)
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
+    pub async fn get_oauth_client(&self, client_id: &str) -> Result<Option<(String, Value)>> {
+        let row = sqlx::query(
+            "SELECT client_name, redirect_uris FROM oauth_clients WHERE client_id = $1",
+        )
+        .bind(client_id)
+        .fetch_optional(&self.pool)
+        .await?;
+        Ok(row.map(|r| (r.get("client_name"), r.get("redirect_uris"))))
+    }
+
+    pub async fn save_oauth_code(&self, rec: &OAuthCodeRecord) -> Result<()> {
+        sqlx::query(
+            "INSERT INTO oauth_codes (code, client_id, user_id, redirect_uri, code_challenge, code_challenge_method, expires_at)
+             VALUES ($1, $2, $3, $4, $5, $6, $7)",
+        )
+        .bind(&rec.code)
+        .bind(&rec.client_id)
+        .bind(&rec.user_id)
+        .bind(&rec.redirect_uri)
+        .bind(&rec.code_challenge)
+        .bind(&rec.code_challenge_method)
+        .bind(rec.expires_at)
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
+    pub async fn consume_oauth_code(&self, code: &str) -> Result<Option<OAuthCodeRecord>> {
+        let row = sqlx::query(
+            "DELETE FROM oauth_codes WHERE code = $1 AND expires_at > NOW()
+             RETURNING code, client_id, user_id, redirect_uri, code_challenge, code_challenge_method, expires_at",
+        )
+        .bind(code)
+        .fetch_optional(&self.pool)
+        .await?;
+
+        Ok(row.map(|r| OAuthCodeRecord {
+            code: r.get("code"),
+            client_id: r.get("client_id"),
+            user_id: r.get("user_id"),
+            redirect_uri: r.get("redirect_uri"),
+            code_challenge: r.get("code_challenge"),
+            code_challenge_method: r.get("code_challenge_method"),
+            expires_at: r.get("expires_at"),
+        }))
+    }
+
+    pub async fn log_audit(
+        &self,
+        user_id: &str,
+        device_id: &str,
+        tool: &str,
+        ok: bool,
+        duration_ms: i32,
+    ) {
+        let _ = sqlx::query(
+            "INSERT INTO audit_logs (user_id, device_id, tool, ok, duration_ms)
+             VALUES ($1, $2, $3, $4, $5)",
+        )
+        .bind(user_id)
+        .bind(device_id)
+        .bind(tool)
+        .bind(ok)
+        .bind(duration_ms)
+        .execute(&self.pool)
+        .await;
+    }
+
+    pub async fn list_audit_logs(&self, user_id: &str, is_admin: bool) -> Result<Vec<AuditEntry>> {
+        let rows = if is_admin {
+            sqlx::query(
+                "SELECT id, user_id, device_id, tool, ok, duration_ms, created_at
+                 FROM audit_logs ORDER BY id DESC LIMIT 50",
+            )
+            .fetch_all(&self.pool)
+            .await?
+        } else {
+            sqlx::query(
+                "SELECT id, user_id, device_id, tool, ok, duration_ms, created_at
+                 FROM audit_logs WHERE user_id = $1 ORDER BY id DESC LIMIT 50",
+            )
+            .bind(user_id)
+            .fetch_all(&self.pool)
+            .await?
+        };
+
+        Ok(rows
+            .into_iter()
+            .map(|r| AuditEntry {
+                id: r.get("id"),
+                user_id: r.get("user_id"),
+                device_id: r.get("device_id"),
+                tool: r.get("tool"),
+                ok: r.get("ok"),
+                duration_ms: r.get("duration_ms"),
+                created_at: r.get("created_at"),
+            })
+            .collect())
+    }
+}

@@ -8,11 +8,12 @@ use tokio::sync::{mpsc, oneshot, RwLock};
 use uuid::Uuid;
 
 struct ConnectedDevice {
+    owner_id: String,
     info: DeviceInfo,
     tx: mpsc::UnboundedSender<Frame>,
 }
 
-/// Manages all connected PC agents and pending RPC tool calls across devices.
+/// Manages all connected PC agents with strict per-user multi-tenant ownership isolation.
 #[derive(Clone, Default)]
 pub struct Registry {
     devices: Arc<RwLock<HashMap<String, ConnectedDevice>>>,
@@ -24,38 +25,39 @@ impl Registry {
         Self::default()
     }
 
-    pub async fn register(&self, info: DeviceInfo, tx: mpsc::UnboundedSender<Frame>) {
+    pub async fn register(
+        &self,
+        owner_id: String,
+        info: DeviceInfo,
+        tx: mpsc::UnboundedSender<Frame>,
+    ) {
         let id = info.device_id.clone();
         self.devices
             .write()
             .await
-            .insert(id, ConnectedDevice { info, tx });
+            .insert(id, ConnectedDevice { owner_id, info, tx });
     }
 
     pub async fn unregister(&self, device_id: &str) {
         self.devices.write().await.remove(device_id);
     }
 
-    pub async fn list_devices(&self) -> Vec<DeviceInfo> {
+    /// Lists only devices owned by `user_id` (admins also see system sandbox devices).
+    pub async fn list_devices_for(&self, user_id: &str, is_admin: bool) -> Vec<DeviceInfo> {
         self.devices
             .read()
             .await
             .values()
+            .filter(|d| d.owner_id == user_id || (is_admin && d.owner_id == "system"))
             .map(|d| d.info.clone())
             .collect()
     }
 
-    pub async fn get_device(&self, device_id: &str) -> Option<DeviceInfo> {
-        self.devices
-            .read()
-            .await
-            .get(device_id)
-            .map(|d| d.info.clone())
-    }
-
-    /// Dispatches a tool call to a specific PC agent and awaits the result.
+    /// Dispatches a tool call to a specific PC agent after verifying ownership isolation.
     pub async fn invoke_on_device(
         &self,
+        user_id: &str,
+        is_admin: bool,
         device_id: &str,
         tool: &str,
         args: Value,
@@ -65,10 +67,17 @@ impl Registry {
             let devices = self.devices.read().await;
             let dev = devices.get(device_id).ok_or_else(|| {
                 anyhow!(
-                    "Device '{}' is not currently connected. Use 'list_devices' to check online PCs.",
+                    "Device '{}' is not currently connected. Call 'list_devices' to check online machines.",
                     device_id
                 )
             })?;
+            let allowed = dev.owner_id == user_id || (is_admin && dev.owner_id == "system");
+            if !allowed {
+                return Err(anyhow!(
+                    "Access denied: Device '{}' belongs to another account.",
+                    device_id
+                ));
+            }
             dev.tx.clone()
         };
 
@@ -105,7 +114,6 @@ impl Registry {
         }
     }
 
-    /// Completes a pending tool call when the Agent sends back an Output frame.
     pub async fn complete_call(&self, call_id: &str, ok: bool, data: Value) {
         if let Some(tx) = self.pending_calls.write().await.remove(call_id) {
             let _ = tx.send((ok, data));

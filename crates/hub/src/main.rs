@@ -1,23 +1,27 @@
 mod auth;
 mod config;
+mod db;
 mod mcp;
+mod oauth;
 mod portal;
 mod registry;
 mod relay;
 
-use auth::AuthStore;
+use auth::PairStore;
 use axum::{
     routing::{get, post},
     Router,
 };
 use config::Config;
+use db::Db;
 use registry::Registry;
 use tracing::info;
 
 #[derive(Clone)]
 pub struct AppState {
     pub config: Config,
-    pub auth: AuthStore,
+    pub db: Db,
+    pub pairs: PairStore,
     pub registry: Registry,
 }
 
@@ -32,14 +36,19 @@ async fn main() -> anyhow::Result<()> {
     let config = Config::from_env();
     let bind = config.bind_addr.clone();
 
+    info!("Connecting to PostgreSQL database...");
+    let db = Db::connect(&config.database_url).await?;
+    info!("PostgreSQL connected and migrations verified.");
+
     let state = AppState {
         config,
-        auth: AuthStore::new(),
+        db,
+        pairs: PairStore::new(),
         registry: Registry::new(),
     };
 
     let app = Router::new()
-        // Portal UI & Clean Bootstrap Endpoints (no ugly extensions needed!)
+        // Portal UI & Zero-Config Bootstrap Endpoints
         .route("/", get(portal::index_page))
         .route("/style.css", get(portal::style_css))
         .route("/app.js", get(portal::app_js))
@@ -49,18 +58,38 @@ async fn main() -> anyhow::Result<()> {
         .route("/bin/agent-linux", get(portal::download_linux_agent))
         .route("/install.ps1", get(portal::install_ps1))
         .route("/install.sh", get(portal::install_sh))
-        // API & Device Pairing
+        // Email Auth, Pairing & Control Plane API
         .route("/api/status", get(portal::status_api))
+        .route("/api/auth/register", post(portal::register_user))
+        .route("/api/auth/login", post(portal::login_user))
+        .route("/api/auth/logout", post(portal::logout_user))
         .route("/api/pair/request", post(portal::request_pair))
         .route("/api/pair/poll/:code", get(portal::poll_pair))
         .route("/api/pair/approve", post(portal::approve_pair))
+        .route("/api/devices/revoke", post(portal::revoke_device))
+        .route("/api/audit", get(portal::audit_logs))
+        // MCP OAuth 2.0 + PKCE + Dynamic Client Registration (ChatGPT & Claude.ai Web)
+        .route(
+            "/.well-known/oauth-protected-resource",
+            get(oauth::protected_resource),
+        )
+        .route(
+            "/.well-known/oauth-authorization-server",
+            get(oauth::auth_server_metadata),
+        )
+        .route("/oauth/register", post(oauth::register_client))
+        .route(
+            "/oauth/authorize",
+            get(oauth::authorize_get).post(oauth::authorize_post),
+        )
+        .route("/oauth/token", post(oauth::token_exchange))
         // Outbound WebSocket Tunnel for PC Agents
         .route("/ws/agent", get(relay::agent_ws))
-        // Universal MCP Endpoint (Claude, ChatGPT, WorkBuddy, Cursor, Gemini, Qwen)
+        // Universal MCP Endpoint
         .route("/mcp", post(mcp::mcp_handler))
         .with_state(state);
 
-    info!("Pluxa Hub listening on http://{}", bind);
+    info!("Pluxa Hub v0.2.0 listening on http://{}", bind);
     let listener = tokio::net::TcpListener::bind(&bind).await?;
     axum::serve(listener, app).await?;
     Ok(())
