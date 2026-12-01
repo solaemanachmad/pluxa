@@ -1,7 +1,14 @@
-mcp.pluxa.tech, pluxa.tech {
-    reverse_proxy hub:8080
+pluxa.tech, mcp.pluxa.tech {
+    reverse_proxy pluxa-hub:8080
 }
 
 router.pluxa.tech {
-    reverse_proxy router:20128
+    reverse_proxy pluxa-router:20128
+}
+
+research.pluxa.tech {
+    encode gzip
+    reverse_proxy pluxa-research:8000 {
+        flush_interval -1
+    }
 }

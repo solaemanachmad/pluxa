@@ -162,8 +162,11 @@ impl Db {
                 created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
             )"#,
             r#"INSERT INTO extensions (id, slug, name, endpoint, health_url, enabled)
-               VALUES ('ext_research', 'research', 'Research', 'http://hub:8000/mcp', 'http://hub:8000/health', FALSE)
+               VALUES ('ext_research', 'research', 'Research', 'http://pluxa-research:8000/mcp', 'http://pluxa-research:8000/health', FALSE)
                ON CONFLICT (slug) DO NOTHING"#,
+            r#"UPDATE extensions
+               SET endpoint = 'http://pluxa-research:8000/mcp', health_url = 'http://pluxa-research:8000/health'
+               WHERE slug = 'research' AND endpoint = 'http://hub:8000/mcp'"#,
         ];
 
         for sql in stmts {

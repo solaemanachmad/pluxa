@@ -1,5 +1,20 @@
 services:
-  # 1. Dedicated PostgreSQL 16 Database for Pluxa (Isolated, Self-Contained)
+  # 1. Unified Pluxa Edge Gateway (Auto-TLS for pluxa.tech, mcp, router, research)
+  caddy:
+    image: caddy:2-alpine
+    container_name: pluxa-caddy
+    restart: unless-stopped
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
+      - caddy-config:/config
+    networks:
+      - pluxa-net
+
+  # 2. Dedicated PostgreSQL 16 Database for Pluxa Core
   pluxa-db:
     image: postgres:16-alpine
     container_name: pluxa-db
@@ -16,9 +31,9 @@ services:
       timeout: 3s
       retries: 10
     networks:
-      - default
+      - pluxa-net
 
-  # 2. Pluxa Hub (Multi-Device Remote MCP Broker & Svelte 5 Dashboard)
+  # 3. Pluxa Hub (Control Plane, MCP Gateway & Extensions Federation)
   hub:
     build: .
     image: pluxa-runtime:latest
@@ -45,13 +60,12 @@ services:
     volumes:
       - ./bin:/usr/local/share/pluxa:ro
     networks:
-      - default
-      - gateway
+      - pluxa-net
 
-  # 3. 9Router (Unified Multi-Provider LLM Proxy & Auto-Fallback Gateway)
+  # 4. 9Router (Unified Multi-Provider LLM Proxy & Auto-Fallback Gateway)
   router:
     image: ghcr.io/decolua/9router:latest
-    container_name: pluxa-9router
+    container_name: pluxa-router
     restart: unless-stopped
     expose:
       - "20128"
@@ -60,17 +74,16 @@ services:
     volumes:
       - router-data:/app/data
     networks:
-      - default
-      - gateway
+      - pluxa-net
 
-  # 4. Isolated Agent Container (Sandboxed container agent on Oracle Cloud)
+  # 5. Isolated Cloud Sandbox Agent
   sandbox:
     image: pluxa-runtime:latest
     container_name: pluxa-sandbox
     command:
       - "agent"
       - "--hub"
-      - "ws://hub:8080/ws/agent"
+      - "ws://pluxa-hub:8080/ws/agent"
       - "--name"
       - "oracle-sandbox-01"
       - "--mode"
@@ -85,13 +98,14 @@ services:
     volumes:
       - ./sandbox:/workspace
     networks:
-      - default
+      - pluxa-net
 
 networks:
-  gateway:
-    external: true
-    name: mcp-hub_default
+  pluxa-net:
+    name: pluxa-net
 
 volumes:
+  caddy-data:
+  caddy-config:
   pluxa-db-data:
   router-data:
