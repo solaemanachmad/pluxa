@@ -20,6 +20,8 @@ pub async fn protected_resource(State(state): State<AppState>) -> Json<Value> {
     let base = &state.config.public_url;
     Json(json!({
         "resource": format!("{}/mcp", base),
+        "resource_name": "Pluxa",
+        "resource_documentation": base,
         "authorization_servers": [base],
         "bearer_methods_supported": ["header"],
         "scopes_supported": ["mcp:tools", "devices:read", "devices:write"]
@@ -31,6 +33,7 @@ pub async fn auth_server_metadata(State(state): State<AppState>) -> Json<Value> 
     let base = &state.config.public_url;
     Json(json!({
         "issuer": base,
+        "service_documentation": base,
         "authorization_endpoint": format!("{}/oauth/authorize", base),
         "token_endpoint": format!("{}/oauth/token", base),
         "registration_endpoint": format!("{}/oauth/register", base),

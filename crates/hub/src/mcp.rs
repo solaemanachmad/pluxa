@@ -65,14 +65,18 @@ pub async fn mcp_handler(
     match req.method.as_str() {
         "initialize" => {
             let result = json!({
-                "protocolVersion": "2024-11-05",
+                "protocolVersion": "2025-03-26",
                 "capabilities": {
                     "tools": { "listChanged": true }
                 },
                 "serverInfo": {
-                    "name": "pluxa-hub",
-                    "version": "0.2.0"
-                }
+                    "name": "pluxa",
+                    "title": "Pluxa",
+                    "version": "0.2.0",
+                    "description": "Self-hosted multi-device MCP control plane for files, terminal, desktop automation, and pluggable extensions.",
+                    "websiteUrl": state.config.public_url
+                },
+                "instructions": "Use Pluxa to manage connected machines. Call 'devices' first to list online machines, then use 'info', 'files', 'read', 'write', 'run', 'transfer', or desktop tools ('screen', 'click', 'type', 'scroll', 'open', 'clip')."
             });
             (StatusCode::OK, Json(JsonRpcResponse::ok(id, result))).into_response()
         }
