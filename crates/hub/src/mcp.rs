@@ -357,9 +357,27 @@ async fn dispatch_tool(
                         .db
                         .log_audit(&principal.user_id, &device_id, tool_name, true, ms)
                         .await;
-                    ToolResult::text(
-                        serde_json::to_string_pretty(&data).unwrap_or_else(|_| data.to_string()),
-                    )
+                    if let (Some(b64), Some(mime)) = (
+                        data.get("image_base64").and_then(|v| v.as_str()),
+                        data.get("mime_type").and_then(|v| v.as_str()),
+                    ) {
+                        let meta = json!({
+                            "width": data.get("width"),
+                            "height": data.get("height"),
+                            "scaled_width": data.get("scaled_width"),
+                            "scaled_height": data.get("scaled_height"),
+                        });
+                        ToolResult::image(
+                            mime,
+                            b64,
+                            serde_json::to_string(&meta).unwrap_or_else(|_| "{}".to_string()),
+                        )
+                    } else {
+                        ToolResult::text(
+                            serde_json::to_string_pretty(&data)
+                                .unwrap_or_else(|_| data.to_string()),
+                        )
+                    }
                 }
                 Ok((false, err)) => {
                     state

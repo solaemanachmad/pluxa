@@ -39,6 +39,15 @@ impl Guard {
         Ok(())
     }
 
+    pub fn ensure_full_allowed(&self) -> Result<()> {
+        if self.mode != AccessMode::Full {
+            return Err(anyhow!(
+                "Desktop control requires 'full' access mode. Restart agent with mode=full."
+            ));
+        }
+        Ok(())
+    }
+
     /// Resolves a target path and verifies it does not escape the sandbox when in `workspace` mode.
     pub fn resolve_path(&self, input: &str) -> Result<PathBuf> {
         let candidate = Path::new(input);

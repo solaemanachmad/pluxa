@@ -67,7 +67,12 @@ pub struct ToolSpec {
 pub struct ToolContent {
     #[serde(rename = "type")]
     pub kind: String,
-    pub text: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub text: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub data: Option<String>,
+    #[serde(rename = "mimeType", skip_serializing_if = "Option::is_none")]
+    pub mime_type: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -82,8 +87,34 @@ impl ToolResult {
         Self {
             content: vec![ToolContent {
                 kind: "text".to_string(),
-                text: text.into(),
+                text: Some(text.into()),
+                data: None,
+                mime_type: None,
             }],
+            is_error: None,
+        }
+    }
+
+    pub fn image(
+        mime_type: impl Into<String>,
+        base64_data: impl Into<String>,
+        caption: impl Into<String>,
+    ) -> Self {
+        Self {
+            content: vec![
+                ToolContent {
+                    kind: "image".to_string(),
+                    text: None,
+                    data: Some(base64_data.into()),
+                    mime_type: Some(mime_type.into()),
+                },
+                ToolContent {
+                    kind: "text".to_string(),
+                    text: Some(caption.into()),
+                    data: None,
+                    mime_type: None,
+                },
+            ],
             is_error: None,
         }
     }
@@ -92,7 +123,9 @@ impl ToolResult {
         Self {
             content: vec![ToolContent {
                 kind: "text".to_string(),
-                text: text.into(),
+                text: Some(text.into()),
+                data: None,
+                mime_type: None,
             }],
             is_error: Some(true),
         }
