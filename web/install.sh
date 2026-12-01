@@ -16,7 +16,7 @@ fi
 
 DEVICE_NAME="${PLUXA_NAME:-$(hostname)}"
 MODE="${PLUXA_MODE:-workspace}"
-WORK_DIR="${PLUXA_DIR:-$(pwd)/workspace}"
+WORK_DIR="${PLUXA_DIR:-$HOME/pluxa-workspace}"
 mkdir -p "$WORK_DIR"
 
 echo "[Pluxa] Starting agent '$DEVICE_NAME' (mode: $MODE, dir: $WORK_DIR)..."

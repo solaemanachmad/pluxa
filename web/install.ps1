@@ -21,9 +21,21 @@ if ($UserPath -notlike "*$BinDir*") {
     [Environment]::SetEnvironmentVariable('Path', "$BinDir;$UserPath", 'User')
 }
 
+$DefaultWorkDir = Join-Path $env:USERPROFILE 'Pluxa\workspace'
 $DeviceName = if ($env:PLUXA_NAME) { $env:PLUXA_NAME } else { $env:COMPUTERNAME.ToLower() }
 $Mode = if ($env:PLUXA_MODE) { $env:PLUXA_MODE } else { 'workspace' }
-$WorkDir = if ($env:PLUXA_DIR) { $env:PLUXA_DIR } else { (Join-Path $PWD 'workspace') }
+$WorkDir = if ($env:PLUXA_DIR) { $env:PLUXA_DIR } else { $DefaultWorkDir }
+
+# Guard against running from C:\Windows\System32 with a relative path
+$ResolvedDir = [System.IO.Path]::GetFullPath((Join-Path $PWD.Path $WorkDir))
+if ([System.IO.Path]::IsPathRooted($WorkDir)) {
+    $ResolvedDir = [System.IO.Path]::GetFullPath($WorkDir)
+}
+if ($ResolvedDir -like "$env:SystemRoot*") {
+    Write-Host "[Pluxa] Protected system directory detected ($ResolvedDir). Using $DefaultWorkDir instead." -ForegroundColor Yellow
+    $WorkDir = $DefaultWorkDir
+}
+
 New-Item -ItemType Directory -Force -Path $WorkDir | Out-Null
 
 Write-Host "[Pluxa] Starting agent '$DeviceName' (mode: $Mode, dir: $WorkDir)..." -ForegroundColor Green
