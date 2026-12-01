@@ -1,4 +1,5 @@
 use crate::auth;
+use crate::totp;
 use crate::AppState;
 use axum::{
     extract::{Path, State},
@@ -14,6 +15,35 @@ use serde_json::{json, Value};
 pub struct AuthFormReq {
     pub email: String,
     pub password: String,
+    #[serde(default)]
+    pub code: String,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct ProfileReq {
+    pub username: String,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct PasswordReq {
+    pub current: String,
+    pub next: String,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct TotpVerifyReq {
+    pub code: String,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct TotpDisableReq {
+    pub password: String,
+    pub code: String,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct RevokeSessionReq {
+    pub id: String,
 }
 
 #[derive(Debug, Deserialize)]
@@ -93,7 +123,7 @@ pub async fn register_user(
     }
 }
 
-/// Sign in with Email + Password (`POST /api/auth/login`).
+/// Sign in with Email + Password (+ 6-digit TOTP 2FA if enabled) (`POST /api/auth/login`).
 pub async fn login_user(
     State(state): State<AppState>,
     Json(req): Json<AuthFormReq>,
@@ -108,15 +138,247 @@ pub async fn login_user(
         }
     };
 
+    if user.totp_enabled {
+        if req.code.trim().is_empty() {
+            return (
+                StatusCode::OK,
+                Json(json!({
+                    "ok": false,
+                    "totp_required": true,
+                    "error": "Enter the 6-digit code from your authenticator app."
+                })),
+            );
+        }
+        let valid = user
+            .totp_secret
+            .as_deref()
+            .map(|sec| totp::verify_code(sec, &req.code))
+            .unwrap_or(false);
+        if !valid {
+            return (
+                StatusCode::UNAUTHORIZED,
+                Json(json!({
+                    "ok": false,
+                    "totp_required": true,
+                    "error": "Invalid 2FA authenticator code."
+                })),
+            );
+        }
+    }
+
     match state.db.create_session(&user.id, "web", 30).await {
         Ok(token) => (
             StatusCode::OK,
             Json(json!({
                 "ok": true,
                 "token": token,
-                "user": { "id": user.id, "email": user.email, "role": user.role }
+                "user": auth::principal_from_user(user)
             })),
         ),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "ok": false, "error": e.to_string() })),
+        ),
+    }
+}
+
+/// Update account username (`POST /api/account/profile`).
+pub async fn update_profile(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(req): Json<ProfileReq>,
+) -> impl IntoResponse {
+    let Some(p) = auth::resolve_principal(&headers, &state.db, &state.config.master_token).await
+    else {
+        return (StatusCode::UNAUTHORIZED, Json(json!({ "ok": false, "error": "Unauthorized" })));
+    };
+    let clean = req.username.trim();
+    if clean.len() < 2 || clean.len() > 32 {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "ok": false, "error": "Username must be 2 to 32 characters." })),
+        );
+    }
+    match state.db.update_username(&p.user_id, clean).await {
+        Ok(_) => (StatusCode::OK, Json(json!({ "ok": true, "username": clean }))),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "ok": false, "error": e.to_string() })),
+        ),
+    }
+}
+
+/// Change account password and revoke other active sessions (`POST /api/account/password`).
+pub async fn change_password(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(req): Json<PasswordReq>,
+) -> impl IntoResponse {
+    let Some(p) = auth::resolve_principal(&headers, &state.db, &state.config.master_token).await
+    else {
+        return (StatusCode::UNAUTHORIZED, Json(json!({ "ok": false, "error": "Unauthorized" })));
+    };
+    let Ok(Some(user)) = state.db.find_user_by_id(&p.user_id).await else {
+        return (StatusCode::NOT_FOUND, Json(json!({ "ok": false, "error": "User not found" })));
+    };
+    if !auth::verify_password(&req.current, &user.password_hash) {
+        return (
+            StatusCode::UNAUTHORIZED,
+            Json(json!({ "ok": false, "error": "Current password is incorrect." })),
+        );
+    }
+    let new_hash = match auth::hash_password(&req.next) {
+        Ok(h) => h,
+        Err(e) => return (StatusCode::BAD_REQUEST, Json(json!({ "ok": false, "error": e.to_string() }))),
+    };
+    let current_tok = auth::extract_bearer(&headers);
+    match state
+        .db
+        .update_password(&user.id, &new_hash, current_tok.as_deref())
+        .await
+    {
+        Ok(_) => (
+            StatusCode::OK,
+            Json(json!({ "ok": true, "message": "Password updated. Other sessions revoked." })),
+        ),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "ok": false, "error": e.to_string() })),
+        ),
+    }
+}
+
+/// Generate a new TOTP 2FA secret + local SVG QR code (`POST /api/account/totp/setup`).
+pub async fn totp_setup(State(state): State<AppState>, headers: HeaderMap) -> impl IntoResponse {
+    let Some(p) = auth::resolve_principal(&headers, &state.db, &state.config.master_token).await
+    else {
+        return (StatusCode::UNAUTHORIZED, Json(json!({ "ok": false, "error": "Unauthorized" })));
+    };
+    if p.user_id == "system" {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "ok": false, "error": "Sign in with your email account to configure 2FA." })),
+        );
+    }
+    let secret = totp::generate_secret();
+    if let Err(e) = state.db.set_totp_pending(&p.user_id, &secret).await {
+        return (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "ok": false, "error": e.to_string() })),
+        );
+    }
+    let uri = totp::otpauth_uri(&p.email, &secret);
+    let qr = totp::qr_data_uri(&uri).unwrap_or_default();
+    (
+        StatusCode::OK,
+        Json(json!({
+            "ok": true,
+            "secret": secret,
+            "uri": uri,
+            "qr": qr
+        })),
+    )
+}
+
+/// Verify 6-digit TOTP code and enable 2FA (`POST /api/account/totp/verify`).
+pub async fn totp_verify(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(req): Json<TotpVerifyReq>,
+) -> impl IntoResponse {
+    let Some(p) = auth::resolve_principal(&headers, &state.db, &state.config.master_token).await
+    else {
+        return (StatusCode::UNAUTHORIZED, Json(json!({ "ok": false, "error": "Unauthorized" })));
+    };
+    let Ok(Some(user)) = state.db.find_user_by_id(&p.user_id).await else {
+        return (StatusCode::NOT_FOUND, Json(json!({ "ok": false, "error": "User not found" })));
+    };
+    let valid = user
+        .totp_secret
+        .as_deref()
+        .map(|sec| totp::verify_code(sec, &req.code))
+        .unwrap_or(false);
+    if !valid {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "ok": false, "error": "Invalid 6-digit code. Check your authenticator app time and try again." })),
+        );
+    }
+    match state.db.enable_totp(&user.id).await {
+        Ok(_) => (StatusCode::OK, Json(json!({ "ok": true, "totp_enabled": true }))),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "ok": false, "error": e.to_string() })),
+        ),
+    }
+}
+
+/// Disable 2FA after confirming current password + 6-digit code (`POST /api/account/totp/disable`).
+pub async fn totp_disable(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(req): Json<TotpDisableReq>,
+) -> impl IntoResponse {
+    let Some(p) = auth::resolve_principal(&headers, &state.db, &state.config.master_token).await
+    else {
+        return (StatusCode::UNAUTHORIZED, Json(json!({ "ok": false, "error": "Unauthorized" })));
+    };
+    let Ok(Some(user)) = state.db.find_user_by_id(&p.user_id).await else {
+        return (StatusCode::NOT_FOUND, Json(json!({ "ok": false, "error": "User not found" })));
+    };
+    if !auth::verify_password(&req.password, &user.password_hash) {
+        return (
+            StatusCode::UNAUTHORIZED,
+            Json(json!({ "ok": false, "error": "Password is incorrect." })),
+        );
+    }
+    let valid = user
+        .totp_secret
+        .as_deref()
+        .map(|sec| totp::verify_code(sec, &req.code))
+        .unwrap_or(false);
+    if !valid {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "ok": false, "error": "Invalid 6-digit 2FA code." })),
+        );
+    }
+    match state.db.disable_totp(&user.id).await {
+        Ok(_) => (StatusCode::OK, Json(json!({ "ok": true, "totp_enabled": false }))),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "ok": false, "error": e.to_string() })),
+        ),
+    }
+}
+
+/// List active sessions for the signed-in user (`GET /api/account/sessions`).
+pub async fn list_sessions(State(state): State<AppState>, headers: HeaderMap) -> impl IntoResponse {
+    let Some(p) = auth::resolve_principal(&headers, &state.db, &state.config.master_token).await
+    else {
+        return (StatusCode::UNAUTHORIZED, Json(json!({ "ok": false, "error": "Unauthorized" })));
+    };
+    match state.db.list_sessions(&p.user_id).await {
+        Ok(sessions) => (StatusCode::OK, Json(json!({ "ok": true, "sessions": sessions }))),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "ok": false, "error": e.to_string() })),
+        ),
+    }
+}
+
+/// Revoke a specific session by its prefix (`POST /api/account/sessions/revoke`).
+pub async fn revoke_session(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(req): Json<RevokeSessionReq>,
+) -> impl IntoResponse {
+    let Some(p) = auth::resolve_principal(&headers, &state.db, &state.config.master_token).await
+    else {
+        return (StatusCode::UNAUTHORIZED, Json(json!({ "ok": false, "error": "Unauthorized" })));
+    };
+    match state.db.revoke_session_prefix(&p.user_id, &req.id).await {
+        Ok(_) => (StatusCode::OK, Json(json!({ "ok": true }))),
         Err(e) => (
             StatusCode::INTERNAL_SERVER_ERROR,
             Json(json!({ "ok": false, "error": e.to_string() })),

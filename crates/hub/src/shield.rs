@@ -119,6 +119,7 @@ pub async fn throttle(
     let ip = client_ip(&req);
     let path = req.uri().path();
     let is_sensitive = path.starts_with("/api/auth/")
+        || path.starts_with("/api/account/")
         || path.starts_with("/api/pair/")
         || path.starts_with("/oauth/");
 

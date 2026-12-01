@@ -32,7 +32,9 @@ pub struct PairSession {
 pub struct AuthPrincipal {
     pub user_id: String,
     pub email: String,
+    pub username: String,
     pub role: String,
+    pub totp_enabled: bool,
 }
 
 impl AuthPrincipal {
@@ -189,7 +191,9 @@ pub async fn resolve_principal(
         return Some(AuthPrincipal {
             user_id: "system".to_string(),
             email: "admin@pluxa.tech".to_string(),
+            username: "admin".to_string(),
             role: "admin".to_string(),
+            totp_enabled: false,
         });
     }
 
@@ -197,10 +201,17 @@ pub async fn resolve_principal(
 }
 
 pub fn principal_from_user(u: User) -> AuthPrincipal {
+    let uname = if u.username.is_empty() {
+        u.email.split('@').next().unwrap_or("user").to_string()
+    } else {
+        u.username
+    };
     AuthPrincipal {
         user_id: u.id,
         email: u.email,
+        username: uname,
         role: u.role,
+        totp_enabled: u.totp_enabled,
     }
 }
 

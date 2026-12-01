@@ -1,5 +1,6 @@
 use crate::auth::verify_password;
 use crate::db::OAuthCodeRecord;
+use crate::totp;
 use crate::AppState;
 use axum::{
     extract::{Query, State},
@@ -163,6 +164,8 @@ fn render_consent_page(q: &AuthorizeQuery, client_name: &str, error: Option<&str
       <input id="email" name="email" type="email" required placeholder="you@example.com" autocomplete="email" />
       <label for="password">Password</label>
       <input id="password" name="password" type="password" required placeholder="••••••••" autocomplete="current-password" />
+      <label for="totp">2FA Code (if enabled)</label>
+      <input id="totp" name="totp" type="text" inputmode="numeric" pattern="[0-9]*" maxlength="6" placeholder="6-digit authenticator code" autocomplete="one-time-code" />
       <button type="submit">Sign In &amp; Authorize</button>
     </form>
   </div>
@@ -219,6 +222,8 @@ pub struct AuthorizeForm {
     pub code_challenge_method: String,
     pub email: String,
     pub password: String,
+    #[serde(default)]
+    pub totp: String,
 }
 
 /// POST /oauth/authorize — Authenticates user email+password, creates PKCE code, redirects to AI client
@@ -265,6 +270,22 @@ pub async fn authorize_post(
                 .into_response();
         }
     };
+
+    if user.totp_enabled {
+        let valid = user
+            .totp_secret
+            .as_deref()
+            .map(|sec| totp::verify_code(sec, &form.totp))
+            .unwrap_or(false);
+        if !valid {
+            return render_consent_page(
+                &q,
+                &client_name,
+                Some("Valid 6-digit 2FA authenticator code required."),
+            )
+            .into_response();
+        }
+    }
 
     let code = format!("plxauth_{}", Uuid::new_v4().simple());
     let rec = OAuthCodeRecord {

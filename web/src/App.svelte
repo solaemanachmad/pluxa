@@ -7,12 +7,28 @@
   let currentUser = $state(null);
   let openSignup = $state(true);
 
-  // Email / Password auth form state
+  // Email / Password + 2FA auth form state
   let authMode = $state('login'); // 'login' | 'register'
   let email = $state('');
   let password = $state('');
+  let totpLoginCode = $state('');
+  let totpRequired = $state(false);
   let loginError = $state('');
   let authLoading = $state(false);
+
+  // Account & 2FA Settings state
+  let editUsername = $state('');
+  let profileNotice = $state('');
+  let currentPass = $state('');
+  let nextPass = $state('');
+  let passNotice = $state('');
+  let totpQr = $state('');
+  let totpSecret = $state('');
+  let totpVerifyCode = $state('');
+  let totpDisablePass = $state('');
+  let totpDisableCode = $state('');
+  let totpNotice = $state('');
+  let activeSessions = $state([]);
 
   // Navigation & Fleet state
   let activeTab = $state('fleet');
@@ -130,6 +146,9 @@
       if (j.authenticated) {
         authenticated = true;
         currentUser = j.user || null;
+        if (currentUser && !editUsername) {
+          editUsername = currentUser.username || '';
+        }
         devices = j.online_devices || [];
         pairedDevices = j.paired_devices || [];
         pendingPairs = j.pending_pairs || [];
@@ -169,6 +188,133 @@
     }
   }
 
+  async function fetchSessions() {
+    if (!authenticated || !sessionToken) return;
+    try {
+      const r = await fetch('/api/account/sessions', {
+        cache: 'no-store',
+        headers: { Authorization: `Bearer ${sessionToken}` }
+      });
+      const j = await r.json();
+      if (r.ok && j.ok) activeSessions = j.sessions || [];
+    } catch {}
+  }
+
+  async function handleUpdateProfile(e) {
+    if (e) e.preventDefault();
+    profileNotice = '';
+    const r = await fetch('/api/account/profile', {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        Authorization: `Bearer ${sessionToken}`
+      },
+      body: JSON.stringify({ username: editUsername })
+    });
+    const j = await r.json();
+    if (r.ok && j.ok) {
+      profileNotice = `Username updated to @${j.username}`;
+      fetchStatus();
+    } else {
+      profileNotice = `Error: ${j.error || r.status}`;
+    }
+  }
+
+  async function handleChangePassword(e) {
+    if (e) e.preventDefault();
+    passNotice = '';
+    const r = await fetch('/api/account/password', {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        Authorization: `Bearer ${sessionToken}`
+      },
+      body: JSON.stringify({ current: currentPass, next: nextPass })
+    });
+    const j = await r.json();
+    if (r.ok && j.ok) {
+      passNotice = j.message || 'Password updated.';
+      currentPass = '';
+      nextPass = '';
+      fetchSessions();
+    } else {
+      passNotice = `Error: ${j.error || r.status}`;
+    }
+  }
+
+  async function startTotpSetup() {
+    totpNotice = '';
+    const r = await fetch('/api/account/totp/setup', {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${sessionToken}` }
+    });
+    const j = await r.json();
+    if (r.ok && j.ok) {
+      totpQr = j.qr;
+      totpSecret = j.secret;
+      totpVerifyCode = '';
+    } else {
+      totpNotice = `Error: ${j.error || r.status}`;
+    }
+  }
+
+  async function verifyTotpSetup(e) {
+    if (e) e.preventDefault();
+    totpNotice = '';
+    const r = await fetch('/api/account/totp/verify', {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        Authorization: `Bearer ${sessionToken}`
+      },
+      body: JSON.stringify({ code: totpVerifyCode })
+    });
+    const j = await r.json();
+    if (r.ok && j.ok) {
+      totpNotice = '2FA Authenticator enabled successfully!';
+      totpQr = '';
+      totpSecret = '';
+      totpVerifyCode = '';
+      fetchStatus();
+    } else {
+      totpNotice = `Error: ${j.error || r.status}`;
+    }
+  }
+
+  async function handleDisableTotp(e) {
+    if (e) e.preventDefault();
+    totpNotice = '';
+    const r = await fetch('/api/account/totp/disable', {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        Authorization: `Bearer ${sessionToken}`
+      },
+      body: JSON.stringify({ password: totpDisablePass, code: totpDisableCode })
+    });
+    const j = await r.json();
+    if (r.ok && j.ok) {
+      totpNotice = '2FA disabled.';
+      totpDisablePass = '';
+      totpDisableCode = '';
+      fetchStatus();
+    } else {
+      totpNotice = `Error: ${j.error || r.status}`;
+    }
+  }
+
+  async function revokeSession(id) {
+    await fetch('/api/account/sessions/revoke', {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        Authorization: `Bearer ${sessionToken}`
+      },
+      body: JSON.stringify({ id })
+    });
+    fetchSessions();
+  }
+
   async function handleAuthSubmit(e) {
     if (e) e.preventDefault();
     loginError = '';
@@ -182,13 +328,18 @@
       const r = await fetch(endpoint, {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ email: email.trim(), password })
+        body: JSON.stringify({ email: email.trim(), password, code: totpLoginCode.trim() })
       });
       const j = await r.json();
-      if (r.ok && j.ok && j.token) {
+      if (j.totp_required && !j.ok) {
+        totpRequired = true;
+        loginError = j.error || 'Enter your 6-digit 2FA code.';
+      } else if (r.ok && j.ok && j.token) {
         sessionToken = j.token;
         localStorage.setItem('pluxa_session', j.token);
         password = '';
+        totpLoginCode = '';
+        totpRequired = false;
         await fetchStatus(j.token);
         await fetchAuditLogs();
       } else {
@@ -471,6 +622,16 @@
           >
             Activity
           </button>
+          <button
+            class="nav-btn"
+            class:active={activeTab === 'account'}
+            onclick={() => {
+              activeTab = 'account';
+              fetchSessions();
+            }}
+          >
+            Account
+          </button>
         </nav>
       {/if}
     </div>
@@ -487,7 +648,7 @@
 
       {#if authenticated}
         {#if currentUser}
-          <span class="badge desktop-nav">{currentUser.email}</span>
+          <span class="badge desktop-nav">@{currentUser.username || currentUser.email}</span>
         {/if}
         <button class="btn" onclick={handleSignOut}>Sign Out</button>
       {/if}
@@ -645,6 +806,23 @@
               autocomplete={authMode === 'register' ? 'new-password' : 'current-password'}
             />
           </div>
+
+          {#if totpRequired && authMode === 'login'}
+            <div class="field">
+              <label class="field-label" for="auth-totp">2FA Authenticator Code</label>
+              <input
+                id="auth-totp"
+                class="input mono"
+                type="text"
+                inputmode="numeric"
+                maxlength="6"
+                required
+                bind:value={totpLoginCode}
+                placeholder="123456"
+                autocomplete="one-time-code"
+              />
+            </div>
+          {/if}
 
           {#if loginError}
             <p style="color:var(--red);font-size:12.5px;margin:0 0 12px">{loginError}</p>
@@ -1096,6 +1274,135 @@
         {/if}
       </div>
     {/if}
+    {#if activeTab === 'account'}
+      <div class="split-2">
+        <!-- 2FA TOTP Security Card -->
+        <div class="card">
+          <div class="card-head">
+            <div>
+              <h2>Two-Factor Authentication (2FA)</h2>
+              <p>Protect web login and AI OAuth sign-ins with Google Authenticator or Authy.</p>
+            </div>
+            {#if currentUser && currentUser.totp_enabled}
+              <span class="badge emerald">2FA Active</span>
+            {:else}
+              <span class="badge amber">Not Enabled</span>
+            {/if}
+          </div>
+          <div class="card-body">
+            {#if currentUser && currentUser.totp_enabled}
+              <p style="margin:0 0 14px;font-size:13px;color:var(--text-secondary)">
+                Your account requires a 6-digit authenticator code on every login and OAuth authorization.
+              </p>
+              <form onsubmit={handleDisableTotp}>
+                <div class="field">
+                  <label class="field-label" for="dis-pass">Current Password</label>
+                  <input id="dis-pass" class="input" type="password" required bind:value={totpDisablePass} placeholder="••••••••" />
+                </div>
+                <div class="field">
+                  <label class="field-label" for="dis-code">6-Digit Authenticator Code</label>
+                  <input id="dis-code" class="input mono" type="text" maxlength="6" required bind:value={totpDisableCode} placeholder="123456" />
+                </div>
+                <button class="btn" type="submit" style="color:var(--red);border-color:rgba(239,68,68,0.3)">
+                  Disable 2FA
+                </button>
+              </form>
+            {:else if totpQr}
+              <div style="text-align:center;margin-bottom:16px">
+                <div style="display:inline-block;background:#ffffff;padding:12px;border-radius:10px;border:1px solid var(--border)">
+                  <img src={totpQr} alt="2FA QR Code" width="190" height="190" style="display:block" />
+                </div>
+                <div style="margin-top:10px;font-size:12px;color:var(--text-secondary)">
+                  Scan with Google Authenticator / Authy, or enter key manually:
+                </div>
+                <div class="code-line" style="margin-top:8px">
+                  <span>{totpSecret}</span>
+                  <button class="btn" onclick={() => copyText(totpSecret, 'totp-sec')}>
+                    {copiedKey === 'totp-sec' ? 'Copied' : 'Copy'}
+                  </button>
+                </div>
+              </div>
+              <form onsubmit={verifyTotpSetup}>
+                <div class="field">
+                  <label class="field-label" for="ver-code">Enter 6-Digit Code to Activate</label>
+                  <div style="display:flex;gap:8px">
+                    <input id="ver-code" class="input mono" type="text" maxlength="6" required bind:value={totpVerifyCode} placeholder="123456" />
+                    <button class="btn btn-primary" type="submit">Verify &amp; Enable</button>
+                  </div>
+                </div>
+              </form>
+            {:else}
+              <p style="margin:0 0 16px;font-size:13px;color:var(--text-secondary)">
+                Generate an RFC 6238 TOTP QR code locally on your server (zero third-party tracking).
+              </p>
+              <button class="btn btn-primary" onclick={startTotpSetup}>
+                Setup 2FA with QR Code
+              </button>
+            {/if}
+
+            {#if totpNotice}
+              <p style="margin:12px 0 0;font-size:12.5px;color:var(--emerald)">{totpNotice}</p>
+            {/if}
+          </div>
+        </div>
+
+        <!-- Profile, Password & Sessions Card -->
+        <div class="card">
+          <div class="card-head">
+            <div>
+              <h2>Profile &amp; Password</h2>
+              <p>{currentUser ? currentUser.email : ''}</p>
+            </div>
+          </div>
+          <div class="card-body">
+            <form onsubmit={handleUpdateProfile} style="margin-bottom:20px;padding-bottom:18px;border-bottom:1px solid var(--border)">
+              <label class="field-label" for="prof-user">Username</label>
+              <div style="display:flex;gap:8px">
+                <input id="prof-user" class="input mono" type="text" bind:value={editUsername} placeholder="achmad" />
+                <button class="btn" type="submit">Save</button>
+              </div>
+              {#if profileNotice}
+                <p style="margin:8px 0 0;font-size:12px;color:var(--emerald)">{profileNotice}</p>
+              {/if}
+            </form>
+
+            <form onsubmit={handleChangePassword} style="margin-bottom:20px;padding-bottom:18px;border-bottom:1px solid var(--border)">
+              <div class="field-grid">
+                <div>
+                  <label class="field-label" for="cp-cur">Current Password</label>
+                  <input id="cp-cur" class="input" type="password" required bind:value={currentPass} placeholder="••••••••" />
+                </div>
+                <div>
+                  <label class="field-label" for="cp-new">New Password</label>
+                  <input id="cp-new" class="input" type="password" required bind:value={nextPass} placeholder="Min 8 chars" />
+                </div>
+              </div>
+              <button class="btn btn-primary" type="submit">Change Password</button>
+              {#if passNotice}
+                <p style="margin:8px 0 0;font-size:12px;color:var(--emerald)">{passNotice}</p>
+              {/if}
+            </form>
+
+            <span class="field-label">Active Sessions ({activeSessions.length})</span>
+            {#if activeSessions.length === 0}
+              <div style="color:var(--text-muted);font-size:12.5px">No active sessions listed.</div>
+            {:else}
+              {#each activeSessions as s (s.id)}
+                <div style="display:flex;justify-content:space-between;align-items:center;padding:8px 0;border-bottom:1px solid var(--border)">
+                  <div>
+                    <strong class="mono" style="font-size:12px">{s.label}</strong>
+                    <div style="font-size:11.5px;color:var(--text-muted)">
+                      Created {new Date(s.created_at).toLocaleDateString()} · Exp {new Date(s.expires_at).toLocaleDateString()}
+                    </div>
+                  </div>
+                  <button class="btn" onclick={() => revokeSession(s.id)}>Revoke</button>
+                </div>
+              {/each}
+            {/if}
+          </div>
+        </div>
+      </div>
+    {/if}
   </main>
 
   <nav class="mobile-nav">
@@ -1112,14 +1419,14 @@
       <span>Console</span>
     </button>
     <button
-      class:active={activeTab === 'audit'}
+      class:active={activeTab === 'account'}
       onclick={() => {
-        activeTab = 'audit';
-        fetchAuditLogs();
+        activeTab = 'account';
+        fetchSessions();
       }}
     >
-      <span>📋</span>
-      <span>Activity</span>
+      <span>🔐</span>
+      <span>Account</span>
     </button>
   </nav>
 {/if}

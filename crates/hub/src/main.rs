@@ -7,6 +7,7 @@ mod portal;
 mod registry;
 mod relay;
 mod shield;
+mod totp;
 
 use auth::PairStore;
 use axum::{
@@ -62,11 +63,18 @@ async fn main() -> anyhow::Result<()> {
         .route("/bin/agent-linux", get(portal::download_linux_agent))
         .route("/install.ps1", get(portal::install_ps1))
         .route("/install.sh", get(portal::install_sh))
-        // Email Auth, Pairing & Control Plane API
+        // Email Auth, Account, 2FA, Pairing & Control Plane API
         .route("/api/status", get(portal::status_api))
         .route("/api/auth/register", post(portal::register_user))
         .route("/api/auth/login", post(portal::login_user))
         .route("/api/auth/logout", post(portal::logout_user))
+        .route("/api/account/profile", post(portal::update_profile))
+        .route("/api/account/password", post(portal::change_password))
+        .route("/api/account/totp/setup", post(portal::totp_setup))
+        .route("/api/account/totp/verify", post(portal::totp_verify))
+        .route("/api/account/totp/disable", post(portal::totp_disable))
+        .route("/api/account/sessions", get(portal::list_sessions))
+        .route("/api/account/sessions/revoke", post(portal::revoke_session))
         .route("/api/pair/request", post(portal::request_pair))
         .route("/api/pair/poll/:code", get(portal::poll_pair))
         .route("/api/pair/approve", post(portal::approve_pair))

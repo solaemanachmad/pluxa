@@ -10,10 +10,22 @@ use uuid::Uuid;
 pub struct User {
     pub id: String,
     pub email: String,
+    pub username: String,
     #[serde(skip_serializing)]
     pub password_hash: String,
     pub role: String,
+    #[serde(skip_serializing)]
+    pub totp_secret: Option<String>,
+    pub totp_enabled: bool,
     pub created_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SessionInfo {
+    pub id: String,
+    pub label: String,
+    pub created_at: DateTime<Utc>,
+    pub expires_at: DateTime<Utc>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -116,6 +128,9 @@ impl Db {
                 duration_ms INTEGER NOT NULL,
                 created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
             )"#,
+            r#"ALTER TABLE users ADD COLUMN IF NOT EXISTS username TEXT NOT NULL DEFAULT ''"#,
+            r#"ALTER TABLE users ADD COLUMN IF NOT EXISTS totp_secret TEXT"#,
+            r#"ALTER TABLE users ADD COLUMN IF NOT EXISTS totp_enabled BOOLEAN NOT NULL DEFAULT FALSE"#,
         ];
 
         for sql in stmts {
@@ -133,47 +148,150 @@ impl Db {
 
     pub async fn create_user(&self, email: &str, password_hash: &str) -> Result<User> {
         let norm = email.trim().to_lowercase();
+        let default_name = norm.split('@').next().unwrap_or("user").to_string();
         let existing = self.count_users().await?;
         let role = if existing == 0 { "admin" } else { "user" };
         let id = Uuid::new_v4().to_string();
 
         let row = sqlx::query(
-            "INSERT INTO users (id, email, password_hash, role) VALUES ($1, $2, $3, $4)
-             RETURNING id, email, password_hash, role, created_at",
+            "INSERT INTO users (id, email, username, password_hash, role) VALUES ($1, $2, $3, $4, $5)
+             RETURNING id, email, username, password_hash, role, totp_secret, totp_enabled, created_at",
         )
         .bind(&id)
         .bind(&norm)
+        .bind(&default_name)
         .bind(password_hash)
         .bind(role)
         .fetch_one(&self.pool)
         .await
         .map_err(|e| anyhow!("Email already registered or database error: {}", e))?;
 
-        Ok(User {
-            id: row.get("id"),
-            email: row.get("email"),
-            password_hash: row.get("password_hash"),
-            role: row.get("role"),
-            created_at: row.get("created_at"),
-        })
+        Ok(Self::row_to_user(&row))
+    }
+
+    fn row_to_user(r: &sqlx::postgres::PgRow) -> User {
+        User {
+            id: r.get("id"),
+            email: r.get("email"),
+            username: r.get("username"),
+            password_hash: r.get("password_hash"),
+            role: r.get("role"),
+            totp_secret: r.get("totp_secret"),
+            totp_enabled: r.get("totp_enabled"),
+            created_at: r.get("created_at"),
+        }
     }
 
     pub async fn find_user_by_email(&self, email: &str) -> Result<Option<User>> {
         let norm = email.trim().to_lowercase();
         let row = sqlx::query(
-            "SELECT id, email, password_hash, role, created_at FROM users WHERE email = $1",
+            "SELECT id, email, username, password_hash, role, totp_secret, totp_enabled, created_at FROM users WHERE email = $1",
         )
         .bind(&norm)
         .fetch_optional(&self.pool)
         .await?;
 
-        Ok(row.map(|r| User {
-            id: r.get("id"),
-            email: r.get("email"),
-            password_hash: r.get("password_hash"),
-            role: r.get("role"),
-            created_at: r.get("created_at"),
-        }))
+        Ok(row.as_ref().map(Self::row_to_user))
+    }
+
+    pub async fn find_user_by_id(&self, user_id: &str) -> Result<Option<User>> {
+        let row = sqlx::query(
+            "SELECT id, email, username, password_hash, role, totp_secret, totp_enabled, created_at FROM users WHERE id = $1",
+        )
+        .bind(user_id)
+        .fetch_optional(&self.pool)
+        .await?;
+
+        Ok(row.as_ref().map(Self::row_to_user))
+    }
+
+    pub async fn update_username(&self, user_id: &str, username: &str) -> Result<()> {
+        sqlx::query("UPDATE users SET username = $1 WHERE id = $2")
+            .bind(username.trim())
+            .bind(user_id)
+            .execute(&self.pool)
+            .await?;
+        Ok(())
+    }
+
+    pub async fn update_password(
+        &self,
+        user_id: &str,
+        new_hash: &str,
+        keep_raw_token: Option<&str>,
+    ) -> Result<()> {
+        sqlx::query("UPDATE users SET password_hash = $1 WHERE id = $2")
+            .bind(new_hash)
+            .bind(user_id)
+            .execute(&self.pool)
+            .await?;
+
+        if let Some(tok) = keep_raw_token {
+            let keep_hash = token_hash(tok);
+            sqlx::query("DELETE FROM sessions WHERE user_id = $1 AND token <> $2 AND token <> $3")
+                .bind(user_id)
+                .bind(&keep_hash)
+                .bind(tok)
+                .execute(&self.pool)
+                .await?;
+        }
+        Ok(())
+    }
+
+    pub async fn set_totp_pending(&self, user_id: &str, secret: &str) -> Result<()> {
+        sqlx::query("UPDATE users SET totp_secret = $1 WHERE id = $2")
+            .bind(secret)
+            .bind(user_id)
+            .execute(&self.pool)
+            .await?;
+        Ok(())
+    }
+
+    pub async fn enable_totp(&self, user_id: &str) -> Result<()> {
+        sqlx::query("UPDATE users SET totp_enabled = TRUE WHERE id = $1")
+            .bind(user_id)
+            .execute(&self.pool)
+            .await?;
+        Ok(())
+    }
+
+    pub async fn disable_totp(&self, user_id: &str) -> Result<()> {
+        sqlx::query("UPDATE users SET totp_enabled = FALSE, totp_secret = NULL WHERE id = $1")
+            .bind(user_id)
+            .execute(&self.pool)
+            .await?;
+        Ok(())
+    }
+
+    pub async fn list_sessions(&self, user_id: &str) -> Result<Vec<SessionInfo>> {
+        let rows = sqlx::query(
+            "SELECT LEFT(token, 12) AS id, label, created_at, expires_at
+             FROM sessions WHERE user_id = $1 AND expires_at > NOW()
+             ORDER BY created_at DESC",
+        )
+        .bind(user_id)
+        .fetch_all(&self.pool)
+        .await?;
+
+        Ok(rows
+            .into_iter()
+            .map(|r| SessionInfo {
+                id: r.get("id"),
+                label: r.get("label"),
+                created_at: r.get("created_at"),
+                expires_at: r.get("expires_at"),
+            })
+            .collect())
+    }
+
+    pub async fn revoke_session_prefix(&self, user_id: &str, prefix: &str) -> Result<u64> {
+        let pattern = format!("{}%", prefix.trim());
+        let res = sqlx::query("DELETE FROM sessions WHERE user_id = $1 AND token LIKE $2")
+            .bind(user_id)
+            .bind(&pattern)
+            .execute(&self.pool)
+            .await?;
+        Ok(res.rows_affected())
     }
 
     pub async fn create_session(&self, user_id: &str, label: &str, days: i64) -> Result<String> {
@@ -195,7 +313,7 @@ impl Db {
     pub async fn verify_session(&self, raw_token: &str) -> Result<Option<User>> {
         let hashed = token_hash(raw_token);
         let row = sqlx::query(
-            "SELECT u.id, u.email, u.password_hash, u.role, u.created_at
+            "SELECT u.id, u.email, u.username, u.password_hash, u.role, u.totp_secret, u.totp_enabled, u.created_at
              FROM sessions s
              JOIN users u ON u.id = s.user_id
              WHERE (s.token = $1 OR s.token = $2) AND s.expires_at > NOW()",
@@ -205,13 +323,7 @@ impl Db {
         .fetch_optional(&self.pool)
         .await?;
 
-        Ok(row.map(|r| User {
-            id: r.get("id"),
-            email: r.get("email"),
-            password_hash: r.get("password_hash"),
-            role: r.get("role"),
-            created_at: r.get("created_at"),
-        }))
+        Ok(row.as_ref().map(Self::row_to_user))
     }
 
     pub async fn delete_session(&self, raw_token: &str) -> Result<()> {
