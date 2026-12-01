@@ -33,7 +33,7 @@ pub async fn check_health(ext: &ExtensionRow) -> bool {
     }
 }
 
-/// Fetches tools from an external Streamable HTTP MCP extension and namespaces them as `<slug>__<tool>`.
+/// Fetches tools from an external Streamable HTTP MCP extension and exposes clean kebab-case names (`<slug>-<tool>`).
 pub async fn list_remote_tools(ext: &ExtensionRow) -> Result<Vec<ToolSpec>> {
     let client = build_client(6);
     let body = json!({
@@ -79,8 +79,9 @@ pub async fn list_remote_tools(ext: &ExtensionRow) -> Result<Vec<ToolSpec>> {
             .get("inputSchema")
             .cloned()
             .unwrap_or_else(|| json!({ "type": "object", "properties": {} }));
+        let clean_name = raw_name.replace('_', "-");
         out.push(ToolSpec {
-            name: format!("{}__{}", ext.slug, raw_name),
+            name: format!("{}-{}", ext.slug, clean_name),
             description: format!("[{}] {}", ext.name, desc),
             input_schema: schema,
         });
@@ -88,12 +89,50 @@ pub async fn list_remote_tools(ext: &ExtensionRow) -> Result<Vec<ToolSpec>> {
     Ok(out)
 }
 
+/// Resolves a clean kebab-case suffix back to the remote extension's native tool name (e.g. `search-papers` -> `search_papers`).
+async fn resolve_remote_tool_name(ext: &ExtensionRow, suffix: &str) -> String {
+    let client = build_client(4);
+    let body = json!({
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "tools/list",
+        "params": {}
+    });
+    let mut req = client
+        .post(ext.endpoint.trim())
+        .header("content-type", "application/json")
+        .header("accept", "application/json, text/event-stream")
+        .json(&body);
+    if !ext.token.trim().is_empty() {
+        req = req.bearer_auth(ext.token.trim());
+    }
+    if let Ok(resp) = req.send().await {
+        if let Ok(payload) = resp.json::<Value>().await {
+            if let Some(list) = payload
+                .get("result")
+                .and_then(|r| r.get("tools"))
+                .and_then(|t| t.as_array())
+            {
+                for item in list {
+                    if let Some(raw) = item.get("name").and_then(|v| v.as_str()) {
+                        if raw == suffix || raw.replace('_', "-") == suffix {
+                            return raw.to_string();
+                        }
+                    }
+                }
+            }
+        }
+    }
+    suffix.replace('-', "_")
+}
+
 /// Forwards a `tools/call` invocation to a registered external MCP extension.
 pub async fn call_remote_tool(
     ext: &ExtensionRow,
-    raw_tool: &str,
+    tool_suffix: &str,
     args: Value,
 ) -> Result<ToolResult> {
+    let raw_tool = resolve_remote_tool_name(ext, tool_suffix).await;
     let client = build_client(30);
     let body = json!({
         "jsonrpc": "2.0",

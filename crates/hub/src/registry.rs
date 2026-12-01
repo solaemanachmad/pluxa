@@ -80,7 +80,7 @@ impl Registry {
         args: Value,
         timeout_secs: u64,
     ) -> Result<(bool, Value)> {
-        let tx = {
+        let (tx, resolved_tool) = {
             let devices = self.devices.read().await;
             let dev = devices
                 .get(device_id)
@@ -92,7 +92,7 @@ impl Registry {
                 })
                 .ok_or_else(|| {
                     anyhow!(
-                        "Device '{}' is not currently connected. Call 'list_devices' to check online machines.",
+                        "Device '{}' is not currently connected. Call 'devices' to check online machines.",
                         device_id
                     )
                 })?;
@@ -103,7 +103,22 @@ impl Registry {
                     device_id
                 ));
             }
-            dev.tx.clone()
+            // Map clean single-word tool names to legacy agent names if an older agent binary is connected
+            let has_exact = dev.info.tools.iter().any(|t| t.name == tool);
+            let mapped = if has_exact {
+                tool.to_string()
+            } else {
+                match tool {
+                    "files" => "fs_list",
+                    "read" => "fs_read",
+                    "write" => "fs_write",
+                    "run" => "shell_exec",
+                    "info" => "sys_info",
+                    other => other,
+                }
+                .to_string()
+            };
+            (dev.tx.clone(), mapped)
         };
 
         let call_id = Uuid::new_v4().to_string();
@@ -115,7 +130,7 @@ impl Registry {
 
         let frame = Frame::Invoke {
             call_id: call_id.clone(),
-            tool: tool.to_string(),
+            tool: resolved_tool,
             args,
         };
 

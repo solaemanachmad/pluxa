@@ -16,36 +16,36 @@ impl Module for FsModule {
     fn tools(&self) -> Vec<ToolSpec> {
         vec![
             ToolSpec {
-                name: "fs_list".to_string(),
-                description: "List files and directories inside a path on the target PC.".to_string(),
+                name: "files".to_string(),
+                description: "List files and directories inside a path on the target machine.".to_string(),
                 input_schema: json!({
                     "type": "object",
                     "properties": {
-                        "device": { "type": "string", "description": "Target PC device_id" },
+                        "device": { "type": "string", "description": "Target machine name or ID" },
                         "path": { "type": "string", "description": "Directory path (relative to workspace or absolute)" }
                     },
                     "required": ["path"]
                 }),
             },
             ToolSpec {
-                name: "fs_read".to_string(),
-                description: "Read the text contents of a file on the target PC.".to_string(),
+                name: "read".to_string(),
+                description: "Read the text contents of a file on the target machine.".to_string(),
                 input_schema: json!({
                     "type": "object",
                     "properties": {
-                        "device": { "type": "string", "description": "Target PC device_id" },
+                        "device": { "type": "string", "description": "Target machine name or ID" },
                         "path": { "type": "string", "description": "File path to read" }
                     },
                     "required": ["path"]
                 }),
             },
             ToolSpec {
-                name: "fs_write".to_string(),
-                description: "Write or overwrite a file on the target PC (requires workspace or full mode).".to_string(),
+                name: "write".to_string(),
+                description: "Write or overwrite a file on the target machine (requires workspace or full mode).".to_string(),
                 input_schema: json!({
                     "type": "object",
                     "properties": {
-                        "device": { "type": "string", "description": "Target PC device_id" },
+                        "device": { "type": "string", "description": "Target machine name or ID" },
                         "path": { "type": "string", "description": "File path to write" },
                         "content": { "type": "string", "description": "Full text content to write" }
                     },
@@ -63,7 +63,7 @@ impl Module for FsModule {
         let path = guard.resolve_path(raw_path)?;
 
         match tool {
-            "fs_list" => {
+            "files" | "fs_list" => {
                 let mut entries = Vec::new();
                 let mut dir = tokio::fs::read_dir(&path).await?;
                 while let Some(entry) = dir.next_entry().await? {
@@ -81,7 +81,7 @@ impl Module for FsModule {
                     "entries": entries
                 }))
             }
-            "fs_read" => {
+            "read" | "fs_read" => {
                 let content = tokio::fs::read_to_string(&path).await?;
                 Ok(json!({
                     "path": path.display().to_string(),
@@ -89,7 +89,7 @@ impl Module for FsModule {
                     "content": content,
                 }))
             }
-            "fs_write" => {
+            "write" | "fs_write" => {
                 guard.ensure_write_allowed()?;
                 let content = args
                     .get("content")

@@ -19,12 +19,12 @@ impl Module for ShellModule {
     fn tools(&self) -> Vec<ToolSpec> {
         vec![
             ToolSpec {
-                name: "shell_exec".to_string(),
-                description: "Execute a command in the terminal on the target PC (PowerShell on Windows, sh on Linux/macOS). Runs inside the allowed workspace directory.".to_string(),
+                name: "run".to_string(),
+                description: "Execute a command in the terminal on the target machine (PowerShell on Windows, sh on Linux/macOS).".to_string(),
                 input_schema: json!({
                     "type": "object",
                     "properties": {
-                        "device": { "type": "string", "description": "Target PC device_id" },
+                        "device": { "type": "string", "description": "Target machine name or ID" },
                         "command": { "type": "string", "description": "Command line to execute" },
                         "cwd": { "type": "string", "description": "Optional working directory relative to workspace" }
                     },
@@ -32,12 +32,12 @@ impl Module for ShellModule {
                 }),
             },
             ToolSpec {
-                name: "sys_info".to_string(),
-                description: "Inspect system environment, OS details, workspace path, and access mode of the target PC.".to_string(),
+                name: "info".to_string(),
+                description: "Inspect system environment, OS details, workspace path, and access mode of the target machine.".to_string(),
                 input_schema: json!({
                     "type": "object",
                     "properties": {
-                        "device": { "type": "string", "description": "Target PC device_id" }
+                        "device": { "type": "string", "description": "Target machine name or ID" }
                     }
                 }),
             },
@@ -46,14 +46,14 @@ impl Module for ShellModule {
 
     async fn execute(&self, tool: &str, args: Value, guard: &Guard) -> Result<Value> {
         match tool {
-            "sys_info" => Ok(json!({
+            "info" | "sys_info" => Ok(json!({
                 "os": std::env::consts::OS,
                 "arch": std::env::consts::ARCH,
                 "mode": guard.mode.as_str(),
                 "workspace": guard.workspace.display().to_string(),
                 "current_dir": std::env::current_dir().ok().map(|p| p.display().to_string()),
             })),
-            "shell_exec" => {
+            "run" | "shell_exec" => {
                 guard.ensure_shell_allowed()?;
                 let cmd_str = args
                     .get("command")

@@ -62,7 +62,7 @@
 
   // Tool Console state
   let playDevice = $state('');
-  let playTool = $state('sys_info');
+  let playTool = $state('info');
   let playPath = $state('.');
   let playCommand = $state('whoami');
   let playContent = $state('');
@@ -397,7 +397,7 @@
     explorerLoading = true;
     explorerFileContent = '';
     try {
-      const j = await callMcpTool('fs_list', { device: selectedDevice.device_id, path });
+      const j = await callMcpTool('files', { device: selectedDevice.device_id, path });
       if (j.result?.content?.[0]) {
         const parsed = JSON.parse(j.result.content[0].text);
         explorerPath = parsed.path || path;
@@ -428,7 +428,7 @@
     } else {
       explorerLoading = true;
       try {
-        const j = await callMcpTool('fs_read', { device: selectedDevice.device_id, path: nextPath });
+        const j = await callMcpTool('read', { device: selectedDevice.device_id, path: nextPath });
         if (j.result?.content?.[0]) {
           const parsed = JSON.parse(j.result.content[0].text);
           explorerFileContent = parsed.content || '';
@@ -446,7 +446,7 @@
     if (!selectedDevice || !quickCmd.trim()) return;
     quickShellLoading = true;
     try {
-      const j = await callMcpTool('shell_exec', {
+      const j = await callMcpTool('run', {
         device: selectedDevice.device_id,
         command: quickCmd
       });
@@ -505,16 +505,16 @@
     const t0 = performance.now();
     try {
       let args = {};
-      if (playTool === 'sys_info') args = { device: playDevice };
-      else if (playTool === 'fs_list' || playTool === 'fs_read') args = { device: playDevice, path: playPath };
-      else if (playTool === 'fs_write') args = { device: playDevice, path: playPath, content: playContent };
-      else if (playTool === 'shell_exec') args = { device: playDevice, command: playCommand };
-      else if (playTool === 'transfer_file') {
+      if (playTool === 'info') args = { device: playDevice };
+      else if (playTool === 'files' || playTool === 'read') args = { device: playDevice, path: playPath };
+      else if (playTool === 'write') args = { device: playDevice, path: playPath, content: playContent };
+      else if (playTool === 'run') args = { device: playDevice, command: playCommand };
+      else if (playTool === 'transfer') {
         args = {
-          source_device: srcDevice,
-          source_path: srcPath,
-          target_device: dstDevice,
-          target_path: dstPath
+          from: srcDevice,
+          source: srcPath,
+          to: dstDevice,
+          target: dstPath
         };
       }
       const j = await callMcpTool(playTool, args);
@@ -1093,7 +1093,7 @@
                       <div class="m-identity">
                         <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
                           <span class="m-name">{ex.name}</span>
-                          <span class="badge mono">{ex.slug}__*</span>
+                          <span class="badge mono">{ex.slug}-*</span>
                           {#if ex.enabled && ex.tool_count > 0}
                             <span class="badge emerald">{ex.tool_count} tools</span>
                           {/if}
@@ -1152,18 +1152,18 @@
             </select>
 
             <select class="select toolbar-select" bind:value={playTool} aria-label="Tool">
-              <option value="sys_info">sys_info</option>
-              <option value="fs_list">fs_list</option>
-              <option value="fs_read">fs_read</option>
-              <option value="fs_write">fs_write</option>
-              <option value="shell_exec">shell_exec</option>
-              <option value="transfer_file">transfer_file</option>
-              <option value="list_devices">list_devices</option>
+              <option value="info">info</option>
+              <option value="files">files</option>
+              <option value="read">read</option>
+              <option value="write">write</option>
+              <option value="run">run</option>
+              <option value="transfer">transfer</option>
+              <option value="devices">devices</option>
             </select>
 
-            {#if playTool === 'fs_list' || playTool === 'fs_read' || playTool === 'fs_write'}
+            {#if playTool === 'files' || playTool === 'read' || playTool === 'write'}
               <input class="input mono toolbar-arg" type="text" bind:value={playPath} placeholder="Path (e.g. .)" />
-            {:else if playTool === 'shell_exec'}
+            {:else if playTool === 'run'}
               <input class="input mono toolbar-arg" type="text" bind:value={playCommand} placeholder="Command (e.g. whoami)" />
             {/if}
 
@@ -1177,13 +1177,13 @@
             {/if}
           </div>
 
-          {#if playTool === 'fs_write'}
+          {#if playTool === 'write'}
             <div style="padding:12px 16px;border-bottom:1px solid var(--border)">
               <textarea class="textarea mono" rows="4" bind:value={playContent} placeholder="File content…"></textarea>
             </div>
           {/if}
 
-          {#if playTool === 'transfer_file'}
+          {#if playTool === 'transfer'}
             <div style="padding:12px 16px;border-bottom:1px solid var(--border);display:grid;gap:8px">
               <div class="field-grid-2" style="margin:0">
                 <input class="input mono" type="text" bind:value={srcDevice} placeholder="Source machine" />

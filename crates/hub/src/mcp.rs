@@ -59,25 +59,25 @@ pub async fn mcp_handler(
         "tools/list" => {
             let mut tools = vec![
                 ToolSpec {
-                    name: "list_devices".to_string(),
-                    description: "List all online paired machines and containers belonging to your Pluxa account.".to_string(),
+                    name: "devices".to_string(),
+                    description: "List all online machines and containers belonging to your Pluxa account.".to_string(),
                     input_schema: json!({
                         "type": "object",
                         "properties": {}
                     }),
                 },
                 ToolSpec {
-                    name: "transfer_file".to_string(),
-                    description: "Transfer a file directly from one of your connected machines (source_device) to another (target_device).".to_string(),
+                    name: "transfer".to_string(),
+                    description: "Transfer a file directly from one connected machine to another.".to_string(),
                     input_schema: json!({
                         "type": "object",
                         "properties": {
-                            "source_device": { "type": "string", "description": "Source machine device_id" },
-                            "source_path": { "type": "string", "description": "File path on source machine" },
-                            "target_device": { "type": "string", "description": "Destination machine device_id" },
-                            "target_path": { "type": "string", "description": "File path on destination machine" }
+                            "from": { "type": "string", "description": "Source machine name or ID" },
+                            "source": { "type": "string", "description": "File path on source machine" },
+                            "to": { "type": "string", "description": "Destination machine name or ID" },
+                            "target": { "type": "string", "description": "File path on destination machine" }
                         },
-                        "required": ["source_device", "source_path", "target_device", "target_path"]
+                        "required": ["from", "source", "to", "target"]
                     }),
                 },
             ];
@@ -87,18 +87,27 @@ pub async fn mcp_handler(
                 .list_devices_for(&principal.user_id, principal.is_admin())
                 .await;
             let mut seen = std::collections::HashSet::new();
-            seen.insert("list_devices".to_string());
-            seen.insert("transfer_file".to_string());
+            seen.insert("devices".to_string());
+            seen.insert("transfer".to_string());
 
             for dev in devices {
-                for t in dev.tools {
+                for mut t in dev.tools {
+                    // Normalize legacy agent names to clean single-word names
+                    t.name = match t.name.as_str() {
+                        "fs_list" => "files".to_string(),
+                        "fs_read" => "read".to_string(),
+                        "fs_write" => "write".to_string(),
+                        "shell_exec" => "run".to_string(),
+                        "sys_info" => "info".to_string(),
+                        _ => t.name,
+                    };
                     if seen.insert(t.name.clone()) {
                         tools.push(t);
                     }
                 }
             }
 
-            // Federate tools from enabled Pluxa Extensions (namespaced as `<slug>__<tool>`)
+            // Federate tools from enabled Pluxa Extensions (`<slug>-<tool>`)
             if let Ok(exts) = state.db.list_extensions().await {
                 for e in exts.into_iter().filter(|e| e.enabled) {
                     if let Ok(remote_tools) = ext::list_remote_tools(&e).await {
@@ -149,7 +158,7 @@ async fn dispatch_tool(
 ) -> ToolResult {
     let started = Instant::now();
     match name {
-        "list_devices" => {
+        "devices" | "list_devices" => {
             let devices = state
                 .registry
                 .list_devices_for(&principal.user_id, principal.is_admin())
@@ -174,26 +183,30 @@ async fn dispatch_tool(
                 serde_json::to_string_pretty(&summary).unwrap_or_else(|_| "[]".to_string()),
             )
         }
-        "transfer_file" => {
+        "transfer" | "transfer_file" => {
             let src_dev = args
-                .get("source_device")
+                .get("from")
+                .or_else(|| args.get("source_device"))
                 .and_then(|v| v.as_str())
                 .unwrap_or_default();
             let src_path = args
-                .get("source_path")
+                .get("source")
+                .or_else(|| args.get("source_path"))
                 .and_then(|v| v.as_str())
                 .unwrap_or_default();
             let dst_dev = args
-                .get("target_device")
+                .get("to")
+                .or_else(|| args.get("target_device"))
                 .and_then(|v| v.as_str())
                 .unwrap_or_default();
             let dst_path = args
-                .get("target_path")
+                .get("target")
+                .or_else(|| args.get("target_path"))
                 .and_then(|v| v.as_str())
                 .unwrap_or_default();
 
             if src_dev.is_empty() || dst_dev.is_empty() {
-                return ToolResult::error("source_device and target_device are required");
+                return ToolResult::error("from and to machine names are required");
             }
 
             let read_res = state
@@ -202,7 +215,7 @@ async fn dispatch_tool(
                     &principal.user_id,
                     principal.is_admin(),
                     src_dev,
-                    "fs_read",
+                    "read",
                     json!({ "path": src_path }),
                     30,
                 )
@@ -235,7 +248,7 @@ async fn dispatch_tool(
                     &principal.user_id,
                     principal.is_admin(),
                     dst_dev,
-                    "fs_write",
+                    "write",
                     json!({ "path": dst_path, "content": content }),
                     30,
                 )
@@ -268,42 +281,44 @@ async fn dispatch_tool(
             }
         }
         tool_name => {
-            // Forward namespaced extension tool calls (`<slug>__<raw_tool>`)
-            if let Some((slug, raw_tool)) = tool_name.split_once("__") {
-                let Some(ext_row) = state.db.get_extension_by_slug(slug).await else {
-                    return ToolResult::error(format!("Extension '{}' not found.", slug));
-                };
-                if !ext_row.enabled {
-                    return ToolResult::error(format!(
-                        "Extension '{}' is currently disabled in Pluxa.",
-                        ext_row.name
-                    ));
+            // Forward extension tool calls (`<slug>-<tool>` or legacy `<slug>__<tool>`)
+            let ext_split = tool_name
+                .split_once("__")
+                .or_else(|| tool_name.split_once('-'));
+            if let Some((slug, suffix)) = ext_split {
+                if let Some(ext_row) = state.db.get_extension_by_slug(slug).await {
+                    if !ext_row.enabled {
+                        return ToolResult::error(format!(
+                            "Extension '{}' is currently disabled in Pluxa.",
+                            ext_row.name
+                        ));
+                    }
+                    let res = ext::call_remote_tool(&ext_row, suffix, args).await;
+                    let ms = started.elapsed().as_millis() as i32;
+                    let ext_label = format!("ext:{}", slug);
+                    return match res {
+                        Ok(tr) => {
+                            state
+                                .db
+                                .log_audit(
+                                    &principal.user_id,
+                                    &ext_label,
+                                    tool_name,
+                                    !tr.is_error.unwrap_or(false),
+                                    ms,
+                                )
+                                .await;
+                            tr
+                        }
+                        Err(e) => {
+                            state
+                                .db
+                                .log_audit(&principal.user_id, &ext_label, tool_name, false, ms)
+                                .await;
+                            ToolResult::error(e.to_string())
+                        }
+                    };
                 }
-                let res = ext::call_remote_tool(&ext_row, raw_tool, args).await;
-                let ms = started.elapsed().as_millis() as i32;
-                let ext_label = format!("ext:{}", slug);
-                return match res {
-                    Ok(tr) => {
-                        state
-                            .db
-                            .log_audit(
-                                &principal.user_id,
-                                &ext_label,
-                                tool_name,
-                                !tr.is_error.unwrap_or(false),
-                                ms,
-                            )
-                            .await;
-                        tr
-                    }
-                    Err(e) => {
-                        state
-                            .db
-                            .log_audit(&principal.user_id, &ext_label, tool_name, false, ms)
-                            .await;
-                        ToolResult::error(e.to_string())
-                    }
-                };
             }
 
             let device_id = match args.get("device").and_then(|v| v.as_str()) {
