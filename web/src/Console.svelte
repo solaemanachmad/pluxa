@@ -1183,12 +1183,17 @@
                 <h2>Pluggable Modules</h2>
                 <span class="badge">{extensions.filter(e => e.enabled).length} active</span>
               </div>
-              <div style="display:flex;align-items:center;gap:6px">
-                <button class="icon-btn" onclick={fetchExtensions} disabled={extLoading} title="Refresh">
+              <div class="header-actions">
+                <button class="hdr-ctrl hdr-icon" onclick={fetchExtensions} disabled={extLoading} title="Refresh">
                   <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg>
                 </button>
-                <button class="btn btn-sm btn-primary" onclick={() => (showAddExt = !showAddExt)}>
-                  {showAddExt ? 'Cancel' : '+ Add'}
+                <button class="hdr-ctrl" class:hdr-primary={!showAddExt} class:hdr-secondary={showAddExt} onclick={() => (showAddExt = !showAddExt)}>
+                  {#if showAddExt}
+                    <span>Cancel</span>
+                  {:else}
+                    <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2.5"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
+                    <span>Add</span>
+                  {/if}
                 </button>
               </div>
             </div>
@@ -1201,25 +1206,25 @@
                     <input id="ext-name" class="input" type="text" required bind:value={newExtName} placeholder="Research" />
                   </div>
                   <div>
-                    <label class="field-label" for="ext-slug">Slug (Tool Prefix)</label>
+                    <label class="field-label" for="ext-slug">Slug</label>
                     <input id="ext-slug" class="input mono" type="text" required bind:value={newExtSlug} placeholder="research" />
                   </div>
                 </div>
                 <div class="field-grid-2">
                   <div>
                     <label class="field-label" for="ext-ep">MCP Endpoint</label>
-                    <input id="ext-ep" class="input mono" type="url" required bind:value={newExtEndpoint} placeholder="http://hub:8000/mcp" />
+                    <input id="ext-ep" class="input mono" type="url" required bind:value={newExtEndpoint} placeholder="http://pluxa-research:8000/mcp" />
                   </div>
                   <div>
-                    <label class="field-label" for="ext-hp">Health URL (optional)</label>
-                    <input id="ext-hp" class="input mono" type="url" bind:value={newExtHealth} placeholder="http://hub:8000/health" />
+                    <label class="field-label" for="ext-hp">Health URL</label>
+                    <input id="ext-hp" class="input mono" type="url" bind:value={newExtHealth} placeholder="http://pluxa-research:8000/health" />
                   </div>
                 </div>
                 <div class="field">
-                  <label class="field-label" for="ext-tok">Bearer Token (optional)</label>
-                  <input id="ext-tok" class="input mono" type="password" bind:value={newExtToken} placeholder="Optional auth token" />
+                  <label class="field-label" for="ext-tok">Bearer Token</label>
+                  <input id="ext-tok" class="input mono" type="password" bind:value={newExtToken} placeholder="Optional" />
                 </div>
-                <button class="btn btn-primary" type="submit">Add Extension</button>
+                <button class="hdr-ctrl hdr-primary" type="submit">Add Module</button>
                 {#if extNotice}<p style="margin:10px 0 0;font-size:12.5px;color:var(--emerald)">{extNotice}</p>{/if}
               </form>
             {/if}
@@ -1227,7 +1232,7 @@
             {#if extensions.length === 0}
               <div class="empty-state">
                 <svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="var(--text-muted)" stroke-width="1.6"><path d="M12 22v-5"/><path d="M9 8V2"/><path d="M15 8V2"/><path d="M18 8v5a4 4 0 0 1-4 4h-4a4 4 0 0 1-4-4V8Z"/></svg>
-                <span>No extensions registered.</span>
+                <span>No modules registered.</span>
               </div>
             {:else}
               <div class="machine-table">
@@ -1247,36 +1252,42 @@
                       </div>
                     </div>
 
-                    <div class="m-actions">
+                    <div class="ext-actions">
                       <button
-                        class="icon-btn"
+                        class="hdr-ctrl hdr-icon"
+                        class:active-btn={editingExtTokenSlug === ex.slug}
                         onclick={() => { editingExtTokenSlug = editingExtTokenSlug === ex.slug ? '' : ex.slug; extTokenDraft = ''; }}
-                        title={ex.has_token ? 'Update Bearer Token (set)' : 'Set Bearer Token'}
+                        title={ex.has_token ? 'Bearer Token (configured)' : 'Set Bearer Token'}
                       >
                         <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke={ex.has_token ? 'var(--emerald)' : 'currentColor'} stroke-width="2"><path d="M21 2l-2 2m-7.61 7.61a5.5 5.5 0 1 1-7.778 7.778 5.5 5.5 0 0 1 7.777-7.777zm0 0L15.5 7.5m0 0l3 3L22 7l-3-3m-3.5 3.5L19 4"/></svg>
                       </button>
+
+                      <button class="hdr-ctrl hdr-icon danger" onclick={() => deleteExtension(ex.slug)} title="Remove Module">
+                        <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/></svg>
+                      </button>
+
+                      <span class="ext-sep" aria-hidden="true"></span>
 
                       <button
                         type="button"
                         class="toggle-switch"
                         class:on={ex.enabled}
                         onclick={() => toggleExtension(ex.slug, !ex.enabled)}
-                        title={ex.enabled ? 'Disable Extension' : 'Enable Extension'}
+                        title={ex.enabled ? 'Disable Module' : 'Enable Module'}
                         aria-label={`Toggle ${ex.name}`}
                       >
                         <span class="toggle-knob"></span>
-                      </button>
-
-                      <button class="icon-btn danger" onclick={() => deleteExtension(ex.slug)} title="Remove Extension">
-                        <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/></svg>
                       </button>
                     </div>
                   </div>
 
                   {#if editingExtTokenSlug === ex.slug}
                     <form class="ext-token-bar" onsubmit={(e) => saveExtToken(ex.slug, e)}>
-                      <input class="input mono" type="password" bind:value={extTokenDraft} placeholder={`Bearer token for ${ex.name} (leave empty to clear)`} />
-                      <button class="btn btn-sm btn-primary" type="submit">Save</button>
+                      <input class="input mono ext-token-input" type="password" bind:value={extTokenDraft} placeholder={`Bearer token for ${ex.name} (empty to clear)`} />
+                      <button class="hdr-ctrl hdr-primary" type="submit">Save</button>
+                      <button class="hdr-ctrl hdr-icon" type="button" onclick={() => (editingExtTokenSlug = '')} title="Cancel">
+                        <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+                      </button>
                     </form>
                   {/if}
                 {/each}
