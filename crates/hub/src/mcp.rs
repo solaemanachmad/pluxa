@@ -216,16 +216,23 @@ async fn dispatch_tool(
                     principal.is_admin(),
                     src_dev,
                     "read",
-                    json!({ "path": src_path }),
+                    json!({ "path": src_path, "binary": true }),
                     30,
                 )
                 .await;
-            let content = match read_res {
-                Ok((true, data)) => data
-                    .get("content")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or_default()
-                    .to_string(),
+            let write_args = match read_res {
+                Ok((true, data)) => {
+                    if let Some(b64) = data.get("content_base64").and_then(|v| v.as_str()) {
+                        json!({ "path": dst_path, "content_base64": b64 })
+                    } else {
+                        let content = data
+                            .get("content")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or_default()
+                            .to_string();
+                        json!({ "path": dst_path, "content": content })
+                    }
+                }
                 Ok((false, err)) => {
                     state
                         .db
@@ -249,25 +256,25 @@ async fn dispatch_tool(
                     principal.is_admin(),
                     dst_dev,
                     "write",
-                    json!({ "path": dst_path, "content": content }),
+                    write_args,
                     30,
                 )
                 .await;
 
             let ms = started.elapsed().as_millis() as i32;
             match write_res {
-                Ok((true, _)) => {
+                Ok((true, write_data)) => {
+                    let bytes = write_data
+                        .get("bytes_written")
+                        .and_then(|v| v.as_u64())
+                        .unwrap_or(0);
                     state
                         .db
-                        .log_audit(&principal.user_id, dst_dev, "transfer_file", true, ms)
+                        .log_audit(&principal.user_id, dst_dev, "transfer", true, ms)
                         .await;
                     ToolResult::text(format!(
                         "Transferred '{}' ({}) -> '{}' ({}) ({} bytes)",
-                        src_path,
-                        src_dev,
-                        dst_path,
-                        dst_dev,
-                        content.len()
+                        src_path, src_dev, dst_path, dst_dev, bytes
                     ))
                 }
                 Ok((false, err)) => {

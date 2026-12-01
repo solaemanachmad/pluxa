@@ -527,7 +527,12 @@
         const j = await callMcpTool('read', { device: selectedDevice.device_id, path: nextPath });
         if (j.result?.content?.[0]) {
           const parsed = JSON.parse(j.result.content[0].text);
-          explorerFileContent = parsed.content || '';
+          if (parsed.encoding === 'base64') {
+            const kb = Math.max(1, Math.round((parsed.size || 0) / 1024));
+            explorerFileContent = `[Binary file — ${kb} KB]\nUse the Copy icon on the file row to transfer it to another machine.`;
+          } else {
+            explorerFileContent = parsed.content || '';
+          }
         }
       } catch (e) {
         explorerFileContent = `Error: ${e.message}`;

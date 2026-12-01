@@ -82,26 +82,70 @@ impl Module for FsModule {
                 }))
             }
             "read" | "fs_read" => {
-                let content = tokio::fs::read_to_string(&path).await?;
-                Ok(json!({
-                    "path": path.display().to_string(),
-                    "size": content.len(),
-                    "content": content,
-                }))
+                const MAX_BYTES: usize = 25 * 1024 * 1024;
+                let bytes = tokio::fs::read(&path).await?;
+                if bytes.len() > MAX_BYTES {
+                    return Err(anyhow!(
+                        "File exceeds 25 MB transfer limit ({} bytes)",
+                        bytes.len()
+                    ));
+                }
+                let force_binary = args
+                    .get("binary")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(false);
+                if force_binary {
+                    return Ok(json!({
+                        "path": path.display().to_string(),
+                        "size": bytes.len(),
+                        "encoding": "base64",
+                        "content_base64": data_encoding::BASE64.encode(&bytes),
+                    }));
+                }
+                match String::from_utf8(bytes) {
+                    Ok(content) => Ok(json!({
+                        "path": path.display().to_string(),
+                        "size": content.len(),
+                        "encoding": "utf8",
+                        "content": content,
+                    })),
+                    Err(err) => {
+                        let raw = err.into_bytes();
+                        Ok(json!({
+                            "path": path.display().to_string(),
+                            "size": raw.len(),
+                            "encoding": "base64",
+                            "content_base64": data_encoding::BASE64.encode(&raw),
+                        }))
+                    }
+                }
             }
             "write" | "fs_write" => {
                 guard.ensure_write_allowed()?;
+                if let Some(parent) = path.parent() {
+                    tokio::fs::create_dir_all(parent).await?;
+                }
+                if let Some(b64) = args.get("content_base64").and_then(|v| v.as_str()) {
+                    let raw = data_encoding::BASE64
+                        .decode(b64.as_bytes())
+                        .map_err(|e| anyhow!("Invalid base64 payload: {}", e))?;
+                    tokio::fs::write(&path, &raw).await?;
+                    return Ok(json!({
+                        "path": path.display().to_string(),
+                        "bytes_written": raw.len(),
+                        "encoding": "base64",
+                        "status": "saved"
+                    }));
+                }
                 let content = args
                     .get("content")
                     .and_then(|v| v.as_str())
                     .ok_or_else(|| anyhow!("Missing 'content' parameter"))?;
-                if let Some(parent) = path.parent() {
-                    tokio::fs::create_dir_all(parent).await?;
-                }
                 tokio::fs::write(&path, content).await?;
                 Ok(json!({
                     "path": path.display().to_string(),
                     "bytes_written": content.len(),
+                    "encoding": "utf8",
                     "status": "saved"
                 }))
             }
