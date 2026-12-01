@@ -587,18 +587,18 @@
 
       <!-- Production Email Sign-In / Register Card -->
       <div class="auth-card">
-        <div style="display:flex;gap:8px;margin-bottom:18px">
-          <button
-            class="btn"
-            class:btn-primary={authMode === 'login'}
-            onclick={() => {
-              authMode = 'login';
-              loginError = '';
-            }}
-          >
-            Sign In
-          </button>
-          {#if openSignup}
+        {#if openSignup}
+          <div style="display:flex;gap:8px;margin-bottom:18px">
+            <button
+              class="btn"
+              class:btn-primary={authMode === 'login'}
+              onclick={() => {
+                authMode = 'login';
+                loginError = '';
+              }}
+            >
+              Sign In
+            </button>
             <button
               class="btn"
               class:btn-primary={authMode === 'register'}
@@ -609,8 +609,8 @@
             >
               Create Account
             </button>
-          {/if}
-        </div>
+          </div>
+        {/if}
 
         <h2>{authMode === 'register' ? 'Create Account' : 'Sign In'}</h2>
         <p>

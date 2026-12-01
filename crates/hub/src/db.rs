@@ -1,3 +1,4 @@
+use crate::shield::token_hash;
 use anyhow::{anyhow, Result};
 use chrono::{DateTime, Duration, Utc};
 use serde::{Deserialize, Serialize};
@@ -176,28 +177,31 @@ impl Db {
     }
 
     pub async fn create_session(&self, user_id: &str, label: &str, days: i64) -> Result<String> {
-        let token = format!("plxs_{}", Uuid::new_v4().simple());
+        let raw_token = format!("plxs_{}", Uuid::new_v4().simple());
+        let hashed = token_hash(&raw_token);
         let expires = Utc::now() + Duration::days(days);
         sqlx::query(
             "INSERT INTO sessions (token, user_id, label, expires_at) VALUES ($1, $2, $3, $4)",
         )
-        .bind(&token)
+        .bind(&hashed)
         .bind(user_id)
         .bind(label)
         .bind(expires)
         .execute(&self.pool)
         .await?;
-        Ok(token)
+        Ok(raw_token)
     }
 
-    pub async fn verify_session(&self, token: &str) -> Result<Option<User>> {
+    pub async fn verify_session(&self, raw_token: &str) -> Result<Option<User>> {
+        let hashed = token_hash(raw_token);
         let row = sqlx::query(
             "SELECT u.id, u.email, u.password_hash, u.role, u.created_at
              FROM sessions s
              JOIN users u ON u.id = s.user_id
-             WHERE s.token = $1 AND s.expires_at > NOW()",
+             WHERE (s.token = $1 OR s.token = $2) AND s.expires_at > NOW()",
         )
-        .bind(token)
+        .bind(&hashed)
+        .bind(raw_token)
         .fetch_optional(&self.pool)
         .await?;
 
@@ -210,9 +214,11 @@ impl Db {
         }))
     }
 
-    pub async fn delete_session(&self, token: &str) -> Result<()> {
-        sqlx::query("DELETE FROM sessions WHERE token = $1")
-            .bind(token)
+    pub async fn delete_session(&self, raw_token: &str) -> Result<()> {
+        let hashed = token_hash(raw_token);
+        sqlx::query("DELETE FROM sessions WHERE token = $1 OR token = $2")
+            .bind(&hashed)
+            .bind(raw_token)
             .execute(&self.pool)
             .await?;
         Ok(())
@@ -220,16 +226,17 @@ impl Db {
 
     pub async fn save_device(
         &self,
-        token: &str,
+        raw_token: &str,
         user_id: &str,
         device_id: &str,
         os: &str,
         mode: &str,
     ) -> Result<()> {
+        let hashed = token_hash(raw_token);
         sqlx::query(
             "INSERT INTO devices (token, user_id, device_id, os, mode) VALUES ($1, $2, $3, $4, $5)",
         )
-        .bind(token)
+        .bind(&hashed)
         .bind(user_id)
         .bind(device_id)
         .bind(os)
@@ -240,13 +247,15 @@ impl Db {
     }
 
     /// Returns `Some((user_id, device_id))` if the device token is valid and not revoked.
-    pub async fn verify_device_token(&self, token: &str) -> Result<Option<(String, String)>> {
+    pub async fn verify_device_token(&self, raw_token: &str) -> Result<Option<(String, String)>> {
+        let hashed = token_hash(raw_token);
         let row = sqlx::query(
             "UPDATE devices SET last_seen = NOW()
-             WHERE token = $1 AND revoked = FALSE
+             WHERE (token = $1 OR token = $2) AND revoked = FALSE
              RETURNING user_id, device_id",
         )
-        .bind(token)
+        .bind(&hashed)
+        .bind(raw_token)
         .fetch_optional(&self.pool)
         .await?;
 

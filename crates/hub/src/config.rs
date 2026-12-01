@@ -27,9 +27,10 @@ impl Config {
             .unwrap_or_else(|_| "https://research.pluxa.tech".to_string());
         let database_url = env::var("DATABASE_URL")
             .unwrap_or_else(|_| "postgresql://pluxa:pluxa-db-secret@pluxa-db:5432/pluxa".to_string());
-        let open_signup = env::var("PLUXA_OPEN_SIGNUP")
-            .map(|v| v != "0" && v.to_lowercase() != "false")
-            .unwrap_or(true);
+        let open_signup = env::var("PLUXA_SIGNUP")
+            .or_else(|_| env::var("PLUXA_OPEN_SIGNUP"))
+            .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
+            .unwrap_or(false);
 
         Self {
             bind_addr,

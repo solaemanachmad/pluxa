@@ -52,7 +52,7 @@ impl Guard {
             return Ok(joined);
         }
 
-        // For Readonly and Workspace modes, strictly enforce workspace boundary
+        // For Readonly and Workspace modes, enforce both lexical & symlink-resolved boundary
         let normalized = normalize_lexical(&joined);
         let root_norm = normalize_lexical(&self.workspace);
 
@@ -62,6 +62,17 @@ impl Guard {
                 joined.display(),
                 self.workspace.display()
             ));
+        }
+
+        if joined.exists() {
+            let real = std::fs::canonicalize(&joined)?;
+            if !real.starts_with(&self.workspace) {
+                return Err(anyhow!(
+                    "Sandbox violation: Symlink target '{}' escapes workspace '{}'",
+                    real.display(),
+                    self.workspace.display()
+                ));
+            }
         }
 
         Ok(joined)

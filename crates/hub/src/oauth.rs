@@ -179,16 +179,32 @@ fn render_consent_page(q: &AuthorizeQuery, client_name: &str, error: Option<&str
     Html(page)
 }
 
-/// GET /oauth/authorize — Displays the Pluxa Email Sign-In & AI Authorization screen
+/// GET /oauth/authorize — Displays the Pluxa Email Sign-In & AI Authorization screen (strict client check)
 pub async fn authorize_get(
     State(state): State<AppState>,
     Query(q): Query<AuthorizeQuery>,
 ) -> impl IntoResponse {
-    let client_name = match state.db.get_oauth_client(&q.client_id).await {
-        Ok(Some((name, _))) => name,
-        _ => "AI Assistant".to_string(),
-    };
-    render_consent_page(&q, &client_name, None)
+    match state.db.get_oauth_client(&q.client_id).await {
+        Ok(Some((name, uris))) => {
+            let allowed = uris
+                .as_array()
+                .map(|arr| arr.iter().any(|u| u.as_str() == Some(&q.redirect_uri)))
+                .unwrap_or(false);
+            if !allowed {
+                return (
+                    StatusCode::BAD_REQUEST,
+                    render_consent_page(&q, &name, Some("Unregistered redirect_uri.")),
+                )
+                    .into_response();
+            }
+            render_consent_page(&q, &name, None).into_response()
+        }
+        _ => (
+            StatusCode::BAD_REQUEST,
+            render_consent_page(&q, "Unknown Client", Some("Unknown or unregistered OAuth client_id.")),
+        )
+            .into_response(),
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -220,18 +236,26 @@ pub async fn authorize_post(
 
     let client_name = match state.db.get_oauth_client(&form.client_id).await {
         Ok(Some((name, uris))) => {
-            // Verify redirect_uri matches one of the registered redirect_uris
             let allowed = uris
                 .as_array()
                 .map(|arr| arr.iter().any(|u| u.as_str() == Some(&form.redirect_uri)))
                 .unwrap_or(false);
             if !allowed {
-                return render_consent_page(&q, &name, Some("Invalid redirect_uri for this client."))
+                return (
+                    StatusCode::BAD_REQUEST,
+                    render_consent_page(&q, &name, Some("Invalid redirect_uri for this client.")),
+                )
                     .into_response();
             }
             name
         }
-        _ => "AI Assistant".to_string(),
+        _ => {
+            return (
+                StatusCode::BAD_REQUEST,
+                render_consent_page(&q, "Unknown Client", Some("Unknown or unregistered OAuth client_id.")),
+            )
+                .into_response();
+        }
     };
 
     let user = match state.db.find_user_by_email(&form.email).await {

@@ -35,6 +35,7 @@ services:
     environment:
       - PLUXA_BIND=0.0.0.0:8080
       - PLUXA_TOKEN=${PLUXA_TOKEN:-replace-with-your-secret-token}
+      - PLUXA_SIGNUP=${PLUXA_SIGNUP:-false}
       - PLUXA_PUBLIC_URL=${PLUXA_PUBLIC_URL:-https://pluxa.tech}
       - NINE_ROUTER_URL=${NINE_ROUTER_URL:-https://router.pluxa.tech/v1}
       - RESEARCH_URL=${RESEARCH_URL:-https://research.pluxa.tech}

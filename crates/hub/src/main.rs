@@ -6,15 +6,19 @@ mod oauth;
 mod portal;
 mod registry;
 mod relay;
+mod shield;
 
 use auth::PairStore;
 use axum::{
+    extract::DefaultBodyLimit,
+    middleware,
     routing::{get, post},
     Router,
 };
 use config::Config;
 use db::Db;
 use registry::Registry;
+use shield::RateLimit;
 use tracing::info;
 
 #[derive(Clone)]
@@ -87,6 +91,12 @@ async fn main() -> anyhow::Result<()> {
         .route("/ws/agent", get(relay::agent_ws))
         // Universal MCP Endpoint
         .route("/mcp", post(mcp::mcp_handler))
+        .layer(DefaultBodyLimit::max(2 * 1024 * 1024))
+        .layer(middleware::from_fn_with_state(
+            RateLimit::new(),
+            shield::throttle,
+        ))
+        .layer(middleware::from_fn(shield::headers))
         .with_state(state);
 
     info!("Pluxa Hub v0.2.0 listening on http://{}", bind);

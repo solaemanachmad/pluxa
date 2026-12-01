@@ -1,10 +1,12 @@
 use crate::db::{Db, User};
+use crate::shield::constant_eq;
 use anyhow::{anyhow, Result};
 use argon2::{
     password_hash::{PasswordHash, PasswordHasher, PasswordVerifier, SaltString},
     Argon2,
 };
 use axum::http::HeaderMap;
+use chrono::{DateTime, Duration, Utc};
 use proto::AccessMode;
 use rand_core::OsRng;
 use serde::{Deserialize, Serialize};
@@ -21,9 +23,11 @@ pub struct PairSession {
     pub mode: AccessMode,
     pub approved: bool,
     pub issued_token: Option<String>,
+    #[serde(skip_serializing)]
+    pub expires_at: DateTime<Utc>,
 }
 
-/// Represents the authenticated caller (either a PostgreSQL Email User or the legacy Master Token admin).
+/// Authenticated operator principal (PostgreSQL Email account or admin bootstrap).
 #[derive(Debug, Clone, Serialize)]
 pub struct AuthPrincipal {
     pub user_id: String,
@@ -53,6 +57,10 @@ impl PairStore {
         os: String,
         mode: AccessMode,
     ) -> PairSession {
+        let now = Utc::now();
+        let mut map = self.sessions.write().await;
+        map.retain(|_, s| s.expires_at > now);
+
         let raw = Uuid::new_v4().simple().to_string().to_uppercase();
         let code = format!("PLX-{}", &raw[..4]);
         let session = PairSession {
@@ -62,11 +70,9 @@ impl PairStore {
             mode,
             approved: false,
             issued_token: None,
+            expires_at: now + Duration::minutes(5),
         };
-        self.sessions
-            .write()
-            .await
-            .insert(code.clone(), session.clone());
+        map.insert(code, session.clone());
         session
     }
 
@@ -76,8 +82,11 @@ impl PairStore {
         owner_user_id: &str,
         db: &Db,
     ) -> Result<Option<PairSession>> {
+        let now = Utc::now();
         let key = code.trim().to_uppercase();
         let mut sessions = self.sessions.write().await;
+        sessions.retain(|_, s| s.expires_at > now);
+
         let Some(session) = sessions.get_mut(&key) else {
             return Ok(None);
         };
@@ -97,17 +106,27 @@ impl PairStore {
         Ok(Some(session.clone()))
     }
 
+    /// One-time claim: once approved and retrieved by the agent, the token is cleared from RAM.
     pub async fn poll_code(&self, code: &str) -> Option<PairSession> {
+        let now = Utc::now();
         let key = code.trim().to_uppercase();
-        self.sessions.read().await.get(&key).cloned()
+        let mut sessions = self.sessions.write().await;
+        sessions.retain(|_, s| s.expires_at > now);
+
+        let session = sessions.get(&key)?.clone();
+        if session.approved {
+            sessions.remove(&key);
+        }
+        Some(session)
     }
 
     pub async fn list_pending(&self) -> Vec<PairSession> {
+        let now = Utc::now();
         self.sessions
             .read()
             .await
             .values()
-            .filter(|s| !s.approved)
+            .filter(|s| !s.approved && s.expires_at > now)
             .cloned()
             .collect()
     }
@@ -146,11 +165,7 @@ pub fn extract_bearer(headers: &HeaderMap) -> Option<String> {
             return Some(token.to_string());
         }
     }
-    if let Some(key) = headers
-        .get("x-pluxa-token")
-        .or_else(|| headers.get("x-synapse-token"))
-        .and_then(|v| v.to_str().ok())
-    {
+    if let Some(key) = headers.get("x-pluxa-token").and_then(|v| v.to_str().ok()) {
         let t = key.trim();
         if !t.is_empty() {
             return Some(t.to_string());
@@ -159,7 +174,6 @@ pub fn extract_bearer(headers: &HeaderMap) -> Option<String> {
     None
 }
 
-/// Resolves an HTTP request's Bearer/X-Pluxa-Token header into an authenticated user.
 pub async fn resolve_principal(
     headers: &HeaderMap,
     db: &Db,
@@ -167,13 +181,11 @@ pub async fn resolve_principal(
 ) -> Option<AuthPrincipal> {
     let token = extract_bearer(headers)?;
 
-    // 1. Check PostgreSQL user session / OAuth access token
     if let Ok(Some(user)) = db.verify_session(&token).await {
         return Some(principal_from_user(user));
     }
 
-    // 2. Fallback to configured Master Token (admin bootstrap)
-    if !master_token.is_empty() && token == master_token {
+    if !master_token.is_empty() && constant_eq(&token, master_token) {
         return Some(AuthPrincipal {
             user_id: "system".to_string(),
             email: "admin@pluxa.tech".to_string(),
@@ -192,9 +204,8 @@ pub fn principal_from_user(u: User) -> AuthPrincipal {
     }
 }
 
-/// Verifies a PC Agent's WebSocket token, returning `Some(owner_user_id)` if authorized.
 pub async fn verify_agent_token(token: &str, db: &Db, master_token: &str) -> Option<String> {
-    if !master_token.is_empty() && token == master_token {
+    if !master_token.is_empty() && constant_eq(token, master_token) {
         return Some("system".to_string());
     }
     if let Ok(Some((user_id, _device_id))) = db.verify_device_token(token).await {
