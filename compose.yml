@@ -1,6 +1,6 @@
 services:
   # 1. Dedicated PostgreSQL 16 Database for Pluxa (Isolated, Self-Contained)
-  db:
+  pluxa-db:
     image: postgres:16-alpine
     container_name: pluxa-db
     restart: unless-stopped
@@ -26,7 +26,7 @@ services:
     command: ["hub"]
     restart: unless-stopped
     depends_on:
-      db:
+      pluxa-db:
         condition: service_healthy
     expose:
       - "8080"
@@ -38,7 +38,7 @@ services:
       - PLUXA_PUBLIC_URL=${PLUXA_PUBLIC_URL:-https://pluxa.tech}
       - NINE_ROUTER_URL=${NINE_ROUTER_URL:-https://router.pluxa.tech/v1}
       - RESEARCH_URL=${RESEARCH_URL:-https://research.pluxa.tech}
-      - DATABASE_URL=postgresql://pluxa:${PLUXA_DB_PASS:-pluxa-db-secret}@db:5432/pluxa
+      - DATABASE_URL=postgresql://pluxa:${PLUXA_DB_PASS:-pluxa-db-secret}@pluxa-db:5432/pluxa
     volumes:
       - ./bin:/usr/local/share/pluxa:ro
     networks:
