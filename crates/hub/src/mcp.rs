@@ -1,4 +1,5 @@
 use crate::auth::{self, AuthPrincipal};
+use crate::ext;
 use crate::AppState;
 use axum::{
     extract::State,
@@ -97,6 +98,19 @@ pub async fn mcp_handler(
                 }
             }
 
+            // Federate tools from enabled Pluxa Extensions (namespaced as `<slug>__<tool>`)
+            if let Ok(exts) = state.db.list_extensions().await {
+                for e in exts.into_iter().filter(|e| e.enabled) {
+                    if let Ok(remote_tools) = ext::list_remote_tools(&e).await {
+                        for t in remote_tools {
+                            if seen.insert(t.name.clone()) {
+                                tools.push(t);
+                            }
+                        }
+                    }
+                }
+            }
+
             (
                 StatusCode::OK,
                 Json(JsonRpcResponse::ok(id, json!({ "tools": tools }))),
@@ -145,6 +159,7 @@ async fn dispatch_tool(
                 .map(|d| {
                     json!({
                         "device_id": d.device_id,
+                        "name": d.name,
                         "os": d.os,
                         "arch": d.arch,
                         "hostname": d.hostname,
@@ -253,6 +268,44 @@ async fn dispatch_tool(
             }
         }
         tool_name => {
+            // Forward namespaced extension tool calls (`<slug>__<raw_tool>`)
+            if let Some((slug, raw_tool)) = tool_name.split_once("__") {
+                let Some(ext_row) = state.db.get_extension_by_slug(slug).await else {
+                    return ToolResult::error(format!("Extension '{}' not found.", slug));
+                };
+                if !ext_row.enabled {
+                    return ToolResult::error(format!(
+                        "Extension '{}' is currently disabled in Pluxa.",
+                        ext_row.name
+                    ));
+                }
+                let res = ext::call_remote_tool(&ext_row, raw_tool, args).await;
+                let ms = started.elapsed().as_millis() as i32;
+                let ext_label = format!("ext:{}", slug);
+                return match res {
+                    Ok(tr) => {
+                        state
+                            .db
+                            .log_audit(
+                                &principal.user_id,
+                                &ext_label,
+                                tool_name,
+                                !tr.is_error.unwrap_or(false),
+                                ms,
+                            )
+                            .await;
+                        tr
+                    }
+                    Err(e) => {
+                        state
+                            .db
+                            .log_audit(&principal.user_id, &ext_label, tool_name, false, ms)
+                            .await;
+                        ToolResult::error(e.to_string())
+                    }
+                };
+            }
+
             let device_id = match args.get("device").and_then(|v| v.as_str()) {
                 Some(d) if !d.is_empty() => d.to_string(),
                 _ => {

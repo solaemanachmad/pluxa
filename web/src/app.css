@@ -1501,6 +1501,59 @@ html, body {
   overflow: hidden;
 }
 
+/* Pluggable Extensions Row & Toggle Switch */
+.ext-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  padding: 14px 18px;
+  border-bottom: 1px solid var(--border);
+}
+
+.ext-row:last-child {
+  border-bottom: none;
+}
+
+.ext-token-bar {
+  display: flex;
+  gap: 8px;
+  padding: 10px 18px 14px;
+  border-bottom: 1px solid var(--border);
+  background: var(--bg-subtle);
+}
+
+.toggle-switch {
+  width: 36px;
+  height: 20px;
+  border-radius: 999px;
+  border: 1px solid var(--border-strong);
+  background: var(--bg);
+  padding: 2px;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  transition: background 0.16s ease, border-color 0.16s ease;
+}
+
+.toggle-switch.on {
+  background: var(--emerald);
+  border-color: var(--emerald);
+}
+
+.toggle-knob {
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  background: var(--text);
+  transition: transform 0.16s ease;
+}
+
+.toggle-switch.on .toggle-knob {
+  background: #ffffff;
+  transform: translateX(16px);
+}
+
 .mobile-bar {
   display: none;
   position: fixed;

@@ -1,0 +1,144 @@
+use crate::db::ExtensionRow;
+use anyhow::{anyhow, Result};
+use proto::{ToolResult, ToolSpec};
+use reqwest::Client;
+use serde_json::{json, Value};
+use std::time::Duration;
+
+fn build_client(timeout_secs: u64) -> Client {
+    Client::builder()
+        .timeout(Duration::from_secs(timeout_secs))
+        .build()
+        .unwrap_or_else(|_| Client::new())
+}
+
+/// Pings an extension's health URL (or endpoint) with a short timeout.
+pub async fn check_health(ext: &ExtensionRow) -> bool {
+    let target = if ext.health_url.trim().is_empty() {
+        ext.endpoint.trim()
+    } else {
+        ext.health_url.trim()
+    };
+    if target.is_empty() {
+        return false;
+    }
+    let client = build_client(2);
+    let mut req = client.get(target);
+    if !ext.token.trim().is_empty() {
+        req = req.bearer_auth(ext.token.trim());
+    }
+    match req.send().await {
+        Ok(resp) => resp.status().is_success() || resp.status().as_u16() == 405,
+        Err(_) => false,
+    }
+}
+
+/// Fetches tools from an external Streamable HTTP MCP extension and namespaces them as `<slug>__<tool>`.
+pub async fn list_remote_tools(ext: &ExtensionRow) -> Result<Vec<ToolSpec>> {
+    let client = build_client(6);
+    let body = json!({
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "tools/list",
+        "params": {}
+    });
+
+    let mut req = client
+        .post(ext.endpoint.trim())
+        .header("content-type", "application/json")
+        .header("accept", "application/json, text/event-stream")
+        .json(&body);
+
+    if !ext.token.trim().is_empty() {
+        req = req.bearer_auth(ext.token.trim());
+    }
+
+    let resp = req.send().await?;
+    if !resp.status().is_success() {
+        return Err(anyhow!("Extension '{}' returned HTTP {}", ext.slug, resp.status()));
+    }
+
+    let payload: Value = resp.json().await?;
+    let list = payload
+        .get("result")
+        .and_then(|r| r.get("tools"))
+        .and_then(|t| t.as_array())
+        .cloned()
+        .unwrap_or_default();
+
+    let mut out = Vec::with_capacity(list.len());
+    for item in list {
+        let Some(raw_name) = item.get("name").and_then(|v| v.as_str()) else {
+            continue;
+        };
+        let desc = item
+            .get("description")
+            .and_then(|v| v.as_str())
+            .unwrap_or_default();
+        let schema = item
+            .get("inputSchema")
+            .cloned()
+            .unwrap_or_else(|| json!({ "type": "object", "properties": {} }));
+        out.push(ToolSpec {
+            name: format!("{}__{}", ext.slug, raw_name),
+            description: format!("[{}] {}", ext.name, desc),
+            input_schema: schema,
+        });
+    }
+    Ok(out)
+}
+
+/// Forwards a `tools/call` invocation to a registered external MCP extension.
+pub async fn call_remote_tool(
+    ext: &ExtensionRow,
+    raw_tool: &str,
+    args: Value,
+) -> Result<ToolResult> {
+    let client = build_client(30);
+    let body = json!({
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "tools/call",
+        "params": {
+            "name": raw_tool,
+            "arguments": args
+        }
+    });
+
+    let mut req = client
+        .post(ext.endpoint.trim())
+        .header("content-type", "application/json")
+        .header("accept", "application/json, text/event-stream")
+        .json(&body);
+
+    if !ext.token.trim().is_empty() {
+        req = req.bearer_auth(ext.token.trim());
+    }
+
+    let resp = req.send().await?;
+    if !resp.status().is_success() {
+        return Err(anyhow!(
+            "Extension '{}' returned HTTP {}",
+            ext.slug,
+            resp.status()
+        ));
+    }
+
+    let payload: Value = resp.json().await?;
+    if let Some(err) = payload.get("error") {
+        let msg = err
+            .get("message")
+            .and_then(|v| v.as_str())
+            .unwrap_or("Remote extension error");
+        return Ok(ToolResult::error(msg));
+    }
+
+    let result = payload.get("result").cloned().unwrap_or_else(|| json!({}));
+    if let Ok(parsed) = serde_json::from_value::<ToolResult>(result.clone()) {
+        return Ok(parsed);
+    }
+
+    Ok(ToolResult::text(
+        serde_json::to_string_pretty(&result).unwrap_or_else(|_| "{}".to_string()),
+    ))
+}

@@ -1,6 +1,7 @@
 mod auth;
 mod config;
 mod db;
+mod ext;
 mod mail;
 mod mcp;
 mod oauth;
@@ -88,6 +89,10 @@ async fn main() -> anyhow::Result<()> {
         .route("/api/pair/approve", post(portal::approve_pair))
         .route("/api/devices/rename", post(portal::rename_device))
         .route("/api/devices/revoke", post(portal::revoke_device))
+        .route("/api/extensions", get(portal::list_extensions).post(portal::create_extension))
+        .route("/api/extensions/toggle", post(portal::toggle_extension))
+        .route("/api/extensions/token", post(portal::update_extension_token))
+        .route("/api/extensions/delete", post(portal::delete_extension))
         .route("/api/audit", get(portal::audit_logs))
         // MCP OAuth 2.0 + PKCE + Dynamic Client Registration (ChatGPT & Claude.ai Web)
         .route(

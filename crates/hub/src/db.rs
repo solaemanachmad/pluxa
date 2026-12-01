@@ -52,6 +52,20 @@ pub struct AuditEntry {
     pub created_at: DateTime<Utc>,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ExtensionRow {
+    pub id: String,
+    pub slug: String,
+    pub name: String,
+    pub endpoint: String,
+    pub health_url: String,
+    #[serde(skip_serializing)]
+    pub token: String,
+    pub has_token: bool,
+    pub enabled: bool,
+    pub created_at: DateTime<Utc>,
+}
+
 #[derive(Debug, Clone)]
 pub struct OAuthCodeRecord {
     pub code: String,
@@ -137,6 +151,19 @@ impl Db {
             r#"ALTER TABLE users ADD COLUMN IF NOT EXISTS otp_hash TEXT"#,
             r#"ALTER TABLE users ADD COLUMN IF NOT EXISTS otp_expires TIMESTAMPTZ"#,
             r#"ALTER TABLE devices ADD COLUMN IF NOT EXISTS name TEXT NOT NULL DEFAULT ''"#,
+            r#"CREATE TABLE IF NOT EXISTS extensions (
+                id TEXT PRIMARY KEY,
+                slug TEXT UNIQUE NOT NULL,
+                name TEXT NOT NULL,
+                endpoint TEXT NOT NULL,
+                health_url TEXT NOT NULL DEFAULT '',
+                token TEXT NOT NULL DEFAULT '',
+                enabled BOOLEAN NOT NULL DEFAULT FALSE,
+                created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+            )"#,
+            r#"INSERT INTO extensions (id, slug, name, endpoint, health_url, enabled)
+               VALUES ('ext_research', 'research', 'Research', 'http://hub:8000/mcp', 'http://hub:8000/health', FALSE)
+               ON CONFLICT (slug) DO NOTHING"#,
         ];
 
         for sql in stmts {
@@ -651,5 +678,108 @@ impl Db {
                 created_at: r.get("created_at"),
             })
             .collect())
+    }
+
+    pub async fn list_extensions(&self) -> Result<Vec<ExtensionRow>> {
+        let rows = sqlx::query(
+            "SELECT id, slug, name, endpoint, health_url, token, enabled, created_at
+             FROM extensions ORDER BY created_at ASC",
+        )
+        .fetch_all(&self.pool)
+        .await?;
+
+        Ok(rows
+            .into_iter()
+            .map(|r| {
+                let tok: String = r.get("token");
+                ExtensionRow {
+                    id: r.get("id"),
+                    slug: r.get("slug"),
+                    name: r.get("name"),
+                    endpoint: r.get("endpoint"),
+                    health_url: r.get("health_url"),
+                    has_token: !tok.trim().is_empty(),
+                    token: tok,
+                    enabled: r.get("enabled"),
+                    created_at: r.get("created_at"),
+                }
+            })
+            .collect())
+    }
+
+    pub async fn get_extension_by_slug(&self, slug: &str) -> Option<ExtensionRow> {
+        let row = sqlx::query(
+            "SELECT id, slug, name, endpoint, health_url, token, enabled, created_at
+             FROM extensions WHERE slug = $1",
+        )
+        .bind(slug)
+        .fetch_optional(&self.pool)
+        .await
+        .ok()
+        .flatten()?;
+
+        let tok: String = row.get("token");
+        Some(ExtensionRow {
+            id: row.get("id"),
+            slug: row.get("slug"),
+            name: row.get("name"),
+            endpoint: row.get("endpoint"),
+            health_url: row.get("health_url"),
+            has_token: !tok.trim().is_empty(),
+            token: tok,
+            enabled: row.get("enabled"),
+            created_at: row.get("created_at"),
+        })
+    }
+
+    pub async fn create_extension(
+        &self,
+        slug: &str,
+        name: &str,
+        endpoint: &str,
+        health_url: &str,
+        token: &str,
+    ) -> Result<()> {
+        let id = format!("ext_{}", Uuid::new_v4().simple());
+        sqlx::query(
+            "INSERT INTO extensions (id, slug, name, endpoint, health_url, token, enabled)
+             VALUES ($1, $2, $3, $4, $5, $6, TRUE)",
+        )
+        .bind(&id)
+        .bind(slug)
+        .bind(name)
+        .bind(endpoint)
+        .bind(health_url)
+        .bind(token)
+        .execute(&self.pool)
+        .await
+        .map_err(|e| anyhow!("Extension slug already exists or DB error: {}", e))?;
+        Ok(())
+    }
+
+    pub async fn update_extension_token(&self, slug: &str, token: &str) -> Result<u64> {
+        let res = sqlx::query("UPDATE extensions SET token = $1 WHERE slug = $2")
+            .bind(token)
+            .bind(slug)
+            .execute(&self.pool)
+            .await?;
+        Ok(res.rows_affected())
+    }
+
+    pub async fn toggle_extension(&self, slug: &str, enabled: bool) -> Result<u64> {
+        let res = sqlx::query("UPDATE extensions SET enabled = $1 WHERE slug = $2")
+            .bind(enabled)
+            .bind(slug)
+            .execute(&self.pool)
+            .await?;
+        Ok(res.rows_affected())
+    }
+
+    pub async fn delete_extension(&self, slug: &str) -> Result<u64> {
+        let res = sqlx::query("DELETE FROM extensions WHERE slug = $1")
+            .bind(slug)
+            .execute(&self.pool)
+            .await?;
+        Ok(res.rows_affected())
     }
 }

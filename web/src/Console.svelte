@@ -22,6 +22,17 @@
   let showConnectModal = $state(false);
   let auditLogs = $state([]);
   let activeSessions = $state([]);
+  let extensions = $state([]);
+  let extLoading = $state(false);
+  let showAddExt = $state(false);
+  let newExtName = $state('');
+  let newExtSlug = $state('');
+  let newExtEndpoint = $state('');
+  let newExtHealth = $state('');
+  let newExtToken = $state('');
+  let extNotice = $state('');
+  let editingExtTokenSlug = $state('');
+  let extTokenDraft = $state('');
 
   // Inline rename state
   let renamingId = $state('');
@@ -181,6 +192,7 @@
   const tabTitles = {
     fleet: 'Machines',
     enroll: 'Enroll Machine',
+    extensions: 'Extensions',
     console: 'Console',
     audit: 'Activity',
     account: 'Account'
@@ -250,9 +262,84 @@
     } catch {}
   }
 
+  async function fetchExtensions() {
+    extLoading = true;
+    try {
+      const r = await fetch('/api/extensions', {
+        cache: 'no-store',
+        headers: { Authorization: `Bearer ${sessionToken}` }
+      });
+      const j = await r.json();
+      if (r.ok && j.ok) extensions = j.extensions || [];
+    } catch {} finally {
+      extLoading = false;
+    }
+  }
+
+  async function addExtension(e) {
+    e.preventDefault();
+    extNotice = '';
+    const r = await fetch('/api/extensions', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', Authorization: `Bearer ${sessionToken}` },
+      body: JSON.stringify({
+        name: newExtName.trim(),
+        slug: newExtSlug.trim(),
+        endpoint: newExtEndpoint.trim(),
+        health_url: newExtHealth.trim(),
+        token: newExtToken.trim()
+      })
+    });
+    const j = await r.json();
+    if (r.ok && j.ok) {
+      newExtName = '';
+      newExtSlug = '';
+      newExtEndpoint = '';
+      newExtHealth = '';
+      newExtToken = '';
+      showAddExt = false;
+      extNotice = `Added extension "${j.slug}".`;
+      await fetchExtensions();
+    } else {
+      extNotice = j.error || 'Failed to add extension.';
+    }
+  }
+
+  async function toggleExtension(slug, enabled) {
+    await fetch('/api/extensions/toggle', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', Authorization: `Bearer ${sessionToken}` },
+      body: JSON.stringify({ slug, enabled })
+    });
+    await fetchExtensions();
+  }
+
+  async function saveExtToken(slug, e) {
+    e.preventDefault();
+    await fetch('/api/extensions/token', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', Authorization: `Bearer ${sessionToken}` },
+      body: JSON.stringify({ slug, token: extTokenDraft.trim() })
+    });
+    editingExtTokenSlug = '';
+    extTokenDraft = '';
+    await fetchExtensions();
+  }
+
+  async function deleteExtension(slug) {
+    if (!confirm(`Remove extension "${slug}"?`)) return;
+    await fetch('/api/extensions/delete', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', Authorization: `Bearer ${sessionToken}` },
+      body: JSON.stringify({ slug })
+    });
+    await fetchExtensions();
+  }
+
   onMount(() => {
     sidebarCollapsed = localStorage.getItem('pluxa_sidebar') === '1';
     fetchAuditLogs();
+    fetchExtensions();
   });
 
   function startRename(m, e) {
@@ -581,6 +668,16 @@
             <span class="badge amber">{pendingPairs.length}</span>
           {:else if sidebarCollapsed && pendingPairs.length > 0}
             <span class="dot-amber"></span>
+          {/if}
+        </button>
+
+        <button class="side-item" class:active={activeTab === 'extensions'} onclick={() => { activeTab = 'extensions'; fetchExtensions(); }} title="Extensions">
+          <span class="side-item-left">
+            <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 22v-5"/><path d="M9 8V2"/><path d="M15 8V2"/><path d="M18 8v5a4 4 0 0 1-4 4h-4a4 4 0 0 1-4-4V8Z"/></svg>
+            {#if !sidebarCollapsed}<span>Extensions</span>{/if}
+          </span>
+          {#if !sidebarCollapsed && extensions.filter(e => e.enabled).length > 0}
+            <span class="badge emerald">{extensions.filter(e => e.enabled).length}</span>
           {/if}
         </button>
 
@@ -928,6 +1025,118 @@
                 </div>
               {/if}
             </div>
+          </div>
+        </div>
+      {/if}
+
+      <!-- 2.5 PLUGGABLE EXTENSIONS (CABUT-COLOK MCP MODULES) -->
+      {#if activeTab === 'extensions'}
+        <div class="narrow-stack">
+          <div class="card">
+            <div class="card-head">
+              <div style="display:flex;align-items:center;gap:10px">
+                <h2>Pluggable Modules</h2>
+                <span class="badge">{extensions.filter(e => e.enabled).length} active</span>
+              </div>
+              <div style="display:flex;align-items:center;gap:6px">
+                <button class="icon-btn" onclick={fetchExtensions} disabled={extLoading} title="Refresh">
+                  <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg>
+                </button>
+                <button class="btn btn-sm btn-primary" onclick={() => (showAddExt = !showAddExt)}>
+                  {showAddExt ? 'Cancel' : '+ Add'}
+                </button>
+              </div>
+            </div>
+
+            {#if showAddExt}
+              <form class="card-body" style="border-bottom:1px solid var(--border)" onsubmit={addExtension}>
+                <div class="field-grid-2">
+                  <div>
+                    <label class="field-label" for="ext-name">Name</label>
+                    <input id="ext-name" class="input" type="text" required bind:value={newExtName} placeholder="Research" />
+                  </div>
+                  <div>
+                    <label class="field-label" for="ext-slug">Slug (Tool Prefix)</label>
+                    <input id="ext-slug" class="input mono" type="text" required bind:value={newExtSlug} placeholder="research" />
+                  </div>
+                </div>
+                <div class="field-grid-2">
+                  <div>
+                    <label class="field-label" for="ext-ep">MCP Endpoint</label>
+                    <input id="ext-ep" class="input mono" type="url" required bind:value={newExtEndpoint} placeholder="http://hub:8000/mcp" />
+                  </div>
+                  <div>
+                    <label class="field-label" for="ext-hp">Health URL (optional)</label>
+                    <input id="ext-hp" class="input mono" type="url" bind:value={newExtHealth} placeholder="http://hub:8000/health" />
+                  </div>
+                </div>
+                <div class="field">
+                  <label class="field-label" for="ext-tok">Bearer Token (optional)</label>
+                  <input id="ext-tok" class="input mono" type="password" bind:value={newExtToken} placeholder="Optional auth token" />
+                </div>
+                <button class="btn btn-primary" type="submit">Add Extension</button>
+                {#if extNotice}<p style="margin:10px 0 0;font-size:12.5px;color:var(--emerald)">{extNotice}</p>{/if}
+              </form>
+            {/if}
+
+            {#if extensions.length === 0}
+              <div class="empty-state">
+                <svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="var(--text-muted)" stroke-width="1.6"><path d="M12 22v-5"/><path d="M9 8V2"/><path d="M15 8V2"/><path d="M18 8v5a4 4 0 0 1-4 4h-4a4 4 0 0 1-4-4V8Z"/></svg>
+                <span>No extensions registered.</span>
+              </div>
+            {:else}
+              <div class="machine-table">
+                {#each extensions as ex (ex.slug)}
+                  <div class="ext-row">
+                    <div class="m-col-id">
+                      <span class={ex.online ? 'dot-live' : 'dot-off'} title={ex.online ? 'Reachable' : 'Unreachable'}></span>
+                      <div class="m-identity">
+                        <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+                          <span class="m-name">{ex.name}</span>
+                          <span class="badge mono">{ex.slug}__*</span>
+                          {#if ex.enabled && ex.tool_count > 0}
+                            <span class="badge emerald">{ex.tool_count} tools</span>
+                          {/if}
+                        </div>
+                        <div class="m-host">{ex.endpoint}</div>
+                      </div>
+                    </div>
+
+                    <div class="m-actions">
+                      <button
+                        class="icon-btn"
+                        onclick={() => { editingExtTokenSlug = editingExtTokenSlug === ex.slug ? '' : ex.slug; extTokenDraft = ''; }}
+                        title={ex.has_token ? 'Update Bearer Token (set)' : 'Set Bearer Token'}
+                      >
+                        <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke={ex.has_token ? 'var(--emerald)' : 'currentColor'} stroke-width="2"><path d="M21 2l-2 2m-7.61 7.61a5.5 5.5 0 1 1-7.778 7.778 5.5 5.5 0 0 1 7.777-7.777zm0 0L15.5 7.5m0 0l3 3L22 7l-3-3m-3.5 3.5L19 4"/></svg>
+                      </button>
+
+                      <button
+                        type="button"
+                        class="toggle-switch"
+                        class:on={ex.enabled}
+                        onclick={() => toggleExtension(ex.slug, !ex.enabled)}
+                        title={ex.enabled ? 'Disable Extension' : 'Enable Extension'}
+                        aria-label={`Toggle ${ex.name}`}
+                      >
+                        <span class="toggle-knob"></span>
+                      </button>
+
+                      <button class="icon-btn danger" onclick={() => deleteExtension(ex.slug)} title="Remove Extension">
+                        <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/></svg>
+                      </button>
+                    </div>
+                  </div>
+
+                  {#if editingExtTokenSlug === ex.slug}
+                    <form class="ext-token-bar" onsubmit={(e) => saveExtToken(ex.slug, e)}>
+                      <input class="input mono" type="password" bind:value={extTokenDraft} placeholder={`Bearer token for ${ex.name} (leave empty to clear)`} />
+                      <button class="btn btn-sm btn-primary" type="submit">Save</button>
+                    </form>
+                  {/if}
+                {/each}
+              </div>
+            {/if}
           </div>
         </div>
       {/if}

@@ -1,4 +1,5 @@
 use crate::auth;
+use crate::ext;
 use crate::mail;
 use crate::totp;
 use crate::AppState;
@@ -86,6 +87,34 @@ pub struct RevokeRequest {
 pub struct RenameRequest {
     pub device_id: String,
     pub name: String,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct CreateExtensionReq {
+    pub slug: String,
+    pub name: String,
+    pub endpoint: String,
+    #[serde(default)]
+    pub health_url: String,
+    #[serde(default)]
+    pub token: String,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct ToggleExtensionReq {
+    pub slug: String,
+    pub enabled: bool,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct TokenExtensionReq {
+    pub slug: String,
+    pub token: String,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct DeleteExtensionReq {
+    pub slug: String,
 }
 
 /// Register a new Email + Password account (`POST /api/auth/register`).
@@ -733,6 +762,159 @@ pub async fn rename_device(
         StatusCode::OK,
         Json(json!({ "ok": true, "device_id": req.device_id, "name": clean })),
     )
+}
+
+/// Lists all registered pluggable MCP extensions with live health & tool count (`GET /api/extensions`).
+pub async fn list_extensions(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> impl IntoResponse {
+    let Some(_p) = auth::resolve_principal(&headers, &state.db, &state.config.master_token).await
+    else {
+        return (
+            StatusCode::UNAUTHORIZED,
+            Json(json!({ "ok": false, "error": "Unauthorized" })),
+        );
+    };
+
+    let rows = match state.db.list_extensions().await {
+        Ok(r) => r,
+        Err(e) => {
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({ "ok": false, "error": e.to_string() })),
+            );
+        }
+    };
+
+    let mut out = Vec::with_capacity(rows.len());
+    for r in rows {
+        let online = ext::check_health(&r).await;
+        let tool_count = if r.enabled && online {
+            ext::list_remote_tools(&r).await.map(|t| t.len()).unwrap_or(0)
+        } else {
+            0
+        };
+        out.push(json!({
+            "id": r.id,
+            "slug": r.slug,
+            "name": r.name,
+            "endpoint": r.endpoint,
+            "health_url": r.health_url,
+            "has_token": r.has_token,
+            "enabled": r.enabled,
+            "online": online,
+            "tool_count": tool_count,
+            "created_at": r.created_at,
+        }));
+    }
+
+    (StatusCode::OK, Json(json!({ "ok": true, "extensions": out })))
+}
+
+/// Registers a new pluggable MCP extension (`POST /api/extensions`, admin only).
+pub async fn create_extension(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(req): Json<CreateExtensionReq>,
+) -> impl IntoResponse {
+    let Some(p) = auth::resolve_principal(&headers, &state.db, &state.config.master_token).await
+    else {
+        return (StatusCode::UNAUTHORIZED, Json(json!({ "ok": false, "error": "Unauthorized" })));
+    };
+    if !p.is_admin() {
+        return (StatusCode::FORBIDDEN, Json(json!({ "ok": false, "error": "Admin access required." })));
+    }
+
+    let slug: String = req
+        .slug
+        .trim()
+        .to_lowercase()
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || *c == '-')
+        .take(32)
+        .collect();
+    let name = req.name.trim();
+    let endpoint = req.endpoint.trim();
+
+    if slug.len() < 2 || name.is_empty() || (!endpoint.starts_with("http://") && !endpoint.starts_with("https://")) {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "ok": false, "error": "Valid slug, name, and http(s) MCP endpoint are required." })),
+        );
+    }
+
+    match state
+        .db
+        .create_extension(&slug, name, endpoint, req.health_url.trim(), req.token.trim())
+        .await
+    {
+        Ok(_) => (StatusCode::OK, Json(json!({ "ok": true, "slug": slug }))),
+        Err(e) => (StatusCode::CONFLICT, Json(json!({ "ok": false, "error": e.to_string() }))),
+    }
+}
+
+/// Plugs in or unplugs an extension (`POST /api/extensions/toggle`, admin only).
+pub async fn toggle_extension(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(req): Json<ToggleExtensionReq>,
+) -> impl IntoResponse {
+    let Some(p) = auth::resolve_principal(&headers, &state.db, &state.config.master_token).await
+    else {
+        return (StatusCode::UNAUTHORIZED, Json(json!({ "ok": false, "error": "Unauthorized" })));
+    };
+    if !p.is_admin() {
+        return (StatusCode::FORBIDDEN, Json(json!({ "ok": false, "error": "Admin access required." })));
+    }
+
+    match state.db.toggle_extension(req.slug.trim(), req.enabled).await {
+        Ok(0) => (StatusCode::NOT_FOUND, Json(json!({ "ok": false, "error": "Extension not found." }))),
+        Ok(_) => (StatusCode::OK, Json(json!({ "ok": true, "slug": req.slug, "enabled": req.enabled }))),
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "ok": false, "error": e.to_string() }))),
+    }
+}
+
+/// Updates an extension's bearer token (`POST /api/extensions/token`, admin only).
+pub async fn update_extension_token(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(req): Json<TokenExtensionReq>,
+) -> impl IntoResponse {
+    let Some(p) = auth::resolve_principal(&headers, &state.db, &state.config.master_token).await
+    else {
+        return (StatusCode::UNAUTHORIZED, Json(json!({ "ok": false, "error": "Unauthorized" })));
+    };
+    if !p.is_admin() {
+        return (StatusCode::FORBIDDEN, Json(json!({ "ok": false, "error": "Admin access required." })));
+    }
+
+    match state.db.update_extension_token(req.slug.trim(), req.token.trim()).await {
+        Ok(0) => (StatusCode::NOT_FOUND, Json(json!({ "ok": false, "error": "Extension not found." }))),
+        Ok(_) => (StatusCode::OK, Json(json!({ "ok": true }))),
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "ok": false, "error": e.to_string() }))),
+    }
+}
+
+/// Deletes an extension (`POST /api/extensions/delete`, admin only).
+pub async fn delete_extension(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(req): Json<DeleteExtensionReq>,
+) -> impl IntoResponse {
+    let Some(p) = auth::resolve_principal(&headers, &state.db, &state.config.master_token).await
+    else {
+        return (StatusCode::UNAUTHORIZED, Json(json!({ "ok": false, "error": "Unauthorized" })));
+    };
+    if !p.is_admin() {
+        return (StatusCode::FORBIDDEN, Json(json!({ "ok": false, "error": "Admin access required." })));
+    }
+
+    match state.db.delete_extension(req.slug.trim()).await {
+        Ok(0) => (StatusCode::NOT_FOUND, Json(json!({ "ok": false, "error": "Extension not found." }))),
+        Ok(_) => (StatusCode::OK, Json(json!({ "ok": true }))),
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "ok": false, "error": e.to_string() }))),
+    }
 }
 
 /// Returns recent audit logs for the authenticated user (`GET /api/audit`).
