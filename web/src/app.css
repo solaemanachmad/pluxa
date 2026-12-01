@@ -1141,31 +1141,193 @@ html, body {
   white-space: nowrap;
 }
 
-/* Header MCP Pill & Icon Actions */
+/* Header MCP Pill & Unified 32px Controls */
 .header-actions {
   display: flex;
   align-items: center;
   gap: 8px;
 }
 
-.mcp-pill {
+.hdr-ctrl {
+  height: 32px;
+  border-radius: 7px;
+  font-family: inherit;
+  font-size: 12.5px;
+  font-weight: 500;
   display: inline-flex;
   align-items: center;
-  gap: 7px;
-  height: 30px;
+  justify-content: center;
+  gap: 6px;
+  cursor: pointer;
+  box-sizing: border-box;
+  transition: border-color 0.14s, background 0.14s, color 0.14s, opacity 0.14s;
+}
+
+.mcp-pill {
   padding: 0 10px;
-  border-radius: 7px;
   background: var(--bg);
   border: 1px solid var(--border);
   color: var(--text-secondary);
   font-size: 11.5px;
-  cursor: pointer;
-  transition: border-color 0.14s, color 0.14s;
 }
 
 .mcp-pill:hover {
   border-color: var(--border-strong);
   color: var(--text);
+}
+
+.hdr-icon {
+  width: 32px;
+  padding: 0;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  color: var(--text-secondary);
+}
+
+.hdr-icon:hover {
+  border-color: var(--border-strong);
+  color: var(--text);
+  background: var(--surface-raised);
+}
+
+.hdr-primary {
+  padding: 0 12px;
+  background: var(--accent);
+  border: 1px solid var(--accent);
+  color: var(--accent-fg);
+}
+
+.hdr-primary:hover {
+  opacity: 0.9;
+}
+
+/* Sleek Borderless Sidebar Rail Toggle & User Chip */
+.rail-toggle {
+  width: 26px;
+  height: 26px;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-muted);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition: background 0.13s, color 0.13s;
+}
+
+.rail-toggle:hover {
+  background: var(--surface-raised);
+  color: var(--text);
+}
+
+.rail-expand {
+  margin: -10px auto 0;
+}
+
+.user-chip-btn {
+  background: transparent;
+  border: none;
+  padding: 2px 4px;
+  border-radius: 6px;
+  text-align: left;
+  min-width: 0;
+  flex: 1;
+  cursor: pointer;
+  color: inherit;
+  font-family: inherit;
+  transition: background 0.13s;
+}
+
+.user-chip-btn:hover,
+.user-chip-btn.active {
+  background: var(--surface-raised);
+}
+
+.icon-btn.active-btn {
+  border-color: var(--border-strong);
+  background: var(--surface-raised);
+  color: var(--text);
+}
+
+/* Interactive CMD / Shell Terminal */
+.term-live {
+  background: #070709;
+  color: #e4e4e7;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 14px;
+  font-family: 'JetBrains Mono', monospace;
+  font-size: 12px;
+  line-height: 1.55;
+  height: calc(100vh - 172px);
+  min-height: 360px;
+  overflow-y: auto;
+  cursor: text;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.term-welcome {
+  color: #71717a;
+  font-size: 11.5px;
+  margin-bottom: 4px;
+}
+
+.term-entry {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.term-cmd-line {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  word-break: break-all;
+}
+
+.term-prompt {
+  color: #10b981;
+  font-weight: 500;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.term-out {
+  margin: 0;
+  white-space: pre-wrap;
+  word-break: break-word;
+  color: #d4d4d8;
+  font-family: inherit;
+}
+
+.term-err {
+  margin: 0;
+  white-space: pre-wrap;
+  word-break: break-word;
+  color: #f87171;
+  font-family: inherit;
+}
+
+.term-input-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 2px;
+}
+
+.term-input {
+  flex: 1;
+  background: transparent;
+  border: none;
+  outline: none;
+  color: #fafafa;
+  font-family: inherit;
+  font-size: 12px;
+  padding: 0;
+  caret-color: #10b981;
 }
 
 .icon-btn.danger:hover {

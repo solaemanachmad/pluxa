@@ -46,8 +46,12 @@
   let explorerEntries = $state([]);
   let explorerFileContent = $state('');
   let explorerLoading = $state(false);
-  let quickCmd = $state('dir');
-  let quickShellOut = $state('// Select a machine and run a command.');
+  let quickCmd = $state('');
+  let termLines = $state([]);
+  let termHistory = $state([]);
+  let termHistIdx = $state(-1);
+  let termInputEl = $state(null);
+  let termBodyEl = $state(null);
   let quickShellLoading = $state(false);
 
   // Enroll & Pairing state
@@ -71,8 +75,10 @@
   let playLatency = $state(null);
   let srcDevice = $state('');
   let srcPath = $state('');
+  let srcEntries = $state([]);
   let dstDevice = $state('');
   let dstPath = $state('');
+  let dstEntries = $state([]);
 
   // Account tabs & state
   let accountTab = $state('profile');
@@ -147,6 +153,12 @@
     if (!playDevice && devices.length > 0) {
       playDevice = devices[0].device_id;
     }
+    if (!srcDevice && devices.length > 0) {
+      srcDevice = devices[0].device_id;
+    }
+    if (!dstDevice && devices.length > 0) {
+      dstDevice = (devices[1] || devices[0]).device_id;
+    }
     if (selectedDevice) {
       const updated = devices.find(d => d.device_id === selectedDevice.device_id);
       if (updated) selectedDevice = updated;
@@ -192,7 +204,7 @@
   const tabTitles = {
     fleet: 'Machines',
     enroll: 'Enroll Machine',
-    extensions: 'Extensions',
+    extensions: 'Modules',
     console: 'Console',
     audit: 'Activity',
     account: 'Account'
@@ -378,17 +390,52 @@
     }
   }
 
+  async function loadTransferEntries(side, deviceId) {
+    if (!deviceId) return;
+    try {
+      const j = await callMcpTool('files', { device: deviceId, path: '.' });
+      if (j.result?.content?.[0]) {
+        const parsed = JSON.parse(j.result.content[0].text);
+        const list = (parsed.entries || []).filter(e => e.type === 'file').map(e => e.name);
+        if (side === 'src') srcEntries = list;
+        else dstEntries = list;
+      }
+    } catch {
+      if (side === 'src') srcEntries = [];
+      else dstEntries = [];
+    }
+  }
+
+  $effect(() => {
+    if (activeTab === 'console' && playTool === 'transfer') {
+      if (srcDevice) loadTransferEntries('src', srcDevice);
+      if (dstDevice) loadTransferEntries('dst', dstDevice);
+    }
+  });
+
+  function termPrompt() {
+    if (!selectedDevice) return '$';
+    const label = selectedDevice.name || selectedDevice.device_id;
+    return selectedDevice.os === 'windows' ? `PS ${label}>` : `${label}$`;
+  }
+
   async function openInspector(machine, tab = 'files', e) {
     if (e) e.stopPropagation();
     if (!machine.online || !machine.raw) return;
+    const changed = selectedDevice?.device_id !== machine.device_id;
     selectedDevice = machine.raw;
     inspectorTab = tab;
     playDevice = machine.device_id;
-    quickCmd = machine.os === 'windows' ? 'dir' : 'uname -a';
+    if (changed) {
+      termLines = [];
+      quickCmd = '';
+    }
     explorerPath = '.';
     explorerFileContent = '';
     if (tab === 'files') {
       await loadDirectory('.');
+    } else {
+      setTimeout(() => termInputEl?.focus(), 40);
     }
   }
 
@@ -441,28 +488,74 @@
     }
   }
 
+  function handleTermKey(e) {
+    if (e.key === 'ArrowUp') {
+      if (termHistory.length === 0) return;
+      e.preventDefault();
+      const next = termHistIdx < 0 ? termHistory.length - 1 : Math.max(0, termHistIdx - 1);
+      termHistIdx = next;
+      quickCmd = termHistory[next];
+    } else if (e.key === 'ArrowDown') {
+      if (termHistIdx < 0) return;
+      e.preventDefault();
+      if (termHistIdx >= termHistory.length - 1) {
+        termHistIdx = -1;
+        quickCmd = '';
+      } else {
+        termHistIdx += 1;
+        quickCmd = termHistory[termHistIdx];
+      }
+    }
+  }
+
   async function runQuickShell(e) {
     if (e) e.preventDefault();
-    if (!selectedDevice || !quickCmd.trim()) return;
+    const cmd = quickCmd.trim();
+    if (!selectedDevice || !cmd || quickShellLoading) return;
+
+    if (cmd.toLowerCase() === 'clear' || cmd.toLowerCase() === 'cls') {
+      termLines = [];
+      quickCmd = '';
+      return;
+    }
+
+    const prompt = termPrompt();
+    termHistory = [...termHistory, cmd].slice(-50);
+    termHistIdx = -1;
+    quickCmd = '';
     quickShellLoading = true;
+
     try {
       const j = await callMcpTool('run', {
         device: selectedDevice.device_id,
-        command: quickCmd
+        command: cmd
       });
       if (j.result?.content?.[0]) {
         const text = j.result.content[0].text;
         try {
           const parsed = JSON.parse(text);
-          quickShellOut = `$ ${quickCmd}\n${parsed.stdout || ''}${parsed.stderr ? '\n[stderr]\n' + parsed.stderr : ''}\n(exit ${parsed.exit_code})`;
+          termLines = [
+            ...termLines,
+            {
+              prompt,
+              cmd,
+              out: (parsed.stdout || '').trimEnd(),
+              err: (parsed.stderr || '').trimEnd(),
+              code: parsed.exit_code ?? 0
+            }
+          ];
         } catch {
-          quickShellOut = text;
+          termLines = [...termLines, { prompt, cmd, out: text, err: '', code: 0 }];
         }
       }
     } catch (err) {
-      quickShellOut = `Error: ${err.message}`;
+      termLines = [...termLines, { prompt, cmd, out: '', err: err.message, code: 1 }];
     } finally {
       quickShellLoading = false;
+      setTimeout(() => {
+        if (termBodyEl) termBodyEl.scrollTop = termBodyEl.scrollHeight;
+        termInputEl?.focus();
+      }, 20);
     }
   }
 
@@ -646,9 +739,27 @@
           {#if !sidebarCollapsed}<span>pluxa</span>{/if}
         </button>
         {#if !sidebarCollapsed}
-          <span class="dot-live" title="Operational"></span>
+          <button
+            class="rail-toggle"
+            onclick={toggleSidebar}
+            title="Collapse sidebar"
+            aria-label="Collapse sidebar"
+          >
+            <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="15 18 9 12 15 6"/></svg>
+          </button>
         {/if}
       </div>
+
+      {#if sidebarCollapsed}
+        <button
+          class="rail-toggle rail-expand"
+          onclick={toggleSidebar}
+          title="Expand sidebar"
+          aria-label="Expand sidebar"
+        >
+          <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 18 15 12 9 6"/></svg>
+        </button>
+      {/if}
 
       <nav class="side-nav">
         <button class="side-item" class:active={activeTab === 'fleet'} onclick={() => (activeTab = 'fleet')} title="Machines">
@@ -671,16 +782,6 @@
           {/if}
         </button>
 
-        <button class="side-item" class:active={activeTab === 'extensions'} onclick={() => { activeTab = 'extensions'; fetchExtensions(); }} title="Extensions">
-          <span class="side-item-left">
-            <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 22v-5"/><path d="M9 8V2"/><path d="M15 8V2"/><path d="M18 8v5a4 4 0 0 1-4 4h-4a4 4 0 0 1-4-4V8Z"/></svg>
-            {#if !sidebarCollapsed}<span>Extensions</span>{/if}
-          </span>
-          {#if !sidebarCollapsed && extensions.filter(e => e.enabled).length > 0}
-            <span class="badge emerald">{extensions.filter(e => e.enabled).length}</span>
-          {/if}
-        </button>
-
         <button class="side-item" class:active={activeTab === 'console'} onclick={() => (activeTab = 'console')} title="Console">
           <span class="side-item-left">
             <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2"><polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/></svg>
@@ -694,19 +795,21 @@
             {#if !sidebarCollapsed}<span>Activity</span>{/if}
           </span>
         </button>
-
-        <button class="side-item" class:active={activeTab === 'account'} onclick={() => { activeTab = 'account'; fetchSessions(); }} title="Account">
-          <span class="side-item-left">
-            <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>
-            {#if !sidebarCollapsed}<span>Account</span>{/if}
-          </span>
-        </button>
       </nav>
 
       <div class="sidebar-section">
         {#if !sidebarCollapsed}
-          <div class="sidebar-label">Services</div>
+          <div class="sidebar-label">Integrations</div>
         {/if}
+        <button class="side-item" class:active={activeTab === 'extensions'} onclick={() => { activeTab = 'extensions'; fetchExtensions(); }} title="Pluggable Modules">
+          <span class="side-item-left">
+            <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 22v-5"/><path d="M9 8V2"/><path d="M15 8V2"/><path d="M18 8v5a4 4 0 0 1-4 4h-4a4 4 0 0 1-4-4V8Z"/></svg>
+            {#if !sidebarCollapsed}<span>Modules</span>{/if}
+          </span>
+          {#if !sidebarCollapsed && extensions.filter(e => e.enabled).length > 0}
+            <span class="badge emerald">{extensions.filter(e => e.enabled).length}</span>
+          {/if}
+        </button>
         <a class="sidebar-ext" href={routerUrl.replace(/\/v1$/, '')} target="_blank" rel="noopener noreferrer" title="LLM Router">
           <span class="side-item-left">
             <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2"><circle cx="18" cy="5" r="3"/><circle cx="6" cy="12" r="3"/><circle cx="18" cy="19" r="3"/><line x1="8.59" y1="13.51" x2="15.42" y2="17.49"/><line x1="15.41" y1="6.51" x2="8.59" y2="10.49"/></svg>
@@ -727,10 +830,15 @@
     <div class="sidebar-bottom">
       {#if !sidebarCollapsed && currentUser}
         <div class="user-chip">
-          <div class="user-chip-meta">
+          <button
+            class="user-chip-btn"
+            class:active={activeTab === 'account'}
+            onclick={() => { activeTab = 'account'; fetchSessions(); }}
+            title="Account & Security"
+          >
             <div class="user-chip-name">@{currentUser.username || 'admin'}</div>
             <div class="user-chip-email">{currentUser.email}</div>
-          </div>
+          </button>
           <div style="display:flex;gap:4px">
             <button class="icon-btn" onclick={toggleTheme} title="Toggle Theme">
               {#if theme === 'dark'}
@@ -746,6 +854,9 @@
         </div>
       {:else}
         <div class="sidebar-collapsed-actions">
+          <button class="icon-btn" class:active-btn={activeTab === 'account'} onclick={() => { activeTab = 'account'; fetchSessions(); }} title="Account">
+            <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>
+          </button>
           <button class="icon-btn" onclick={toggleTheme} title="Toggle Theme">
             {#if theme === 'dark'}
               <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M4.93 4.93l1.41 1.41m11.32 11.32l1.41 1.41M2 12h2m16 0h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>
@@ -764,23 +875,10 @@
   <!-- Main Workspace Area -->
   <div class="console-content">
     <header class="console-header">
-      <div style="display:flex;align-items:center;gap:10px">
-        <button
-          class="icon-btn sidebar-toggle-btn"
-          onclick={toggleSidebar}
-          title={sidebarCollapsed ? 'Expand sidebar' : 'Collapse sidebar'}
-          aria-label="Toggle sidebar"
-        >
-          <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-            <rect x="3" y="3" width="18" height="18" rx="2"/>
-            <line x1="9" y1="3" x2="9" y2="21"/>
-          </svg>
-        </button>
-        <h1>{tabTitles[activeTab]}</h1>
-      </div>
+      <h1>{tabTitles[activeTab]}</h1>
 
       <div class="header-actions">
-        <button class="mcp-pill" onclick={() => copyText(mcpEndpoint, 'hdr-mcp')} title="Copy MCP Endpoint">
+        <button class="hdr-ctrl mcp-pill" onclick={() => copyText(mcpEndpoint, 'hdr-mcp')} title="Copy MCP Endpoint">
           <span class="mono">{mcpEndpoint.replace(/^https?:\/\//, '')}</span>
           {#if copiedKey === 'hdr-mcp'}
             <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="var(--emerald)" stroke-width="2.5"><polyline points="20 6 9 17 4 12"/></svg>
@@ -789,12 +887,12 @@
           {/if}
         </button>
 
-        <button class="icon-btn" onclick={() => (showConnectModal = true)} title="Connect AI Client (mcp.json)">
-          <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/></svg>
+        <button class="hdr-ctrl hdr-icon" onclick={() => (showConnectModal = true)} title="Connect AI Client (mcp.json)">
+          <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/></svg>
         </button>
 
-        <button class="btn btn-sm btn-primary" onclick={() => (activeTab = 'enroll')}>
-          <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.5"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
+        <button class="hdr-ctrl hdr-primary" onclick={() => (activeTab = 'enroll')}>
+          <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2.5"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
           <span>Add</span>
         </button>
       </div>
@@ -1145,11 +1243,13 @@
       {#if activeTab === 'console'}
         <div class="card">
           <div class="console-toolbar">
-            <select class="select toolbar-select" bind:value={playDevice} aria-label="Machine">
-              {#each devices as d (d.device_id)}
-                <option value={d.device_id}>{d.name || d.device_id}</option>
-              {/each}
-            </select>
+            {#if playTool !== 'transfer' && playTool !== 'devices'}
+              <select class="select toolbar-select" bind:value={playDevice} aria-label="Machine">
+                {#each devices as d (d.device_id)}
+                  <option value={d.device_id}>{d.name || d.device_id}</option>
+                {/each}
+              </select>
+            {/if}
 
             <select class="select toolbar-select" bind:value={playTool} aria-label="Tool">
               <option value="info">info</option>
@@ -1184,14 +1284,55 @@
           {/if}
 
           {#if playTool === 'transfer'}
-            <div style="padding:12px 16px;border-bottom:1px solid var(--border);display:grid;gap:8px">
+            <div style="padding:12px 16px;border-bottom:1px solid var(--border);display:grid;gap:10px">
               <div class="field-grid-2" style="margin:0">
-                <input class="input mono" type="text" bind:value={srcDevice} placeholder="Source machine" />
-                <input class="input mono" type="text" bind:value={srcPath} placeholder="Source path" />
+                <div>
+                  <label class="field-label" for="tr-src-dev">From Machine</label>
+                  <select id="tr-src-dev" class="select" bind:value={srcDevice}>
+                    {#each devices as d (d.device_id)}
+                      <option value={d.device_id}>{d.name || d.device_id}</option>
+                    {/each}
+                  </select>
+                </div>
+                <div>
+                  <label class="field-label" for="tr-src-path">Source File</label>
+                  <input
+                    id="tr-src-path"
+                    class="input mono"
+                    type="text"
+                    list="src-files-list"
+                    bind:value={srcPath}
+                    onchange={() => { if (srcPath && !dstPath) dstPath = srcPath.split('/').pop() || srcPath; }}
+                    placeholder={srcEntries.length ? `Pick or type (${srcEntries[0]})` : 'notes.txt'}
+                  />
+                  <datalist id="src-files-list">
+                    {#each srcEntries as f}<option value={f}></option>{/each}
+                  </datalist>
+                </div>
               </div>
               <div class="field-grid-2" style="margin:0">
-                <input class="input mono" type="text" bind:value={dstDevice} placeholder="Target machine" />
-                <input class="input mono" type="text" bind:value={dstPath} placeholder="Target path" />
+                <div>
+                  <label class="field-label" for="tr-dst-dev">To Machine</label>
+                  <select id="tr-dst-dev" class="select" bind:value={dstDevice}>
+                    {#each devices as d (d.device_id)}
+                      <option value={d.device_id}>{d.name || d.device_id}</option>
+                    {/each}
+                  </select>
+                </div>
+                <div>
+                  <label class="field-label" for="tr-dst-path">Target Path</label>
+                  <input
+                    id="tr-dst-path"
+                    class="input mono"
+                    type="text"
+                    list="dst-files-list"
+                    bind:value={dstPath}
+                    placeholder={srcPath || 'destination.txt'}
+                  />
+                  <datalist id="dst-files-list">
+                    {#each dstEntries as f}<option value={f}></option>{/each}
+                  </datalist>
+                </div>
               </div>
             </div>
           {/if}
@@ -1413,7 +1554,7 @@
           <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg>
           <span>Files</span>
         </button>
-        <button class="insp-tab" class:active={inspectorTab === 'shell'} onclick={() => (inspectorTab = 'shell')}>
+        <button class="insp-tab" class:active={inspectorTab === 'shell'} onclick={() => { inspectorTab = 'shell'; setTimeout(() => termInputEl?.focus(), 30); }}>
           <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2"><polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/></svg>
           <span>Terminal</span>
         </button>
@@ -1468,13 +1609,39 @@
             </div>
           {/if}
         {:else}
-          <form onsubmit={runQuickShell} style="display:flex;gap:8px;margin-bottom:12px">
-            <input class="input mono" type="text" bind:value={quickCmd} placeholder={selectedDevice.os === 'windows' ? 'dir, whoami…' : 'ls -la, uname -a…'} />
-            <button class="btn btn-primary" type="submit" disabled={quickShellLoading} title="Run">
-              <svg viewBox="0 0 24 24" width="13" height="13" fill="currentColor"><polygon points="5 3 19 12 5 21 5 3"/></svg>
-            </button>
-          </form>
-          <pre class="terminal-box" style="min-height:360px;max-height:calc(100vh - 220px)">{quickShellOut}</pre>
+          <div class="term-live" bind:this={termBodyEl} role="presentation" onclick={() => termInputEl?.focus()}>
+            {#if termLines.length === 0}
+              <div class="term-welcome">Connected to {selectedDevice.name || selectedDevice.device_id} ({selectedDevice.os}). Type a command and press Enter.</div>
+            {/if}
+            {#each termLines as entry}
+              <div class="term-entry">
+                <div class="term-cmd-line">
+                  <span class="term-prompt">{entry.prompt}</span>
+                  <span>{entry.cmd}</span>
+                </div>
+                {#if entry.out}
+                  <pre class="term-out">{entry.out}</pre>
+                {/if}
+                {#if entry.err}
+                  <pre class="term-err">{entry.err}</pre>
+                {/if}
+              </div>
+            {/each}
+            <form class="term-input-row" onsubmit={runQuickShell}>
+              <span class="term-prompt">{termPrompt()}</span>
+              <input
+                bind:this={termInputEl}
+                class="term-input"
+                type="text"
+                bind:value={quickCmd}
+                onkeydown={handleTermKey}
+                disabled={quickShellLoading}
+                autocomplete="off"
+                spellcheck="false"
+                placeholder={quickShellLoading ? 'running…' : ''}
+              />
+            </form>
+          </div>
         {/if}
       </div>
     </aside>
