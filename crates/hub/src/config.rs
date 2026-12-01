@@ -26,7 +26,7 @@ impl Config {
         let research_url = env::var("RESEARCH_URL")
             .unwrap_or_else(|_| "https://research.pluxa.tech".to_string());
         let database_url = env::var("DATABASE_URL")
-            .unwrap_or_else(|_| "postgresql://mcphub:change-me@mcp-hub-db-1:5432/pluxa".to_string());
+            .unwrap_or_else(|_| "postgresql://pluxa:pluxa-db-secret@db:5432/pluxa".to_string());
         let open_signup = env::var("PLUXA_OPEN_SIGNUP")
             .map(|v| v != "0" && v.to_lowercase() != "false")
             .unwrap_or(true);

@@ -1,11 +1,33 @@
 services:
-  # 1. Pluxa Hub (Multi-Device Remote MCP Broker & Svelte 5 Dashboard)
+  # 1. Dedicated PostgreSQL 16 Database for Pluxa (Isolated, Self-Contained)
+  db:
+    image: postgres:16-alpine
+    container_name: pluxa-db
+    restart: unless-stopped
+    environment:
+      - POSTGRES_DB=pluxa
+      - POSTGRES_USER=pluxa
+      - POSTGRES_PASSWORD=${PLUXA_DB_PASS:-pluxa-db-secret}
+    volumes:
+      - pluxa-db-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U pluxa -d pluxa"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    networks:
+      - default
+
+  # 2. Pluxa Hub (Multi-Device Remote MCP Broker & Svelte 5 Dashboard)
   hub:
     build: .
     image: pluxa-runtime:latest
     container_name: pluxa-hub
     command: ["hub"]
     restart: unless-stopped
+    depends_on:
+      db:
+        condition: service_healthy
     expose:
       - "8080"
     ports:
@@ -16,14 +38,14 @@ services:
       - PLUXA_PUBLIC_URL=${PLUXA_PUBLIC_URL:-https://pluxa.tech}
       - NINE_ROUTER_URL=${NINE_ROUTER_URL:-https://router.pluxa.tech/v1}
       - RESEARCH_URL=${RESEARCH_URL:-https://research.pluxa.tech}
-      - DATABASE_URL=${DATABASE_URL}
+      - DATABASE_URL=postgresql://pluxa:${PLUXA_DB_PASS:-pluxa-db-secret}@db:5432/pluxa
     volumes:
       - ./bin:/usr/local/share/pluxa:ro
     networks:
       - default
       - gateway
 
-  # 2. 9Router (Unified Multi-Provider LLM Proxy & Auto-Fallback Gateway)
+  # 3. 9Router (Unified Multi-Provider LLM Proxy & Auto-Fallback Gateway)
   router:
     image: ghcr.io/decolua/9router:latest
     container_name: pluxa-9router
@@ -38,7 +60,7 @@ services:
       - default
       - gateway
 
-  # 3. Isolated Agent Container (Sandboxed container agent on Oracle Cloud)
+  # 4. Isolated Agent Container (Sandboxed container agent on Oracle Cloud)
   sandbox:
     image: pluxa-runtime:latest
     container_name: pluxa-sandbox
@@ -68,4 +90,5 @@ networks:
     name: mcp-hub_default
 
 volumes:
+  pluxa-db-data:
   router-data:
