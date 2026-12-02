@@ -44,7 +44,13 @@
   let inspectorTab = $state('files');
   let explorerPath = $state('.');
   let explorerEntries = $state([]);
+  let explorerFilePath = $state('');
   let explorerFileContent = $state('');
+  let explorerFileBinary = $state(false);
+  let editingFile = $state(false);
+  let editFileDraft = $state('');
+  let saveFileBusy = $state(false);
+  let saveFileNotice = $state('');
   let explorerLoading = $state(false);
   let fileClipboard = $state(null);
   let pasteBusy = $state(false);
@@ -57,6 +63,16 @@
   let termBodyEl = $state(null);
   let quickShellLoading = $state(false);
 
+  // Live Screen state
+  let screenImg = $state('');
+  let screenMeta = $state({ width: 1920, height: 1080 });
+  let screenLoading = $state(false);
+  let screenAuto = $state(false);
+  let screenError = $state('');
+  let screenClickMode = $state('left');
+  let screenTypeText = $state('');
+  let screenBusy = $state(false);
+
   // Enroll & Pairing state
   let enrollOs = $state('windows');
   let showEnrollOptions = $state(false);
@@ -66,6 +82,10 @@
   let builderMode = $state('workspace');
   let builderDir = $state('');
   let builderEphemeral = $state(false);
+  let qrModalTitle = $state('');
+  let qrModalUrl = $state('');
+  let qrModalDataUri = $state('');
+  let qrModalLoading = $state(false);
 
   // Tool Console state
   let playDevice = $state('');
@@ -355,7 +375,30 @@
     sidebarCollapsed = localStorage.getItem('pluxa_sidebar') === '1';
     fetchAuditLogs();
     fetchExtensions();
+    const pairParam = new URLSearchParams(window.location.search).get('pair');
+    if (pairParam) {
+      activeTab = 'enroll';
+      pairCode = pairParam.trim().toUpperCase();
+      pairNotice = `Ready to approve ${pairCode}. Click Approve below.`;
+      window.history.replaceState({}, '', '/console');
+    }
   });
+
+  async function openQrModal(title, url) {
+    qrModalTitle = title;
+    qrModalUrl = url;
+    qrModalDataUri = '';
+    qrModalLoading = true;
+    try {
+      const r = await fetch(`/api/qr?text=${encodeURIComponent(url)}`, {
+        headers: { Authorization: `Bearer ${sessionToken}` }
+      });
+      const j = await r.json();
+      if (r.ok && j.ok) qrModalDataUri = j.qr_data_uri;
+    } finally {
+      qrModalLoading = false;
+    }
+  }
 
   function startRename(m, e) {
     if (e) e.stopPropagation();
@@ -432,11 +475,20 @@
     if (changed) {
       termLines = [];
       quickCmd = '';
+      screenImg = '';
+      screenError = '';
+      screenAuto = false;
     }
     explorerPath = '.';
+    explorerFilePath = '';
     explorerFileContent = '';
+    explorerFileBinary = false;
+    editingFile = false;
+    saveFileNotice = '';
     if (tab === 'files') {
       await loadDirectory('.');
+    } else if (tab === 'screen') {
+      await captureScreenFrame();
     } else {
       setTimeout(() => termInputEl?.focus(), 40);
     }
@@ -445,7 +497,11 @@
   async function loadDirectory(path) {
     if (!selectedDevice) return;
     explorerLoading = true;
+    explorerFilePath = '';
     explorerFileContent = '';
+    explorerFileBinary = false;
+    editingFile = false;
+    saveFileNotice = '';
     try {
       const j = await callMcpTool('files', { device: selectedDevice.device_id, path });
       if (j.result?.content?.[0]) {
@@ -523,22 +579,183 @@
       await loadDirectory(nextPath);
     } else {
       explorerLoading = true;
+      editingFile = false;
+      saveFileNotice = '';
       try {
         const j = await callMcpTool('read', { device: selectedDevice.device_id, path: nextPath });
         if (j.result?.content?.[0]) {
           const parsed = JSON.parse(j.result.content[0].text);
+          explorerFilePath = nextPath;
           if (parsed.encoding === 'base64') {
             const kb = Math.max(1, Math.round((parsed.size || 0) / 1024));
+            explorerFileBinary = true;
             explorerFileContent = `[Binary file — ${kb} KB]\nUse the Copy icon on the file row to transfer it to another machine.`;
           } else {
-            explorerFileContent = parsed.content || '';
+            explorerFileBinary = false;
+            explorerFileContent = parsed.content ?? '';
           }
         }
       } catch (e) {
+        explorerFilePath = nextPath;
+        explorerFileBinary = true;
         explorerFileContent = `Error: ${e.message}`;
       } finally {
         explorerLoading = false;
       }
+    }
+  }
+
+  function startEditFile() {
+    editFileDraft = explorerFileContent;
+    editingFile = true;
+    saveFileNotice = '';
+  }
+
+  async function saveEditedFile() {
+    if (!selectedDevice || !explorerFilePath || saveFileBusy) return;
+    saveFileBusy = true;
+    saveFileNotice = '';
+    try {
+      const j = await callMcpTool('write', {
+        device: selectedDevice.device_id,
+        path: explorerFilePath,
+        content: editFileDraft
+      });
+      if (j.result?.isError) {
+        saveFileNotice = j.result.content?.[0]?.text || 'Failed to save file.';
+      } else {
+        explorerFileContent = editFileDraft;
+        editingFile = false;
+        saveFileNotice = 'Saved';
+      }
+    } catch (err) {
+      saveFileNotice = `Error: ${err.message}`;
+    } finally {
+      saveFileBusy = false;
+    }
+  }
+
+  function handleEditorKey(e) {
+    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') {
+      e.preventDefault();
+      saveEditedFile();
+    }
+  }
+
+  async function captureScreenFrame() {
+    if (!selectedDevice || screenLoading) return;
+    if (selectedDevice.mode !== 'full') {
+      screenError = 'Screen control requires Full access mode on this machine.';
+      screenAuto = false;
+      return;
+    }
+    screenLoading = true;
+    screenError = '';
+    try {
+      const j = await callMcpTool('screen', {
+        device: selectedDevice.device_id,
+        width: 1280
+      });
+      if (j.result?.isError) {
+        screenError = j.result.content?.[0]?.text || 'Screen capture failed.';
+        screenAuto = false;
+        return;
+      }
+      const items = j.result?.content || [];
+      const imgItem = items.find(c => c.type === 'image' && c.data);
+      const textItem = items.find(c => c.type === 'text' && c.text);
+      if (imgItem) {
+        screenImg = `data:${imgItem.mimeType || 'image/jpeg'};base64,${imgItem.data}`;
+      }
+      if (textItem) {
+        try {
+          const m = JSON.parse(textItem.text);
+          if (m.width && m.height) screenMeta = { width: m.width, height: m.height };
+        } catch {}
+      }
+    } catch (err) {
+      screenError = err.message || 'Screen capture failed.';
+      screenAuto = false;
+    } finally {
+      screenLoading = false;
+    }
+  }
+
+  $effect(() => {
+    if (!selectedDevice || inspectorTab !== 'screen' || !screenAuto) return;
+    let active = true;
+    let timer = null;
+    const tick = async () => {
+      if (!active) return;
+      await captureScreenFrame();
+      if (active && screenAuto) {
+        timer = setTimeout(tick, 1100);
+      }
+    };
+    timer = setTimeout(tick, 900);
+    return () => {
+      active = false;
+      if (timer) clearTimeout(timer);
+    };
+  });
+
+  async function handleScreenClick(e) {
+    if (!selectedDevice || !screenImg || screenBusy) return;
+    const rect = e.currentTarget.getBoundingClientRect();
+    if (!rect.width || !rect.height) return;
+    const x = Math.round(((e.clientX - rect.left) / rect.width) * screenMeta.width);
+    const y = Math.round(((e.clientY - rect.top) / rect.height) * screenMeta.height);
+    screenBusy = true;
+    try {
+      await callMcpTool('click', {
+        device: selectedDevice.device_id,
+        x,
+        y,
+        button: screenClickMode
+      });
+      setTimeout(() => captureScreenFrame(), 280);
+    } finally {
+      screenBusy = false;
+    }
+  }
+
+  async function handleScreenWheel(e) {
+    if (!selectedDevice || !screenImg || screenBusy) return;
+    e.preventDefault();
+    screenBusy = true;
+    try {
+      await callMcpTool('scroll', {
+        device: selectedDevice.device_id,
+        delta: e.deltaY > 0 ? -3 : 3
+      });
+      setTimeout(() => captureScreenFrame(), 280);
+    } finally {
+      screenBusy = false;
+    }
+  }
+
+  async function sendScreenText(e) {
+    if (e) e.preventDefault();
+    const txt = screenTypeText;
+    if (!selectedDevice || !txt || screenBusy) return;
+    screenBusy = true;
+    try {
+      await callMcpTool('type', { device: selectedDevice.device_id, text: txt });
+      screenTypeText = '';
+      setTimeout(() => captureScreenFrame(), 250);
+    } finally {
+      screenBusy = false;
+    }
+  }
+
+  async function sendScreenKey(key) {
+    if (!selectedDevice || screenBusy) return;
+    screenBusy = true;
+    try {
+      await callMcpTool('type', { device: selectedDevice.device_id, key });
+      setTimeout(() => captureScreenFrame(), 250);
+    } finally {
+      screenBusy = false;
     }
   }
 
@@ -939,6 +1156,10 @@
           {/if}
         </button>
 
+        <button class="hdr-ctrl hdr-icon" onclick={() => openQrModal('Mobile Console', `${baseUrl}/console`)} title="Open on Phone (QR)">
+          <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="7" height="7"/><rect x="14" y="3" width="7" height="7"/><rect x="3" y="14" width="7" height="7"/><path d="M14 14h3v3h-3zM18 18h3v3h-3zM14 20h1M20 14h1"/></svg>
+        </button>
+
         <button class="hdr-ctrl hdr-icon" onclick={() => (showConnectModal = true)} title="Connect AI Client (mcp.json)">
           <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/></svg>
         </button>
@@ -1048,6 +1269,11 @@
                       <button class="icon-btn" onclick={(e) => openInspector(m, 'shell', e)} title="Open Terminal">
                         <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2"><polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/></svg>
                       </button>
+                      {#if m.mode === 'full'}
+                        <button class="icon-btn" onclick={(e) => openInspector(m, 'screen', e)} title="Live Screen">
+                          <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="3" width="20" height="14" rx="2"/><line x1="8" y1="21" x2="16" y2="21"/><line x1="12" y1="17" x2="12" y2="21"/></svg>
+                        </button>
+                      {/if}
                     {/if}
                     <button class="icon-btn" onclick={(e) => startRename(m, e)} title="Rename Machine">
                       <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2"><path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"/><path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z"/></svg>
@@ -1169,7 +1395,16 @@
                         <span class="badge" style="margin-left:8px">{p.code}</span>
                         <span class="badge" style="margin-left:6px">{p.os} · {modeLabel(p.mode)}</span>
                       </div>
-                      <button class="btn btn-sm btn-emerald" onclick={() => approveDevice(p.code)}>Approve</button>
+                      <div style="display:flex;align-items:center;gap:6px">
+                        <button
+                          class="icon-btn"
+                          onclick={() => openQrModal(`Pair ${p.device_id}`, `${baseUrl}/console?pair=${encodeURIComponent(p.code)}`)}
+                          title="Show QR to approve from phone"
+                        >
+                          <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="7" height="7"/><rect x="14" y="3" width="7" height="7"/><rect x="3" y="14" width="7" height="7"/><path d="M14 14h3v3h-3zM18 18h3v3h-3z"/></svg>
+                        </button>
+                        <button class="btn btn-sm btn-emerald" onclick={() => approveDevice(p.code)}>Approve</button>
+                      </div>
                     </div>
                   {/each}
                 </div>
@@ -1595,8 +1830,8 @@
 
 <!-- RIGHT SLIDE-OVER INSPECTOR DRAWER -->
 {#if selectedDevice}
-  <div class="drawer-backdrop" role="presentation" onclick={(e) => e.target === e.currentTarget && (selectedDevice = null)}>
-    <aside class="drawer-panel">
+  <div class="drawer-backdrop" role="presentation" onclick={(e) => { if (e.target === e.currentTarget) { screenAuto = false; selectedDevice = null; } }}>
+    <aside class="drawer-panel" class:drawer-wide={inspectorTab === 'screen'}>
       <div class="drawer-head">
         <div>
           <div style="display:flex;align-items:center;gap:8px">
@@ -1607,19 +1842,23 @@
             {selectedDevice.hostname} · {selectedDevice.workspace}
           </div>
         </div>
-        <button class="icon-btn" onclick={() => (selectedDevice = null)} title="Close">
+        <button class="icon-btn" onclick={() => { screenAuto = false; selectedDevice = null; }} title="Close">
           <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
         </button>
       </div>
 
       <div class="inspector-tabs">
-        <button class="insp-tab" class:active={inspectorTab === 'files'} onclick={() => { inspectorTab = 'files'; loadDirectory(explorerPath || '.'); }}>
+        <button class="insp-tab" class:active={inspectorTab === 'files'} onclick={() => { screenAuto = false; inspectorTab = 'files'; loadDirectory(explorerPath || '.'); }}>
           <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg>
           <span>Files</span>
         </button>
-        <button class="insp-tab" class:active={inspectorTab === 'shell'} onclick={() => { inspectorTab = 'shell'; setTimeout(() => termInputEl?.focus(), 30); }}>
+        <button class="insp-tab" class:active={inspectorTab === 'shell'} onclick={() => { screenAuto = false; inspectorTab = 'shell'; setTimeout(() => termInputEl?.focus(), 30); }}>
           <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2"><polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/></svg>
           <span>Terminal</span>
+        </button>
+        <button class="insp-tab" class:active={inspectorTab === 'screen'} onclick={() => { inspectorTab = 'screen'; captureScreenFrame(); }}>
+          <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="3" width="20" height="14" rx="2"/><line x1="8" y1="21" x2="16" y2="21"/><line x1="12" y1="17" x2="12" y2="21"/></svg>
+          <span>Screen</span>
         </button>
       </div>
 
@@ -1658,18 +1897,48 @@
             <div style="font-size:12px;color:var(--emerald);margin-bottom:8px">{pasteNotice}</div>
           {/if}
 
-          {#if explorerFileContent}
-            <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px">
-              <button class="btn btn-sm" onclick={() => (explorerFileContent = '')}>← Back</button>
-              <button class="icon-btn" onclick={() => copyText(explorerFileContent, 'f-preview')} title="Copy">
-                {#if copiedKey === 'f-preview'}
-                  <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="var(--emerald)" stroke-width="2.5"><polyline points="20 6 9 17 4 12"/></svg>
-                {:else}
-                  <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
+          {#if explorerFilePath}
+            <div class="file-preview-bar">
+              <div style="display:flex;align-items:center;gap:8px;min-width:0">
+                <button class="btn btn-sm" onclick={() => { explorerFilePath = ''; explorerFileContent = ''; editingFile = false; saveFileNotice = ''; }}>← Back</button>
+                <span class="mono" style="font-size:12px;color:var(--text-secondary);overflow:hidden;text-overflow:ellipsis;white-space:nowrap">{explorerFilePath.split(/[\\/]/).pop()}</span>
+                {#if saveFileNotice}
+                  <span class="badge emerald">{saveFileNotice}</span>
                 {/if}
-              </button>
+              </div>
+              <div style="display:flex;align-items:center;gap:6px;flex-shrink:0">
+                {#if editingFile}
+                  <button class="btn btn-sm btn-emerald" onclick={saveEditedFile} disabled={saveFileBusy}>
+                    {saveFileBusy ? 'Saving…' : 'Save'}
+                  </button>
+                  <button class="btn btn-sm" onclick={() => (editingFile = false)} disabled={saveFileBusy}>Cancel</button>
+                {:else}
+                  {#if !explorerFileBinary && selectedDevice.mode !== 'readonly'}
+                    <button class="btn btn-sm" onclick={startEditFile} title="Edit file">
+                      <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2"><path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"/><path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z"/></svg>
+                      <span>Edit</span>
+                    </button>
+                  {/if}
+                  <button class="icon-btn" onclick={() => copyText(explorerFileContent, 'f-preview')} title="Copy">
+                    {#if copiedKey === 'f-preview'}
+                      <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="var(--emerald)" stroke-width="2.5"><polyline points="20 6 9 17 4 12"/></svg>
+                    {:else}
+                      <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
+                    {/if}
+                  </button>
+                {/if}
+              </div>
             </div>
-            <pre class="terminal-box" style="max-height:calc(100vh - 230px)">{explorerFileContent}</pre>
+            {#if editingFile}
+              <textarea
+                class="file-editor mono"
+                bind:value={editFileDraft}
+                onkeydown={handleEditorKey}
+                spellcheck="false"
+              ></textarea>
+            {:else}
+              <pre class="terminal-box" style="max-height:calc(100vh - 230px)">{explorerFileContent}</pre>
+            {/if}
           {:else}
             <div class="file-list" style="max-height:calc(100vh - 245px)">
               {#if explorerEntries.length === 0}
@@ -1705,6 +1974,60 @@
                   </div>
                 {/each}
               {/if}
+            </div>
+          {/if}
+        {:else if inspectorTab === 'screen'}
+          <div class="screen-toolbar">
+            <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
+              <button class="btn btn-sm" class:btn-emerald={screenAuto} onclick={() => { screenAuto = !screenAuto; if (screenAuto) captureScreenFrame(); }}>
+                <span class={screenAuto ? 'dot-live' : 'dot-off'}></span>
+                <span>{screenAuto ? 'Live' : 'Start Live'}</span>
+              </button>
+              <button class="btn btn-sm" onclick={captureScreenFrame} disabled={screenLoading}>
+                {screenLoading ? 'Capturing…' : 'Refresh'}
+              </button>
+            </div>
+            <div class="mode-segment" style="width:auto">
+              <button type="button" class="mode-opt" style="padding:4px 9px;font-size:11.5px" class:active={screenClickMode === 'left'} onclick={() => (screenClickMode = 'left')}>Click</button>
+              <button type="button" class="mode-opt" style="padding:4px 9px;font-size:11.5px" class:active={screenClickMode === 'double'} onclick={() => (screenClickMode = 'double')}>Double</button>
+              <button type="button" class="mode-opt" style="padding:4px 9px;font-size:11.5px" class:active={screenClickMode === 'right'} onclick={() => (screenClickMode = 'right')}>Right</button>
+            </div>
+          </div>
+
+          {#if screenError}
+            <div class="empty-state" style="padding:28px 16px">
+              <svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="var(--text-muted)" stroke-width="1.6"><rect x="2" y="3" width="20" height="14" rx="2"/><line x1="8" y1="21" x2="16" y2="21"/><line x1="12" y1="17" x2="12" y2="21"/></svg>
+              <span style="color:var(--text-secondary);font-size:12.5px">{screenError}</span>
+            </div>
+          {:else if screenImg}
+            <div class="screen-stage" onwheel={handleScreenWheel}>
+              <img
+                src={screenImg}
+                alt="Remote screen"
+                class="screen-img"
+                onclick={handleScreenClick}
+              />
+            </div>
+            <div class="screen-controls">
+              <form class="screen-type-row" onsubmit={sendScreenText}>
+                <input
+                  class="input mono"
+                  type="text"
+                  bind:value={screenTypeText}
+                  placeholder="Type text to send to active window…"
+                  disabled={screenBusy}
+                />
+                <button class="btn btn-sm btn-primary" type="submit" disabled={screenBusy || !screenTypeText}>Send</button>
+              </form>
+              <div class="screen-keys">
+                {#each [['enter', 'Enter'], ['tab', 'Tab'], ['esc', 'Esc'], ['backspace', 'Back'], ['alt+tab', 'Alt+Tab'], ['win', 'Win']] as [k, label]}
+                  <button class="btn btn-sm" type="button" onclick={() => sendScreenKey(k)} disabled={screenBusy}>{label}</button>
+                {/each}
+              </div>
+            </div>
+          {:else}
+            <div class="empty-state" style="padding:36px 16px">
+              <span style="color:var(--text-muted)">{screenLoading ? 'Capturing desktop…' : 'Click Refresh or Start Live to view screen.'}</span>
             </div>
           {/if}
         {:else}
@@ -1783,6 +2106,39 @@
             </button>
           </div>
           <pre class="terminal-box" style="min-height:140px">{mcpConfigSnippet}</pre>
+        </div>
+      </div>
+    </div>
+  </div>
+{/if}
+
+<!-- QR QUICK-PAIR & MOBILE ACCESS MODAL -->
+{#if qrModalTitle}
+  <div class="modal-backdrop" role="presentation" onclick={(e) => e.target === e.currentTarget && (qrModalTitle = '')}>
+    <div class="modal-card" style="max-width:380px">
+      <div class="card-head">
+        <h2>{qrModalTitle}</h2>
+        <button class="icon-btn" onclick={() => (qrModalTitle = '')} title="Close">
+          <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+        </button>
+      </div>
+      <div class="card-body" style="text-align:center">
+        {#if qrModalLoading}
+          <div style="padding:40px 0;color:var(--text-muted);font-size:12.5px">Generating QR…</div>
+        {:else if qrModalDataUri}
+          <div class="qr-frame">
+            <img src={qrModalDataUri} alt={qrModalTitle} width="200" height="200" style="display:block" />
+          </div>
+        {/if}
+        <div class="code-line" style="margin-top:14px;text-align:left">
+          <span>{qrModalUrl}</span>
+          <button class="icon-btn" onclick={() => copyText(qrModalUrl, 'qr-url')} title="Copy URL">
+            {#if copiedKey === 'qr-url'}
+              <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="var(--emerald)" stroke-width="2.5"><polyline points="20 6 9 17 4 12"/></svg>
+            {:else}
+              <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
+            {/if}
+          </button>
         </div>
       </div>
     </div>

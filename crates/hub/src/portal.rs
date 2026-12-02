@@ -90,6 +90,32 @@ pub struct RenameRequest {
 }
 
 #[derive(Debug, Deserialize)]
+pub struct QrQuery {
+    pub text: String,
+}
+
+pub async fn qr_code_api(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(q): Query<QrQuery>,
+) -> impl IntoResponse {
+    if auth::resolve_principal(&headers, &state.db, &state.config.master_token)
+        .await
+        .is_none()
+    {
+        return (StatusCode::UNAUTHORIZED, Json(json!({ "ok": false, "error": "Unauthorized" })));
+    }
+    let text = q.text.trim();
+    if text.is_empty() || text.len() > 512 {
+        return (StatusCode::BAD_REQUEST, Json(json!({ "ok": false, "error": "Invalid QR text" })));
+    }
+    match totp::qr_data_uri(text) {
+        Some(uri) => (StatusCode::OK, Json(json!({ "ok": true, "qr_data_uri": uri }))),
+        None => (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "ok": false, "error": "Failed to generate QR" }))),
+    }
+}
+
+#[derive(Debug, Deserialize)]
 pub struct CreateExtensionReq {
     pub slug: String,
     pub name: String,

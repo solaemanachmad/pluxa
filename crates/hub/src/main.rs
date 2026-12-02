@@ -87,6 +87,7 @@ async fn main() -> anyhow::Result<()> {
         .route("/api/pair/request", post(portal::request_pair))
         .route("/api/pair/poll/:code", get(portal::poll_pair))
         .route("/api/pair/approve", post(portal::approve_pair))
+        .route("/api/qr", get(portal::qr_code_api))
         .route("/api/devices/rename", post(portal::rename_device))
         .route("/api/devices/revoke", post(portal::revoke_device))
         .route("/api/extensions", get(portal::list_extensions).post(portal::create_extension))
