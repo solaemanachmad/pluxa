@@ -2148,3 +2148,110 @@ html, body {
 .cloud-list-row:hover {
   background: var(--surface-raised);
 }
+
+/* Full-Canvas Machine Workspace */
+.ws-shell {
+  display: flex;
+  flex-direction: column;
+  min-height: calc(100vh - 108px);
+}
+.ws-bar {
+  padding: 10px 16px;
+  border-bottom: 1px solid var(--border);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  background: var(--bg-subtle);
+}
+.ws-bar-left {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.ws-tabs {
+  display: inline-flex;
+  gap: 4px;
+  padding: 3px;
+  border-radius: 8px;
+  background: var(--bg);
+  border: 1px solid var(--border);
+}
+.ws-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 12px;
+  border-radius: 6px;
+  border: none;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 12.5px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background 0.14s, color 0.14s;
+}
+.ws-tab:hover {
+  color: var(--text);
+}
+.ws-tab.active {
+  background: var(--surface-raised);
+  color: var(--text);
+  font-weight: 600;
+}
+.ws-term-wrap {
+  padding: 14px 16px;
+  flex: 1;
+  display: flex;
+}
+.ws-term {
+  width: 100%;
+  min-height: calc(100vh - 205px);
+  max-height: calc(100vh - 205px);
+}
+.ws-screen-wrap {
+  padding: 14px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.screen-stage {
+  outline: none;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+.screen-stage:focus {
+  border-color: var(--emerald);
+  box-shadow: 0 0 0 2px var(--emerald-bg);
+}
+.screen-stage:fullscreen {
+  background: #000000;
+  border: none;
+  border-radius: 0;
+  padding: 0;
+}
+.screen-stage:fullscreen .screen-img {
+  max-width: 100vw;
+  max-height: 100vh;
+  width: auto;
+  height: auto;
+  object-fit: contain;
+}
+.screen-stage.desktop-mode .screen-img {
+  cursor: default;
+}
+.screen-hint {
+  font-size: 11.5px;
+  color: var(--text-muted);
+  text-align: center;
+}
+.touch-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}

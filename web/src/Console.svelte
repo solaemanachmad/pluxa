@@ -85,9 +85,15 @@
   let screenLoading = $state(false);
   let screenAuto = $state(false);
   let screenError = $state('');
+  let screenInputMode = $state('desktop'); // 'desktop' | 'touch'
   let screenClickMode = $state('left');
   let screenTypeText = $state('');
   let screenBusy = $state(false);
+  let screenStageEl = $state(null);
+  let screenFocused = $state(false);
+  let screenFullscreen = $state(false);
+  let screenKeyBuf = '';
+  let screenKeyTimer = null;
 
   // Enroll & Pairing state
   let enrollOs = $state('windows');
@@ -394,6 +400,16 @@
   onMount(() => {
     sidebarCollapsed = localStorage.getItem('pluxa_sidebar') === '1';
     driveView = localStorage.getItem('pluxa_drive_view') || 'grid';
+    const savedInput = localStorage.getItem('pluxa_screen_input');
+    if (savedInput === 'desktop' || savedInput === 'touch') {
+      screenInputMode = savedInput;
+    } else if (window.matchMedia?.('(pointer: coarse)').matches) {
+      screenInputMode = 'touch';
+    }
+    const onFsChange = () => {
+      screenFullscreen = Boolean(document.fullscreenElement);
+    };
+    document.addEventListener('fullscreenchange', onFsChange);
     fetchAuditLogs();
     fetchExtensions();
     const pairParam = new URLSearchParams(window.location.search).get('pair');
@@ -490,7 +506,9 @@
     if (e) e.stopPropagation();
     if (!machine.online || !machine.raw) return;
     const changed = selectedDevice?.device_id !== machine.device_id;
+    activeTab = 'fleet';
     selectedDevice = machine.raw;
+    driveDevice = machine.device_id;
     inspectorTab = tab;
     playDevice = machine.device_id;
     if (changed) {
@@ -499,20 +517,43 @@
       screenImg = '';
       screenError = '';
       screenAuto = false;
+      drivePath = '.';
+      driveOpenFile = null;
+      driveEditing = false;
     }
-    explorerPath = '.';
-    explorerFilePath = '';
-    explorerFileContent = '';
-    explorerFileBinary = false;
-    editingFile = false;
-    saveFileNotice = '';
     if (tab === 'files') {
-      await loadDirectory('.');
+      await loadDriveDir(drivePath || '.', machine.device_id);
     } else if (tab === 'screen') {
       await captureScreenFrame();
+      setTimeout(() => screenStageEl?.focus(), 60);
     } else {
       setTimeout(() => termInputEl?.focus(), 40);
     }
+  }
+
+  async function switchWorkspaceMachine(deviceId) {
+    const dev = devices.find(d => d.device_id === deviceId);
+    if (!dev) return;
+    await openInspector({ device_id: dev.device_id, online: true, raw: dev }, inspectorTab);
+  }
+
+  function setScreenInputMode(mode) {
+    screenInputMode = mode;
+    localStorage.setItem('pluxa_screen_input', mode);
+    if (mode === 'desktop') {
+      setTimeout(() => screenStageEl?.focus(), 30);
+    }
+  }
+
+  async function toggleScreenFullscreen() {
+    try {
+      if (document.fullscreenElement) {
+        await document.exitFullscreen();
+      } else if (screenStageEl?.requestFullscreen) {
+        await screenStageEl.requestFullscreen();
+        setTimeout(() => screenStageEl?.focus(), 60);
+      }
+    } catch {}
   }
 
   async function loadDirectory(path) {
@@ -720,21 +761,106 @@
     };
   });
 
-  async function handleScreenClick(e) {
+  async function sendScreenClickAt(e, buttonOverride) {
     if (!selectedDevice || !screenImg || screenBusy) return;
     const rect = e.currentTarget.getBoundingClientRect();
     if (!rect.width || !rect.height) return;
     const x = Math.round(((e.clientX - rect.left) / rect.width) * screenMeta.width);
     const y = Math.round(((e.clientY - rect.top) / rect.height) * screenMeta.height);
+    const button = buttonOverride || (screenInputMode === 'desktop' ? 'left' : screenClickMode);
+    if (screenInputMode === 'desktop') screenStageEl?.focus();
     screenBusy = true;
     try {
       await callMcpTool('click', {
         device: selectedDevice.device_id,
         x,
         y,
-        button: screenClickMode
+        button
       });
-      setTimeout(() => captureScreenFrame(), 280);
+      setTimeout(() => captureScreenFrame(), 220);
+    } finally {
+      screenBusy = false;
+    }
+  }
+
+  function handleScreenClick(e) {
+    if (screenInputMode === 'desktop') {
+      sendScreenClickAt(e, 'left');
+    } else {
+      sendScreenClickAt(e, screenClickMode);
+    }
+  }
+
+  function handleScreenDblClick(e) {
+    if (screenInputMode !== 'desktop') return;
+    e.preventDefault();
+    sendScreenClickAt(e, 'double');
+  }
+
+  function handleScreenContextMenu(e) {
+    e.preventDefault();
+    if (screenInputMode === 'desktop') {
+      sendScreenClickAt(e, 'right');
+    }
+  }
+
+  async function flushScreenKeyBuf() {
+    if (!screenKeyBuf || !selectedDevice) return;
+    const text = screenKeyBuf;
+    screenKeyBuf = '';
+    screenKeyTimer = null;
+    await callMcpTool('type', { device: selectedDevice.device_id, text });
+    setTimeout(() => captureScreenFrame(), 220);
+  }
+
+  async function handleScreenKeydown(e) {
+    if (screenInputMode !== 'desktop' || !selectedDevice || !screenImg) return;
+    if (e.target && (e.target.tagName === 'INPUT' || e.target.tagName === 'TEXTAREA')) return;
+
+    const k = e.key;
+    if (e.ctrlKey || e.metaKey) {
+      const lower = k.toLowerCase();
+      if (['c', 'v', 'a', 's', 'z', 'w', 'l'].includes(lower)) {
+        e.preventDefault();
+        await flushScreenKeyBuf();
+        await sendScreenKey(`ctrl+${lower}`);
+      }
+      return;
+    }
+
+    const specialMap = {
+      Enter: 'enter',
+      Tab: 'tab',
+      Escape: 'esc',
+      Backspace: 'backspace',
+      Delete: 'delete',
+      ArrowUp: 'up',
+      ArrowDown: 'down',
+      ArrowLeft: 'left',
+      ArrowRight: 'right'
+    };
+
+    if (specialMap[k]) {
+      e.preventDefault();
+      await flushScreenKeyBuf();
+      await sendScreenKey(specialMap[k]);
+      return;
+    }
+
+    if (k.length === 1 && !e.altKey) {
+      e.preventDefault();
+      screenKeyBuf += k;
+      if (screenKeyTimer) clearTimeout(screenKeyTimer);
+      screenKeyTimer = setTimeout(flushScreenKeyBuf, 180);
+    }
+  }
+
+  async function sendScreenScroll(delta) {
+    if (!selectedDevice || !screenImg || screenBusy) return;
+    screenBusy = true;
+    try {
+      await callMcpTool('scroll', { device: selectedDevice.device_id, delta });
+      setTimeout(() => captureScreenFrame(), 220);
     } finally {
       screenBusy = false;
     }
@@ -743,16 +869,7 @@
   async function handleScreenWheel(e) {
     if (!selectedDevice || !screenImg || screenBusy) return;
     e.preventDefault();
-    screenBusy = true;
-    try {
-      await callMcpTool('scroll', {
-        device: selectedDevice.device_id,
-        delta: e.deltaY > 0 ? -3 : 3
-      });
-      setTimeout(() => captureScreenFrame(), 280);
-    } finally {
-      screenBusy = false;
-    }
+    await sendScreenScroll(e.deltaY > 0 ? -3 : 3);
   }
 
   async function sendScreenText(e) {
@@ -1299,7 +1416,7 @@
       </div>
 
       <nav class="side-nav">
-        <button class="side-item" class:active={activeTab === 'fleet'} onclick={() => (activeTab = 'fleet')} title="Machines">
+        <button class="side-item" class:active={activeTab === 'fleet'} onclick={() => { activeTab = 'fleet'; selectedDevice = null; screenAuto = false; }} title="Machines">
           <span class="side-item-left">
             <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="3" width="20" height="14" rx="2"/><line x1="8" y1="21" x2="16" y2="21"/><line x1="12" y1="17" x2="12" y2="21"/></svg>
             {#if !sidebarCollapsed}<span>Machines</span>{/if}
@@ -1307,14 +1424,7 @@
           {#if !sidebarCollapsed}<span class="badge">{devices.length}</span>{/if}
         </button>
 
-        <button class="side-item" class:active={activeTab === 'files'} onclick={() => { activeTab = 'files'; if (driveDevice) loadDriveDir(drivePath || '.'); }} title="Cloud Files">
-          <span class="side-item-left">
-            <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg>
-            {#if !sidebarCollapsed}<span>Files</span>{/if}
-          </span>
-        </button>
-
-        <button class="side-item" class:active={activeTab === 'enroll'} onclick={() => (activeTab = 'enroll')} title="Enroll Machine">
+        <button class="side-item" class:active={activeTab === 'enroll'} onclick={() => { activeTab = 'enroll'; screenAuto = false; }} title="Enroll Machine">
           <span class="side-item-left">
             <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><line x1="12" y1="8" x2="12" y2="16"/><line x1="8" y1="12" x2="16" y2="12"/></svg>
             {#if !sidebarCollapsed}<span>Enroll</span>{/if}
@@ -1448,7 +1558,7 @@
 
     <main class="console-body">
       <!-- 1. UNIFIED MACHINES TABLE -->
-      {#if activeTab === 'fleet'}
+      {#if activeTab === 'fleet' && !selectedDevice}
         <div class="card">
           <div class="card-head">
             <div style="display:flex;align-items:center;gap:10px">
@@ -1566,22 +1676,63 @@
         </div>
       {/if}
 
-      <!-- 1.5 CLOUD FILES MANAGER (GRID / LIST / UPLOAD / DOWNLOAD / TRANSFER) -->
-      {#if activeTab === 'files'}
-        <div class="card">
+      <!-- 1.5 FULL-CANVAS MACHINE WORKSPACE (FILES / TERMINAL / SCREEN) -->
+      {#if activeTab === 'fleet' && selectedDevice}
+        <div class="card ws-shell">
+          <div class="ws-bar">
+            <div class="ws-bar-left">
+              <button class="btn btn-sm" onclick={() => { screenAuto = false; selectedDevice = null; }}>
+                ← Machines
+              </button>
+              <div style="display:flex;align-items:center;gap:8px">
+                <span class="dot-live"></span>
+                <select
+                  class="select toolbar-select"
+                  value={selectedDevice.device_id}
+                  onchange={(e) => switchWorkspaceMachine(e.currentTarget.value)}
+                  aria-label="Switch Machine"
+                >
+                  {#each devices as d (d.device_id)}
+                    <option value={d.device_id}>{d.name || d.device_id}</option>
+                  {/each}
+                </select>
+                <span class="mode-chip" class:emerald={selectedDevice.mode === 'workspace'} class:amber={selectedDevice.mode === 'full'}>
+                  {modeLabel(selectedDevice.mode)}
+                </span>
+              </div>
+            </div>
+
+            <div class="ws-tabs" role="tablist">
+              <button
+                class="ws-tab"
+                class:active={inspectorTab === 'files'}
+                onclick={() => { screenAuto = false; inspectorTab = 'files'; loadDriveDir(drivePath || '.', selectedDevice.device_id); }}
+              >
+                <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg>
+                <span>Files</span>
+              </button>
+              <button
+                class="ws-tab"
+                class:active={inspectorTab === 'shell'}
+                onclick={() => { screenAuto = false; inspectorTab = 'shell'; setTimeout(() => termInputEl?.focus(), 30); }}
+              >
+                <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2"><polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/></svg>
+                <span>Terminal</span>
+              </button>
+              <button
+                class="ws-tab"
+                class:active={inspectorTab === 'screen'}
+                onclick={() => { inspectorTab = 'screen'; captureScreenFrame(); setTimeout(() => screenStageEl?.focus(), 60); }}
+              >
+                <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="3" width="20" height="14" rx="2"/><line x1="8" y1="21" x2="16" y2="21"/><line x1="12" y1="17" x2="12" y2="21"/></svg>
+                <span>Screen</span>
+              </button>
+            </div>
+          </div>
+
+          {#if inspectorTab === 'files'}
           <div class="cloud-bar">
             <div class="cloud-bar-left">
-              <select
-                class="select toolbar-select"
-                value={driveDevice}
-                onchange={(e) => loadDriveDir('.', e.currentTarget.value)}
-                aria-label="Select Machine"
-              >
-                {#each devices as d (d.device_id)}
-                  <option value={d.device_id}>{d.name || d.device_id}</option>
-                {/each}
-              </select>
-
               <button class="icon-btn" onclick={driveParent} title="Parent folder">
                 <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2"><polyline points="18 15 12 9 6 15"/></svg>
               </button>
@@ -1777,6 +1928,172 @@
                   {/each}
                 </tbody>
               </table>
+            </div>
+          {/if}
+          {:else if inspectorTab === 'shell'}
+            <div class="ws-term-wrap">
+              <div class="term-live ws-term" bind:this={termBodyEl} role="presentation" onclick={() => termInputEl?.focus()}>
+                {#if termLines.length === 0}
+                  <div class="term-welcome">Connected to {selectedDevice.name || selectedDevice.device_id} ({selectedDevice.os}). Type a command and press Enter.</div>
+                {/if}
+                {#each termLines as entry}
+                  <div class="term-entry">
+                    <div class="term-cmd-line">
+                      <span class="term-prompt">{entry.prompt}</span>
+                      <span>{entry.cmd}</span>
+                    </div>
+                    {#if entry.out}
+                      <pre class="term-out">{entry.out}</pre>
+                    {/if}
+                    {#if entry.err}
+                      <pre class="term-err">{entry.err}</pre>
+                    {/if}
+                  </div>
+                {/each}
+                <form class="term-input-row" onsubmit={runQuickShell}>
+                  <span class="term-prompt">{termPrompt()}</span>
+                  <input
+                    bind:this={termInputEl}
+                    class="term-input"
+                    type="text"
+                    bind:value={quickCmd}
+                    onkeydown={handleTermKey}
+                    disabled={quickShellLoading}
+                    autocomplete="off"
+                    spellcheck="false"
+                    placeholder={quickShellLoading ? 'running…' : ''}
+                  />
+                </form>
+              </div>
+            </div>
+          {:else if inspectorTab === 'screen'}
+            <div class="ws-screen-wrap">
+              <div class="screen-toolbar">
+                <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+                  <button class="btn btn-sm" class:btn-emerald={screenAuto} onclick={() => { screenAuto = !screenAuto; if (screenAuto) captureScreenFrame(); }}>
+                    <span class={screenAuto ? 'dot-live' : 'dot-off'}></span>
+                    <span>{screenAuto ? 'Live' : 'Start Live'}</span>
+                  </button>
+                  <button class="btn btn-sm" onclick={captureScreenFrame} disabled={screenLoading}>
+                    {screenLoading ? 'Capturing…' : 'Refresh'}
+                  </button>
+                  {#if screenImg}
+                    <span class="badge mono">{screenMeta.width}×{screenMeta.height}</span>
+                  {/if}
+                  {#if screenInputMode === 'desktop' && screenFocused}
+                    <span class="badge emerald">Keyboard Active</span>
+                  {/if}
+                </div>
+
+                <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+                  <div class="mode-segment" style="width:auto" role="radiogroup" aria-label="Control Mode">
+                    <button
+                      type="button"
+                      class="mode-opt"
+                      style="padding:4px 10px;font-size:12px"
+                      class:active={screenInputMode === 'desktop'}
+                      onclick={() => setScreenInputMode('desktop')}
+                      title="Direct Mouse & Keyboard (NoMachine style)"
+                    >
+                      <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="4" width="20" height="16" rx="2"/><path d="M6 8h.01M10 8h.01M14 8h.01M18 8h.01M8 12h.01M12 12h.01M16 12h.01M7 16h10"/></svg>
+                      <span>Desktop</span>
+                    </button>
+                    <button
+                      type="button"
+                      class="mode-opt"
+                      style="padding:4px 10px;font-size:12px"
+                      class:active={screenInputMode === 'touch'}
+                      onclick={() => setScreenInputMode('touch')}
+                      title="Touch & Virtual Controls (Phone / Tablet)"
+                    >
+                      <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2"><rect x="5" y="2" width="14" height="20" rx="2"/><line x1="12" y1="18" x2="12.01" y2="18"/></svg>
+                      <span>Touch</span>
+                    </button>
+                  </div>
+
+                  {#if screenInputMode === 'desktop'}
+                    <button class="btn btn-sm" type="button" onclick={() => sendScreenKey('win')} disabled={screenBusy} title="Send Windows Key">Win</button>
+                    <button class="btn btn-sm" type="button" onclick={() => sendScreenKey('alt+tab')} disabled={screenBusy} title="Send Alt+Tab">Alt+Tab</button>
+                  {/if}
+
+                  <button class="icon-btn" onclick={toggleScreenFullscreen} title={screenFullscreen ? 'Exit Fullscreen' : 'Fullscreen'}>
+                    {#if screenFullscreen}
+                      <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2"><polyline points="4 14 10 14 10 20"/><polyline points="20 10 14 10 14 4"/><line x1="14" y1="10" x2="21" y2="3"/><line x1="3" y1="21" x2="10" y2="14"/></svg>
+                    {:else}
+                      <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2"><polyline points="15 3 21 3 21 9"/><polyline points="9 21 3 21 3 15"/><line x1="21" y1="3" x2="14" y2="10"/><line x1="3" y1="21" x2="10" y2="14"/></svg>
+                    {/if}
+                  </button>
+                </div>
+              </div>
+
+              {#if screenError}
+                <div class="empty-state" style="padding:48px 16px">
+                  <svg viewBox="0 0 24 24" width="28" height="28" fill="none" stroke="var(--text-muted)" stroke-width="1.6"><rect x="2" y="3" width="20" height="14" rx="2"/><line x1="8" y1="21" x2="16" y2="21"/><line x1="12" y1="17" x2="12" y2="21"/></svg>
+                  <span style="color:var(--text-secondary);font-size:13px">{screenError}</span>
+                </div>
+              {:else if screenImg}
+                <div
+                  bind:this={screenStageEl}
+                  class="screen-stage"
+                  class:desktop-mode={screenInputMode === 'desktop'}
+                  role="application"
+                  aria-label="Remote desktop screen"
+                  tabindex="0"
+                  onfocus={() => (screenFocused = true)}
+                  onblur={() => (screenFocused = false)}
+                  onkeydown={handleScreenKeydown}
+                  onwheel={handleScreenWheel}
+                  oncontextmenu={handleScreenContextMenu}
+                >
+                  <img
+                    src={screenImg}
+                    alt="Remote screen"
+                    class="screen-img"
+                    draggable="false"
+                    onclick={handleScreenClick}
+                    ondblclick={handleScreenDblClick}
+                  />
+                </div>
+
+                {#if screenInputMode === 'desktop'}
+                  <div class="screen-hint">
+                    <span>Click screen to focus · Left/Right/Double click · Scroll wheel · Type directly on your keyboard</span>
+                  </div>
+                {:else}
+                  <div class="screen-controls">
+                    <div class="touch-bar">
+                      <div class="mode-segment" style="width:auto">
+                        <button type="button" class="mode-opt" style="padding:4px 10px;font-size:12px" class:active={screenClickMode === 'left'} onclick={() => (screenClickMode = 'left')}>Tap</button>
+                        <button type="button" class="mode-opt" style="padding:4px 10px;font-size:12px" class:active={screenClickMode === 'double'} onclick={() => (screenClickMode = 'double')}>Double</button>
+                        <button type="button" class="mode-opt" style="padding:4px 10px;font-size:12px" class:active={screenClickMode === 'right'} onclick={() => (screenClickMode = 'right')}>Right</button>
+                      </div>
+                      <div style="display:flex;gap:6px">
+                        <button class="btn btn-sm" type="button" onclick={() => sendScreenScroll(4)} disabled={screenBusy}>Scroll ↑</button>
+                        <button class="btn btn-sm" type="button" onclick={() => sendScreenScroll(-4)} disabled={screenBusy}>Scroll ↓</button>
+                      </div>
+                    </div>
+                    <form class="screen-type-row" onsubmit={sendScreenText}>
+                      <input
+                        class="input mono"
+                        type="text"
+                        bind:value={screenTypeText}
+                        placeholder="Type text to send…"
+                        disabled={screenBusy}
+                      />
+                      <button class="btn btn-sm btn-primary" type="submit" disabled={screenBusy || !screenTypeText}>Send</button>
+                    </form>
+                    <div class="screen-keys">
+                      {#each [['enter', 'Enter'], ['tab', 'Tab'], ['esc', 'Esc'], ['backspace', 'Back'], ['alt+tab', 'Alt+Tab'], ['win', 'Win']] as [k, label]}
+                        <button class="btn btn-sm" type="button" onclick={() => sendScreenKey(k)} disabled={screenBusy}>{label}</button>
+                      {/each}
+                    </div>
+                  </div>
+                {/if}
+              {:else}
+                <div class="empty-state" style="padding:64px 16px">
+                  <span style="color:var(--text-muted)">{screenLoading ? 'Capturing desktop…' : 'Click Refresh or Start Live to view screen.'}</span>
+                </div>
+              {/if}
             </div>
           {/if}
         </div>
@@ -2318,248 +2635,6 @@
     </main>
   </div>
 </div>
-
-<!-- RIGHT SLIDE-OVER INSPECTOR DRAWER -->
-{#if selectedDevice}
-  <div class="drawer-backdrop" role="presentation" onclick={(e) => { if (e.target === e.currentTarget) { screenAuto = false; selectedDevice = null; } }}>
-    <aside class="drawer-panel" class:drawer-wide={inspectorTab === 'screen'}>
-      <div class="drawer-head">
-        <div>
-          <div style="display:flex;align-items:center;gap:8px">
-            <span class="dot-live"></span>
-            <h2>{selectedDevice.name || selectedDevice.device_id}</h2>
-          </div>
-          <div class="mono" style="font-size:11.5px;color:var(--text-muted);margin-top:2px">
-            {selectedDevice.hostname} · {selectedDevice.workspace}
-          </div>
-        </div>
-        <button class="icon-btn" onclick={() => { screenAuto = false; selectedDevice = null; }} title="Close">
-          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
-        </button>
-      </div>
-
-      <div class="inspector-tabs">
-        <button class="insp-tab" class:active={inspectorTab === 'files'} onclick={() => { screenAuto = false; inspectorTab = 'files'; loadDirectory(explorerPath || '.'); }}>
-          <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg>
-          <span>Files</span>
-        </button>
-        <button class="insp-tab" class:active={inspectorTab === 'shell'} onclick={() => { screenAuto = false; inspectorTab = 'shell'; setTimeout(() => termInputEl?.focus(), 30); }}>
-          <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2"><polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/></svg>
-          <span>Terminal</span>
-        </button>
-        <button class="insp-tab" class:active={inspectorTab === 'screen'} onclick={() => { inspectorTab = 'screen'; captureScreenFrame(); }}>
-          <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="3" width="20" height="14" rx="2"/><line x1="8" y1="21" x2="16" y2="21"/><line x1="12" y1="17" x2="12" y2="21"/></svg>
-          <span>Screen</span>
-        </button>
-      </div>
-
-      <div class="drawer-body">
-        {#if inspectorTab === 'files'}
-          <div style="display:flex;gap:6px;margin-bottom:12px">
-            <button class="icon-btn" onclick={parentDirectory} title="Up">
-              <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2"><polyline points="18 15 12 9 6 15"/></svg>
-            </button>
-            <button class="icon-btn" onclick={() => loadDirectory('.')} title="Root">
-              <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 9l9-7 9 7v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>
-            </button>
-            <input class="input mono" type="text" bind:value={explorerPath} onkeydown={(e) => e.key === 'Enter' && loadDirectory(explorerPath)} />
-            <button class="icon-btn" onclick={() => loadDirectory(explorerPath)} disabled={explorerLoading} title="Refresh">
-              <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg>
-            </button>
-          </div>
-
-          {#if fileClipboard}
-            <div class="clip-bar">
-              <div class="clip-bar-info">
-                <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="var(--emerald)" stroke-width="2"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
-                <span class="mono">{fileClipboard.deviceName} / {fileClipboard.fileName}</span>
-              </div>
-              <div style="display:flex;align-items:center;gap:6px;flex-shrink:0">
-                <button class="btn btn-sm btn-emerald" onclick={pasteClipboardHere} disabled={pasteBusy}>
-                  {pasteBusy ? 'Pasting…' : 'Paste'}
-                </button>
-                <button class="icon-btn" style="width:26px;height:26px" onclick={() => { fileClipboard = null; pasteNotice = ''; }} title="Clear clipboard">
-                  <svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
-                </button>
-              </div>
-            </div>
-          {/if}
-          {#if pasteNotice}
-            <div style="font-size:12px;color:var(--emerald);margin-bottom:8px">{pasteNotice}</div>
-          {/if}
-
-          {#if explorerFilePath}
-            <div class="file-preview-bar">
-              <div style="display:flex;align-items:center;gap:8px;min-width:0">
-                <button class="btn btn-sm" onclick={() => { explorerFilePath = ''; explorerFileContent = ''; editingFile = false; saveFileNotice = ''; }}>← Back</button>
-                <span class="mono" style="font-size:12px;color:var(--text-secondary);overflow:hidden;text-overflow:ellipsis;white-space:nowrap">{explorerFilePath.split(/[\\/]/).pop()}</span>
-                {#if saveFileNotice}
-                  <span class="badge emerald">{saveFileNotice}</span>
-                {/if}
-              </div>
-              <div style="display:flex;align-items:center;gap:6px;flex-shrink:0">
-                {#if editingFile}
-                  <button class="btn btn-sm btn-emerald" onclick={saveEditedFile} disabled={saveFileBusy}>
-                    {saveFileBusy ? 'Saving…' : 'Save'}
-                  </button>
-                  <button class="btn btn-sm" onclick={() => (editingFile = false)} disabled={saveFileBusy}>Cancel</button>
-                {:else}
-                  {#if !explorerFileBinary && selectedDevice.mode !== 'readonly'}
-                    <button class="btn btn-sm" onclick={startEditFile} title="Edit file">
-                      <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2"><path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"/><path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z"/></svg>
-                      <span>Edit</span>
-                    </button>
-                  {/if}
-                  <button class="icon-btn" onclick={() => copyText(explorerFileContent, 'f-preview')} title="Copy">
-                    {#if copiedKey === 'f-preview'}
-                      <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="var(--emerald)" stroke-width="2.5"><polyline points="20 6 9 17 4 12"/></svg>
-                    {:else}
-                      <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
-                    {/if}
-                  </button>
-                {/if}
-              </div>
-            </div>
-            {#if editingFile}
-              <textarea
-                class="file-editor mono"
-                bind:value={editFileDraft}
-                onkeydown={handleEditorKey}
-                spellcheck="false"
-              ></textarea>
-            {:else}
-              <pre class="terminal-box" style="max-height:calc(100vh - 230px)">{explorerFileContent}</pre>
-            {/if}
-          {:else}
-            <div class="file-list" style="max-height:calc(100vh - 245px)">
-              {#if explorerEntries.length === 0}
-                <div style="color:var(--text-muted);font-size:12.5px;padding:16px;text-align:center">Empty directory.</div>
-              {:else}
-                {#each explorerEntries as entry}
-                  <div class="file-item" role="button" tabindex="0" onclick={() => openEntry(entry)} onkeydown={(e) => e.key === 'Enter' && openEntry(entry)}>
-                    <span class="file-item-left">
-                      {#if entry.type === 'dir'}
-                        <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="var(--text-secondary)" stroke-width="2"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg>
-                      {:else}
-                        <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="var(--text-muted)" stroke-width="2"><path d="M13 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9z"/><polyline points="13 2 13 9 20 9"/></svg>
-                      {/if}
-                      <span>{entry.name}</span>
-                    </span>
-                    <span class="file-item-right">
-                      <span style="color:var(--text-muted);font-size:11.5px">{entry.type === 'dir' ? '' : `${entry.size} B`}</span>
-                      {#if entry.type !== 'dir'}
-                        <button
-                          class="file-copy-btn"
-                          class:copied={fileClipboard?.deviceId === selectedDevice?.device_id && fileClipboard?.fileName === entry.name}
-                          onclick={(e) => copyFileToClipboard(entry, e)}
-                          title="Copy file to paste on another machine"
-                        >
-                          {#if fileClipboard?.deviceId === selectedDevice?.device_id && fileClipboard?.fileName === entry.name}
-                            <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="var(--emerald)" stroke-width="2.5"><polyline points="20 6 9 17 4 12"/></svg>
-                          {:else}
-                            <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
-                          {/if}
-                        </button>
-                      {/if}
-                    </span>
-                  </div>
-                {/each}
-              {/if}
-            </div>
-          {/if}
-        {:else if inspectorTab === 'screen'}
-          <div class="screen-toolbar">
-            <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
-              <button class="btn btn-sm" class:btn-emerald={screenAuto} onclick={() => { screenAuto = !screenAuto; if (screenAuto) captureScreenFrame(); }}>
-                <span class={screenAuto ? 'dot-live' : 'dot-off'}></span>
-                <span>{screenAuto ? 'Live' : 'Start Live'}</span>
-              </button>
-              <button class="btn btn-sm" onclick={captureScreenFrame} disabled={screenLoading}>
-                {screenLoading ? 'Capturing…' : 'Refresh'}
-              </button>
-            </div>
-            <div class="mode-segment" style="width:auto">
-              <button type="button" class="mode-opt" style="padding:4px 9px;font-size:11.5px" class:active={screenClickMode === 'left'} onclick={() => (screenClickMode = 'left')}>Click</button>
-              <button type="button" class="mode-opt" style="padding:4px 9px;font-size:11.5px" class:active={screenClickMode === 'double'} onclick={() => (screenClickMode = 'double')}>Double</button>
-              <button type="button" class="mode-opt" style="padding:4px 9px;font-size:11.5px" class:active={screenClickMode === 'right'} onclick={() => (screenClickMode = 'right')}>Right</button>
-            </div>
-          </div>
-
-          {#if screenError}
-            <div class="empty-state" style="padding:28px 16px">
-              <svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="var(--text-muted)" stroke-width="1.6"><rect x="2" y="3" width="20" height="14" rx="2"/><line x1="8" y1="21" x2="16" y2="21"/><line x1="12" y1="17" x2="12" y2="21"/></svg>
-              <span style="color:var(--text-secondary);font-size:12.5px">{screenError}</span>
-            </div>
-          {:else if screenImg}
-            <div class="screen-stage" onwheel={handleScreenWheel}>
-              <img
-                src={screenImg}
-                alt="Remote screen"
-                class="screen-img"
-                onclick={handleScreenClick}
-              />
-            </div>
-            <div class="screen-controls">
-              <form class="screen-type-row" onsubmit={sendScreenText}>
-                <input
-                  class="input mono"
-                  type="text"
-                  bind:value={screenTypeText}
-                  placeholder="Type text to send to active window…"
-                  disabled={screenBusy}
-                />
-                <button class="btn btn-sm btn-primary" type="submit" disabled={screenBusy || !screenTypeText}>Send</button>
-              </form>
-              <div class="screen-keys">
-                {#each [['enter', 'Enter'], ['tab', 'Tab'], ['esc', 'Esc'], ['backspace', 'Back'], ['alt+tab', 'Alt+Tab'], ['win', 'Win']] as [k, label]}
-                  <button class="btn btn-sm" type="button" onclick={() => sendScreenKey(k)} disabled={screenBusy}>{label}</button>
-                {/each}
-              </div>
-            </div>
-          {:else}
-            <div class="empty-state" style="padding:36px 16px">
-              <span style="color:var(--text-muted)">{screenLoading ? 'Capturing desktop…' : 'Click Refresh or Start Live to view screen.'}</span>
-            </div>
-          {/if}
-        {:else}
-          <div class="term-live" bind:this={termBodyEl} role="presentation" onclick={() => termInputEl?.focus()}>
-            {#if termLines.length === 0}
-              <div class="term-welcome">Connected to {selectedDevice.name || selectedDevice.device_id} ({selectedDevice.os}). Type a command and press Enter.</div>
-            {/if}
-            {#each termLines as entry}
-              <div class="term-entry">
-                <div class="term-cmd-line">
-                  <span class="term-prompt">{entry.prompt}</span>
-                  <span>{entry.cmd}</span>
-                </div>
-                {#if entry.out}
-                  <pre class="term-out">{entry.out}</pre>
-                {/if}
-                {#if entry.err}
-                  <pre class="term-err">{entry.err}</pre>
-                {/if}
-              </div>
-            {/each}
-            <form class="term-input-row" onsubmit={runQuickShell}>
-              <span class="term-prompt">{termPrompt()}</span>
-              <input
-                bind:this={termInputEl}
-                class="term-input"
-                type="text"
-                bind:value={quickCmd}
-                onkeydown={handleTermKey}
-                disabled={quickShellLoading}
-                autocomplete="off"
-                spellcheck="false"
-                placeholder={quickShellLoading ? 'running…' : ''}
-              />
-            </form>
-          </div>
-        {/if}
-      </div>
-    </aside>
-  </div>
-{/if}
 
 <!-- CONNECT AI MODAL (OAuth URL + mcp.json) -->
 {#if showConnectModal}
