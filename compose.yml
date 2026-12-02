@@ -62,9 +62,9 @@ services:
     networks:
       - pluxa-net
 
-  # 4. 9Router (Unified Multi-Provider LLM Proxy & Auto-Fallback Gateway)
+  # 4. Pluxa Router (Unified Multi-Provider LLM Proxy & Auto-Fallback Gateway)
   router:
-    image: ghcr.io/decolua/9router:latest
+    image: pluxa-router:latest
     container_name: pluxa-router
     restart: unless-stopped
     environment:
