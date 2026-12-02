@@ -1,5 +1,6 @@
 <script>
   import { onMount } from 'svelte';
+  import PluxaLogo from './PluxaLogo.svelte';
 
   let {
     theme,
@@ -1283,7 +1284,7 @@
           </button>
         {:else}
           <button class="brand" onclick={() => navigate('/')} title="Pluxa Home">
-            <span class="brand-mark">P</span>
+            <PluxaLogo size={22} />
             <span>pluxa</span>
           </button>
           <button

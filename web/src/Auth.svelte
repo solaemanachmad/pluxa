@@ -1,4 +1,6 @@
 <script>
+  import PluxaLogo from './PluxaLogo.svelte';
+
   let {
     initialMode = 'login',
     theme,
@@ -141,7 +143,7 @@
 <div class="auth-page">
   <div class="auth-topbar">
     <button class="brand" onclick={() => navigate('/')}>
-      <span class="brand-mark">P</span>
+      <PluxaLogo size={22} />
       <span>pluxa</span>
     </button>
 

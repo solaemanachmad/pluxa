@@ -1,4 +1,6 @@
 <script>
+  import PluxaLogo from './PluxaLogo.svelte';
+
   let {
     theme,
     toggleTheme,
@@ -41,7 +43,7 @@
   <header class="home-header">
     <div class="home-header-inner">
       <button class="brand" onclick={() => navigate('/')}>
-        <span class="brand-mark">P</span>
+        <PluxaLogo size={22} />
         <span>pluxa</span>
       </button>
 
@@ -138,7 +140,7 @@
         <div class="topo-wire"><span class="topo-pulse"></span></div>
 
         <button class="topo-node" class:active={activeNode === 'relay'} onclick={() => (activeNode = 'relay')}>
-          <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="2" y="2" width="20" height="8" rx="2" ry="2"/><rect x="2" y="14" width="20" height="8" rx="2" ry="2"/><line x1="6" y1="6" x2="6.01" y2="6"/><line x1="6" y1="18" x2="6.01" y2="18"/></svg>
+          <PluxaLogo size={22} />
           <strong>Pluxa</strong>
         </button>
 

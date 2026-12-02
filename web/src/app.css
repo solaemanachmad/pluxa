@@ -23,6 +23,8 @@
   --red-bg: rgba(239, 68, 68, 0.11);
   --red-border: rgba(239, 68, 68, 0.28);
   --dot: rgba(255, 255, 255, 0.08);
+  --logo-primary: #ffffff;
+  --logo-accent: #9670ff;
   --shadow: 0 12px 40px rgba(0, 0, 0, 0.45);
   --shadow-sm: 0 2px 10px rgba(0, 0, 0, 0.25);
 }
@@ -50,12 +52,19 @@
   --red-bg: rgba(220, 38, 38, 0.08);
   --red-border: rgba(220, 38, 38, 0.25);
   --dot: rgba(9, 9, 11, 0.1);
+  --logo-primary: #141323;
+  --logo-accent: #7047f5;
   --shadow: 0 10px 30px rgba(0, 0, 0, 0.06);
   --shadow-sm: 0 1px 4px rgba(0, 0, 0, 0.05);
 }
 
 *, *::before, *::after {
   box-sizing: border-box;
+}
+
+button {
+  color: inherit;
+  font-family: inherit;
 }
 
 html, body {
@@ -501,15 +510,30 @@ html, body {
   border: 1px solid var(--border);
   border-radius: 10px;
   padding: 18px 14px;
+  color: var(--text);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
   text-align: center;
   cursor: pointer;
   transition: all 0.16s ease;
 }
 
+.topo-node svg {
+  color: var(--text-secondary);
+  transition: color 0.16s ease;
+}
+
 .topo-node:hover, .topo-node.active {
   border-color: var(--emerald);
   background: var(--surface-raised);
+  color: var(--text);
   transform: translateY(-2px);
+}
+
+.topo-node:hover svg, .topo-node.active svg {
+  color: var(--emerald);
 }
 
 .topo-node strong {
