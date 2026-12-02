@@ -63,6 +63,21 @@
   let termBodyEl = $state(null);
   let quickShellLoading = $state(false);
 
+  // Cloud Files Drive state
+  let driveDevice = $state('');
+  let drivePath = $state('.');
+  let driveEntries = $state([]);
+  let driveLoading = $state(false);
+  let driveView = $state('grid');
+  let driveSearch = $state('');
+  let driveNotice = $state('');
+  let driveUploadBusy = $state(false);
+  let driveUploadInput = $state(null);
+  let driveOpenFile = $state(null);
+  let driveEditing = $state(false);
+  let driveEditDraft = $state('');
+  let driveSaveBusy = $state(false);
+
   // Live Screen state
   let screenImg = $state('');
   let screenMeta = $state({ width: 1920, height: 1080 });
@@ -176,6 +191,9 @@
     if (!playDevice && devices.length > 0) {
       playDevice = devices[0].device_id;
     }
+    if (!driveDevice && devices.length > 0) {
+      driveDevice = devices[0].device_id;
+    }
     if (!srcDevice && devices.length > 0) {
       srcDevice = devices[0].device_id;
     }
@@ -226,6 +244,7 @@
 
   const tabTitles = {
     fleet: 'Machines',
+    files: 'Files',
     enroll: 'Enroll Machine',
     extensions: 'Modules',
     console: 'Console',
@@ -373,6 +392,7 @@
 
   onMount(() => {
     sidebarCollapsed = localStorage.getItem('pluxa_sidebar') === '1';
+    driveView = localStorage.getItem('pluxa_drive_view') || 'grid';
     fetchAuditLogs();
     fetchExtensions();
     const pairParam = new URLSearchParams(window.location.search).get('pair');
@@ -998,6 +1018,253 @@
     });
     fetchSessions();
   }
+
+  function setDriveView(mode) {
+    driveView = mode;
+    localStorage.setItem('pluxa_drive_view', mode);
+  }
+
+  function formatBytes(b) {
+    if (!b && b !== 0) return '';
+    if (b < 1024) return `${b} B`;
+    if (b < 1024 * 1024) return `${(b / 1024).toFixed(1)} KB`;
+    return `${(b / (1024 * 1024)).toFixed(1)} MB`;
+  }
+
+  function fileKind(entry) {
+    if (entry.type === 'dir') return 'folder';
+    const ext = (entry.name.split('.').pop() || '').toLowerCase();
+    if (['png', 'jpg', 'jpeg', 'gif', 'webp', 'svg', 'bmp'].includes(ext)) return 'image';
+    if (['js', 'ts', 'svelte', 'rs', 'py', 'go', 'java', 'c', 'cpp', 'html', 'css', 'json', 'toml', 'yaml', 'yml', 'sh', 'ps1', 'md'].includes(ext)) return 'code';
+    if (['zip', 'tar', 'gz', 'rar', '7z'].includes(ext)) return 'archive';
+    return 'file';
+  }
+
+  let driveBreadcrumbs = $derived.by(() => {
+    if (!drivePath || drivePath === '.') return [];
+    const parts = drivePath.replace(/\\/g, '/').split('/').filter(Boolean);
+    return parts.map((label, i) => ({
+      label,
+      path: parts.slice(0, i + 1).join('/')
+    }));
+  });
+
+  let driveFilteredEntries = $derived.by(() => {
+    const q = driveSearch.trim().toLowerCase();
+    const list = q ? driveEntries.filter(e => e.name.toLowerCase().includes(q)) : driveEntries;
+    return [...list].sort((a, b) => {
+      if (a.type !== b.type) return a.type === 'dir' ? -1 : 1;
+      return a.name.localeCompare(b.name);
+    });
+  });
+
+  function driveEntryPath(name) {
+    if (!drivePath || drivePath === '.') return name;
+    const sep = drivePath.includes('\\') ? '\\' : '/';
+    const trimmed = drivePath.endsWith('/') || drivePath.endsWith('\\') ? drivePath.slice(0, -1) : drivePath;
+    return `${trimmed}${sep}${name}`;
+  }
+
+  async function loadDriveDir(path = '.', deviceOverride) {
+    const dev = deviceOverride || driveDevice;
+    if (!dev) return;
+    driveDevice = dev;
+    driveLoading = true;
+    driveOpenFile = null;
+    driveEditing = false;
+    try {
+      const j = await callMcpTool('files', { device: dev, path });
+      if (j.result?.content?.[0]) {
+        const parsed = JSON.parse(j.result.content[0].text);
+        drivePath = parsed.path || path;
+        driveEntries = parsed.entries || [];
+      }
+    } catch {
+      driveEntries = [];
+    } finally {
+      driveLoading = false;
+    }
+  }
+
+  function driveParent() {
+    if (!drivePath || drivePath === '.' || drivePath === '/') {
+      loadDriveDir('.');
+      return;
+    }
+    const parts = drivePath.replace(/\\/g, '/').split('/').filter(Boolean);
+    parts.pop();
+    loadDriveDir(parts.length ? parts.join('/') : '.');
+  }
+
+  async function openDriveEntry(entry) {
+    if (!driveDevice) return;
+    const fullPath = driveEntryPath(entry.name);
+    if (entry.type === 'dir') {
+      await loadDriveDir(fullPath);
+      return;
+    }
+    driveLoading = true;
+    driveEditing = false;
+    driveNotice = '';
+    const kind = fileKind(entry);
+    try {
+      const j = await callMcpTool('read', {
+        device: driveDevice,
+        path: fullPath,
+        binary: kind === 'image'
+      });
+      if (j.result?.content?.[0]) {
+        const parsed = JSON.parse(j.result.content[0].text);
+        const ext = (entry.name.split('.').pop() || '').toLowerCase();
+        const mime = ext === 'png' ? 'image/png' : ext === 'svg' ? 'image/svg+xml' : ext === 'gif' ? 'image/gif' : ext === 'webp' ? 'image/webp' : 'image/jpeg';
+        driveOpenFile = {
+          name: entry.name,
+          path: fullPath,
+          kind,
+          binary: parsed.encoding === 'base64',
+          content: parsed.content ?? '',
+          base64: parsed.content_base64 || '',
+          mime,
+          size: parsed.size || entry.size || 0
+        };
+      }
+    } catch (err) {
+      driveNotice = `Error: ${err.message}`;
+    } finally {
+      driveLoading = false;
+    }
+  }
+
+  async function saveDriveFile() {
+    if (!driveDevice || !driveOpenFile || driveSaveBusy) return;
+    driveSaveBusy = true;
+    driveNotice = '';
+    try {
+      const j = await callMcpTool('write', {
+        device: driveDevice,
+        path: driveOpenFile.path,
+        content: driveEditDraft
+      });
+      if (j.result?.isError) {
+        driveNotice = j.result.content?.[0]?.text || 'Save failed.';
+      } else {
+        driveOpenFile = { ...driveOpenFile, content: driveEditDraft };
+        driveEditing = false;
+        driveNotice = `Saved ${driveOpenFile.name}`;
+      }
+    } finally {
+      driveSaveBusy = false;
+    }
+  }
+
+  function copyDriveFile(entry, e) {
+    if (e) e.stopPropagation();
+    if (!driveDevice || entry.type === 'dir') return;
+    const devObj = devices.find(d => d.device_id === driveDevice);
+    fileClipboard = {
+      deviceId: driveDevice,
+      deviceName: devObj?.name || driveDevice,
+      path: driveEntryPath(entry.name),
+      fileName: entry.name
+    };
+    driveNotice = `Copied ${entry.name} — switch machine/folder and click Paste.`;
+  }
+
+  async function pasteDriveHere() {
+    if (!driveDevice || !fileClipboard || pasteBusy) return;
+    pasteBusy = true;
+    driveNotice = '';
+    try {
+      const targetPath = driveEntryPath(fileClipboard.fileName);
+      const j = await callMcpTool('transfer', {
+        from: fileClipboard.deviceId,
+        source: fileClipboard.path,
+        to: driveDevice,
+        target: targetPath
+      });
+      if (j.result?.isError) {
+        driveNotice = j.result.content?.[0]?.text || 'Transfer failed.';
+      } else {
+        driveNotice = `Transferred ${fileClipboard.fileName}`;
+        await loadDriveDir(drivePath || '.');
+      }
+    } finally {
+      pasteBusy = false;
+    }
+  }
+
+  async function downloadDriveFile(entry, e) {
+    if (e) e.stopPropagation();
+    if (!driveDevice || entry.type === 'dir') return;
+    driveNotice = `Downloading ${entry.name}…`;
+    try {
+      const j = await callMcpTool('read', {
+        device: driveDevice,
+        path: driveEntryPath(entry.name),
+        binary: true
+      });
+      if (j.result?.content?.[0]) {
+        const parsed = JSON.parse(j.result.content[0].text);
+        let blob;
+        if (parsed.content_base64) {
+          const bin = atob(parsed.content_base64);
+          const bytes = new Uint8Array(bin.length);
+          for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+          blob = new Blob([bytes]);
+        } else {
+          blob = new Blob([parsed.content ?? ''], { type: 'text/plain;charset=utf-8' });
+        }
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = entry.name;
+        a.click();
+        URL.revokeObjectURL(url);
+        driveNotice = `Downloaded ${entry.name}`;
+      }
+    } catch (err) {
+      driveNotice = `Download failed: ${err.message}`;
+    }
+  }
+
+  async function handleDriveUpload(e) {
+    const files = Array.from(e.target.files || []);
+    if (!files.length || !driveDevice) return;
+    driveUploadBusy = true;
+    driveNotice = '';
+    let okCount = 0;
+    try {
+      for (const file of files) {
+        const buf = await file.arrayBuffer();
+        const bytes = new Uint8Array(buf);
+        let binary = '';
+        const chunk = 0x8000;
+        for (let i = 0; i < bytes.length; i += chunk) {
+          binary += String.fromCharCode(...bytes.subarray(i, i + chunk));
+        }
+        const b64 = btoa(binary);
+        const j = await callMcpTool('write', {
+          device: driveDevice,
+          path: driveEntryPath(file.name),
+          content_base64: b64
+        });
+        if (!j.result?.isError) okCount += 1;
+      }
+      driveNotice = `Uploaded ${okCount}/${files.length} file(s).`;
+      await loadDriveDir(drivePath || '.');
+    } catch (err) {
+      driveNotice = `Upload error: ${err.message}`;
+    } finally {
+      driveUploadBusy = false;
+      e.target.value = '';
+    }
+  }
+
+  $effect(() => {
+    if (activeTab === 'files' && driveDevice && driveEntries.length === 0 && !driveLoading && !driveOpenFile) {
+      loadDriveDir(drivePath || '.');
+    }
+  });
 </script>
 
 <div class="console-shell" class:collapsed={sidebarCollapsed}>
@@ -1037,6 +1304,13 @@
             {#if !sidebarCollapsed}<span>Machines</span>{/if}
           </span>
           {#if !sidebarCollapsed}<span class="badge">{devices.length}</span>{/if}
+        </button>
+
+        <button class="side-item" class:active={activeTab === 'files'} onclick={() => { activeTab = 'files'; if (driveDevice) loadDriveDir(drivePath || '.'); }} title="Cloud Files">
+          <span class="side-item-left">
+            <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg>
+            {#if !sidebarCollapsed}<span>Files</span>{/if}
+          </span>
         </button>
 
         <button class="side-item" class:active={activeTab === 'enroll'} onclick={() => (activeTab = 'enroll')} title="Enroll Machine">
@@ -1286,6 +1560,222 @@
                   </div>
                 </div>
               {/each}
+            </div>
+          {/if}
+        </div>
+      {/if}
+
+      <!-- 1.5 CLOUD FILES MANAGER (GRID / LIST / UPLOAD / DOWNLOAD / TRANSFER) -->
+      {#if activeTab === 'files'}
+        <div class="card">
+          <div class="cloud-bar">
+            <div class="cloud-bar-left">
+              <select
+                class="select toolbar-select"
+                value={driveDevice}
+                onchange={(e) => loadDriveDir('.', e.currentTarget.value)}
+                aria-label="Select Machine"
+              >
+                {#each devices as d (d.device_id)}
+                  <option value={d.device_id}>{d.name || d.device_id}</option>
+                {/each}
+              </select>
+
+              <button class="icon-btn" onclick={driveParent} title="Parent folder">
+                <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2"><polyline points="18 15 12 9 6 15"/></svg>
+              </button>
+              <button class="icon-btn" onclick={() => loadDriveDir(drivePath || '.')} disabled={driveLoading} title="Refresh">
+                <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg>
+              </button>
+
+              <div class="breadcrumbs">
+                <button class="crumb" onclick={() => loadDriveDir('.')}>Root</button>
+                {#each driveBreadcrumbs as c}
+                  <span class="crumb-sep">/</span>
+                  <button class="crumb" onclick={() => loadDriveDir(c.path)}>{c.label}</button>
+                {/each}
+              </div>
+            </div>
+
+            <div class="cloud-bar-right">
+              <input
+                class="input cloud-search"
+                type="search"
+                bind:value={driveSearch}
+                placeholder="Filter files…"
+              />
+
+              <div class="view-toggle" role="group" aria-label="View mode">
+                <button class="icon-btn" class:active-btn={driveView === 'grid'} onclick={() => setDriveView('grid')} title="Grid view">
+                  <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/></svg>
+                </button>
+                <button class="icon-btn" class:active-btn={driveView === 'list'} onclick={() => setDriveView('list')} title="List view">
+                  <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2"><line x1="8" y1="6" x2="21" y2="6"/><line x1="8" y1="12" x2="21" y2="12"/><line x1="8" y1="18" x2="21" y2="18"/><line x1="3" y1="6" x2="3.01" y2="6"/><line x1="3" y1="12" x2="3.01" y2="12"/><line x1="3" y1="18" x2="3.01" y2="18"/></svg>
+                </button>
+              </div>
+
+              <input bind:this={driveUploadInput} type="file" multiple hidden onchange={handleDriveUpload} />
+              <button class="hdr-ctrl hdr-primary" onclick={() => driveUploadInput?.click()} disabled={driveUploadBusy || !driveDevice}>
+                <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
+                <span>{driveUploadBusy ? 'Uploading…' : 'Upload'}</span>
+              </button>
+            </div>
+          </div>
+
+          {#if fileClipboard || driveNotice}
+            <div class="cloud-subbar">
+              {#if fileClipboard}
+                <div class="clip-bar" style="margin:0;flex:1">
+                  <div class="clip-bar-info">
+                    <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="var(--emerald)" stroke-width="2"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
+                    <span class="mono">{fileClipboard.deviceName} / {fileClipboard.fileName}</span>
+                  </div>
+                  <div style="display:flex;align-items:center;gap:6px">
+                    <button class="btn btn-sm btn-emerald" onclick={pasteDriveHere} disabled={pasteBusy}>
+                      {pasteBusy ? 'Transferring…' : 'Paste Here'}
+                    </button>
+                    <button class="icon-btn" style="width:26px;height:26px" onclick={() => (fileClipboard = null)} title="Clear clipboard">
+                      <svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+                    </button>
+                  </div>
+                </div>
+              {/if}
+              {#if driveNotice}
+                <div style="font-size:12px;color:var(--emerald)">{driveNotice}</div>
+              {/if}
+            </div>
+          {/if}
+
+          {#if devices.length === 0}
+            <div class="empty-state">
+              <svg viewBox="0 0 24 24" width="26" height="26" fill="none" stroke="var(--text-muted)" stroke-width="1.6"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg>
+              <span>No online machines to browse.</span>
+            </div>
+          {:else if driveOpenFile}
+            <div class="card-body">
+              <div class="file-preview-bar">
+                <div style="display:flex;align-items:center;gap:8px;min-width:0">
+                  <button class="btn btn-sm" onclick={() => { driveOpenFile = null; driveEditing = false; }}>← Back</button>
+                  <span class="mono" style="font-weight:600">{driveOpenFile.name}</span>
+                  <span class="badge">{formatBytes(driveOpenFile.size)}</span>
+                </div>
+                <div style="display:flex;align-items:center;gap:6px">
+                  {#if driveEditing}
+                    <button class="btn btn-sm btn-emerald" onclick={saveDriveFile} disabled={driveSaveBusy}>
+                      {driveSaveBusy ? 'Saving…' : 'Save'}
+                    </button>
+                    <button class="btn btn-sm" onclick={() => (driveEditing = false)}>Cancel</button>
+                  {:else}
+                    {#if !driveOpenFile.binary}
+                      <button class="btn btn-sm" onclick={() => { driveEditDraft = driveOpenFile.content; driveEditing = true; }}>Edit</button>
+                    {/if}
+                    <button class="btn btn-sm" onclick={(e) => downloadDriveFile({ name: driveOpenFile.name, type: 'file' }, e)}>Download</button>
+                  {/if}
+                </div>
+              </div>
+
+              {#if driveOpenFile.kind === 'image' && driveOpenFile.base64}
+                <div style="text-align:center;padding:16px;background:var(--bg);border:1px solid var(--border);border-radius:8px">
+                  <img src={`data:${driveOpenFile.mime};base64,${driveOpenFile.base64}`} alt={driveOpenFile.name} style="max-width:100%;max-height:62vh;border-radius:6px" />
+                </div>
+              {:else if driveEditing}
+                <textarea
+                  class="file-editor mono"
+                  bind:value={driveEditDraft}
+                  onkeydown={(e) => { if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') { e.preventDefault(); saveDriveFile(); } }}
+                  spellcheck="false"
+                ></textarea>
+              {:else if driveOpenFile.binary}
+                <div class="empty-state">
+                  <span class="mono">{driveOpenFile.name} ({formatBytes(driveOpenFile.size)})</span>
+                  <button class="btn btn-sm btn-primary" onclick={(e) => downloadDriveFile({ name: driveOpenFile.name, type: 'file' }, e)}>Download File</button>
+                </div>
+              {:else}
+                <pre class="terminal-box" style="max-height:64vh">{driveOpenFile.content}</pre>
+              {/if}
+            </div>
+          {:else if driveFilteredEntries.length === 0}
+            <div class="empty-state">
+              <span>{driveLoading ? 'Loading files…' : 'This folder is empty.'}</span>
+            </div>
+          {:else if driveView === 'grid'}
+            <div class="cloud-grid">
+              {#each driveFilteredEntries as entry (entry.name)}
+                {@const kind = fileKind(entry)}
+                <div class="cloud-card" role="button" tabindex="0" onclick={() => openDriveEntry(entry)} onkeydown={(e) => e.key === 'Enter' && openDriveEntry(entry)}>
+                  <div class="cloud-card-icon" class:is-folder={kind === 'folder'} class:is-image={kind === 'image'} class:is-code={kind === 'code'}>
+                    {#if kind === 'folder'}
+                      <svg viewBox="0 0 24 24" width="26" height="26" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg>
+                    {:else if kind === 'image'}
+                      <svg viewBox="0 0 24 24" width="26" height="26" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8.5" cy="8.5" r="1.5"/><polyline points="21 15 16 10 5 21"/></svg>
+                    {:else if kind === 'code'}
+                      <svg viewBox="0 0 24 24" width="26" height="26" fill="none" stroke="currentColor" stroke-width="1.8"><polyline points="16 18 22 12 16 6"/><polyline points="8 6 2 12 8 18"/></svg>
+                    {:else if kind === 'archive'}
+                      <svg viewBox="0 0 24 24" width="26" height="26" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M21 8v13H3V8"/><path d="M1 3h22v5H1z"/><path d="M10 12h4"/></svg>
+                    {:else}
+                      <svg viewBox="0 0 24 24" width="26" height="26" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M13 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9z"/><polyline points="13 2 13 9 20 9"/></svg>
+                    {/if}
+                  </div>
+                  <div class="cloud-card-name" title={entry.name}>{entry.name}</div>
+                  <div class="cloud-card-foot">
+                    <span class="mono">{entry.type === 'dir' ? 'Folder' : formatBytes(entry.size)}</span>
+                    {#if entry.type !== 'dir'}
+                      <div class="cloud-card-acts">
+                        <button class="file-copy-btn" onclick={(e) => copyDriveFile(entry, e)} title="Copy to transfer">
+                          <svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
+                        </button>
+                        <button class="file-copy-btn" onclick={(e) => downloadDriveFile(entry, e)} title="Download">
+                          <svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+                        </button>
+                      </div>
+                    {/if}
+                  </div>
+                </div>
+              {/each}
+            </div>
+          {:else}
+            <div style="overflow-x:auto">
+              <table class="data-table">
+                <thead>
+                  <tr>
+                    <th>Name</th>
+                    <th>Type</th>
+                    <th>Size</th>
+                    <th style="text-align:right">Actions</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {#each driveFilteredEntries as entry (entry.name)}
+                    {@const kind = fileKind(entry)}
+                    <tr class="cloud-list-row" onclick={() => openDriveEntry(entry)}>
+                      <td>
+                        <span style="display:inline-flex;align-items:center;gap:8px">
+                          {#if kind === 'folder'}
+                            <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="var(--emerald)" stroke-width="2"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg>
+                          {:else}
+                            <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="var(--text-muted)" stroke-width="2"><path d="M13 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9z"/><polyline points="13 2 13 9 20 9"/></svg>
+                          {/if}
+                          <span style="font-weight:500">{entry.name}</span>
+                        </span>
+                      </td>
+                      <td><span class="badge">{kind}</span></td>
+                      <td class="mono" style="color:var(--text-secondary)">{entry.type === 'dir' ? '-' : formatBytes(entry.size)}</td>
+                      <td style="text-align:right">
+                        {#if entry.type !== 'dir'}
+                          <div style="display:inline-flex;gap:6px">
+                            <button class="icon-btn" onclick={(e) => copyDriveFile(entry, e)} title="Copy to transfer">
+                              <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
+                            </button>
+                            <button class="icon-btn" onclick={(e) => downloadDriveFile(entry, e)} title="Download">
+                              <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+                            </button>
+                          </div>
+                        {/if}
+                      </td>
+                    </tr>
+                  {/each}
+                </tbody>
+              </table>
             </div>
           {/if}
         </div>

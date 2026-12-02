@@ -17,3 +17,15 @@ futures = "0.3"
 reqwest = { version = "0.12", features = ["json", "native-tls"] }
 async-trait = "0.1"
 data-encoding = "2.6"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.59", features = [
+  "Win32_Foundation",
+  "Win32_Graphics_Gdi",
+  "Win32_UI_WindowsAndMessaging",
+  "Win32_UI_Input_KeyboardAndMouse",
+  "Win32_System_DataExchange",
+  "Win32_System_Memory",
+  "Win32_UI_Shell",
+] }
+image = { version = "0.25", default-features = false, features = ["jpeg"] }

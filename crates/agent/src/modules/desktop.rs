@@ -4,9 +4,6 @@ use anyhow::{anyhow, Result};
 use async_trait::async_trait;
 use proto::ToolSpec;
 use serde_json::{json, Value};
-use std::process::Stdio;
-use std::time::Duration;
-use tokio::process::Command;
 
 pub struct DesktopModule;
 
@@ -104,241 +101,420 @@ impl Module for DesktopModule {
     async fn execute(&self, tool: &str, args: Value, guard: &Guard) -> Result<Value> {
         guard.ensure_full_allowed()?;
 
-        if !cfg!(target_os = "windows") {
+        #[cfg(not(windows))]
+        {
+            let _ = (tool, args);
             return Err(anyhow!(
                 "Desktop GUI module currently supports Windows workstations (this agent is {}).",
                 std::env::consts::OS
             ));
         }
 
-        match tool {
-            "screen" => capture_screen(&args).await,
-            "click" => mouse_click(&args).await,
-            "type" => keyboard_type(&args).await,
-            "scroll" => mouse_scroll(&args).await,
-            "open" => open_target(&args).await,
-            "clip" => clipboard_op(&args).await,
-            other => Err(anyhow!("Unsupported desktop tool: {}", other)),
+        #[cfg(windows)]
+        {
+            let tool = tool.to_string();
+            tokio::task::spawn_blocking(move || win32::dispatch(&tool, &args))
+                .await
+                .map_err(|e| anyhow!("Desktop worker failed: {}", e))?
         }
     }
 }
 
-async fn run_ps(script: &str, timeout_secs: u64) -> Result<String> {
-    let output = tokio::time::timeout(
-        Duration::from_secs(timeout_secs),
-        Command::new("powershell")
-            .args(["-NoProfile", "-NonInteractive", "-STA", "-Command", script])
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .output(),
-    )
-    .await
-    .map_err(|_| anyhow!("Desktop action timed out after {}s", timeout_secs))??;
-
-    if !output.status.success() {
-        let err = String::from_utf8_lossy(&output.stderr).trim().to_string();
-        return Err(anyhow!("Desktop action failed: {}", err));
-    }
-    Ok(String::from_utf8_lossy(&output.stdout).trim().to_string())
-}
-
-fn ps_single_quote(s: &str) -> String {
-    format!("'{}'", s.replace('\'', "''"))
-}
-
-async fn capture_screen(args: &Value) -> Result<Value> {
-    let max_w = args
-        .get("width")
-        .and_then(|v| v.as_i64())
-        .unwrap_or(1280)
-        .clamp(320, 2560);
-
-    let script = format!(
-        r#"
-Add-Type -AssemblyName System.Windows.Forms
-Add-Type -AssemblyName System.Drawing
-$bounds = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
-$w = $bounds.Width
-$h = $bounds.Height
-$bmp = New-Object System.Drawing.Bitmap($w, $h)
-$gfx = [System.Drawing.Graphics]::FromImage($bmp)
-$gfx.CopyFromScreen($bounds.Location, [System.Drawing.Point]::Empty, $bounds.Size)
-$gfx.Dispose()
-
-$sw = $w
-$sh = $h
-$outBmp = $bmp
-if ($w -gt {max_w}) {{
-    $sw = {max_w}
-    $sh = [int]([Math]::Round($h * ({max_w} / [double]$w)))
-    $resized = New-Object System.Drawing.Bitmap($sw, $sh)
-    $rg = [System.Drawing.Graphics]::FromImage($resized)
-    $rg.InterpolationMode = [System.Drawing.Drawing2D.InterpolationMode]::HighQualityBicubic
-    $rg.DrawImage($bmp, 0, 0, $sw, $sh)
-    $rg.Dispose()
-    $bmp.Dispose()
-    $outBmp = $resized
-}}
-
-$ms = New-Object System.IO.MemoryStream
-$codec = [System.Drawing.Imaging.ImageCodecInfo]::GetImageEncoders() | Where-Object {{ $_.MimeType -eq 'image/jpeg' }} | Select-Object -First 1
-$ep = New-Object System.Drawing.Imaging.EncoderParameters(1)
-$ep.Param[0] = New-Object System.Drawing.Imaging.EncoderParameter([System.Drawing.Imaging.Encoder]::Quality, 70L)
-$outBmp.Save($ms, $codec, $ep)
-$outBmp.Dispose()
-$b64 = [Convert]::ToBase64String($ms.ToArray())
-$ms.Dispose()
-@{{ width = $w; height = $h; scaled_width = $sw; scaled_height = $sh; mime_type = 'image/jpeg'; image_base64 = $b64 }} | ConvertTo-Json -Compress
-"#
-    );
-
-    let raw = run_ps(&script, 15).await?;
-    let val: Value = serde_json::from_str(&raw)
-        .map_err(|e| anyhow!("Failed to parse screenshot output: {}", e))?;
-    Ok(val)
-}
-
-async fn mouse_click(args: &Value) -> Result<Value> {
-    let x = args
-        .get("x")
-        .and_then(|v| v.as_i64())
-        .ok_or_else(|| anyhow!("Missing 'x' coordinate"))?;
-    let y = args
-        .get("y")
-        .and_then(|v| v.as_i64())
-        .ok_or_else(|| anyhow!("Missing 'y' coordinate"))?;
-    let button = args
-        .get("button")
-        .and_then(|v| v.as_str())
-        .unwrap_or("left");
-
-    let click_ops = match button {
-        "right" => "[PluxaMouse]::mouse_event(0x0008,0,0,0,0); [PluxaMouse]::mouse_event(0x0010,0,0,0,0);",
-        "double" => "[PluxaMouse]::mouse_event(0x0002,0,0,0,0); [PluxaMouse]::mouse_event(0x0004,0,0,0,0); Start-Sleep -Milliseconds 60; [PluxaMouse]::mouse_event(0x0002,0,0,0,0); [PluxaMouse]::mouse_event(0x0004,0,0,0,0);",
-        _ => "[PluxaMouse]::mouse_event(0x0002,0,0,0,0); [PluxaMouse]::mouse_event(0x0004,0,0,0,0);",
+#[cfg(windows)]
+mod win32 {
+    use anyhow::{anyhow, Result};
+    use data_encoding::BASE64;
+    use image::codecs::jpeg::JpegEncoder;
+    use image::imageops::FilterType;
+    use image::RgbImage;
+    use serde_json::{json, Value};
+    use std::ffi::OsStr;
+    use std::os::windows::ffi::OsStrExt;
+    use std::ptr;
+    use std::thread;
+    use std::time::Duration;
+    use windows_sys::Win32::Graphics::Gdi::{
+        BitBlt, CreateCompatibleBitmap, CreateCompatibleDC, DeleteDC, DeleteObject, GetDC,
+        GetDIBits, ReleaseDC, SelectObject, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, DIB_RGB_COLORS,
+        SRCCOPY,
+    };
+    use windows_sys::Win32::System::DataExchange::{
+        CloseClipboard, EmptyClipboard, GetClipboardData, OpenClipboard, SetClipboardData,
+    };
+    use windows_sys::Win32::System::Memory::{
+        GlobalAlloc, GlobalLock, GlobalUnlock, GMEM_MOVEABLE,
+    };
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
+        mouse_event, SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_KEYUP,
+        KEYEVENTF_UNICODE, MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP, MOUSEEVENTF_RIGHTDOWN,
+        MOUSEEVENTF_RIGHTUP, MOUSEEVENTF_WHEEL, VK_BACK, VK_CONTROL, VK_DELETE, VK_DOWN,
+        VK_ESCAPE, VK_F4, VK_LEFT, VK_LWIN, VK_MENU, VK_RETURN, VK_RIGHT, VK_TAB, VK_UP,
+    };
+    use windows_sys::Win32::UI::Shell::ShellExecuteW;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        GetSystemMetrics, SetCursorPos, SM_CXSCREEN, SM_CYSCREEN, SW_SHOWNORMAL,
     };
 
-    let script = format!(
-        r#"
-Add-Type -TypeDefinition 'using System; using System.Runtime.InteropServices; public class PluxaMouse {{ [DllImport("user32.dll")] public static extern bool SetCursorPos(int X, int Y); [DllImport("user32.dll")] public static extern void mouse_event(uint dwFlags, int dx, int dy, int dwData, int dwExtraInfo); }}'
-[PluxaMouse]::SetCursorPos({x}, {y}) | Out-Null
-Start-Sleep -Milliseconds 30
-{click_ops}
-"#
-    );
+    const CF_UNICODETEXT: u32 = 13;
 
-    run_ps(&script, 10).await?;
-    Ok(json!({ "ok": true, "action": "click", "x": x, "y": y, "button": button }))
-}
-
-async fn mouse_scroll(args: &Value) -> Result<Value> {
-    let delta = args
-        .get("delta")
-        .and_then(|v| v.as_i64())
-        .ok_or_else(|| anyhow!("Missing 'delta' parameter"))?;
-    let wheel_units = delta.clamp(-50, 50) * 120;
-
-    let move_cmd = match (
-        args.get("x").and_then(|v| v.as_i64()),
-        args.get("y").and_then(|v| v.as_i64()),
-    ) {
-        (Some(x), Some(y)) => format!("[PluxaMouse]::SetCursorPos({x}, {y}) | Out-Null;"),
-        _ => String::new(),
-    };
-
-    let script = format!(
-        r#"
-Add-Type -TypeDefinition 'using System; using System.Runtime.InteropServices; public class PluxaMouse {{ [DllImport("user32.dll")] public static extern bool SetCursorPos(int X, int Y); [DllImport("user32.dll")] public static extern void mouse_event(uint dwFlags, int dx, int dy, int dwData, int dwExtraInfo); }}'
-{move_cmd}
-[PluxaMouse]::mouse_event(0x0800, 0, 0, {wheel_units}, 0)
-"#
-    );
-
-    run_ps(&script, 10).await?;
-    Ok(json!({ "ok": true, "action": "scroll", "delta": delta }))
-}
-
-async fn keyboard_type(args: &Value) -> Result<Value> {
-    let text = args.get("text").and_then(|v| v.as_str()).unwrap_or("");
-    let key = args.get("key").and_then(|v| v.as_str()).unwrap_or("");
-
-    if text.is_empty() && key.is_empty() {
-        return Err(anyhow!("Provide either 'text' or 'key'"));
+    pub fn dispatch(tool: &str, args: &Value) -> Result<Value> {
+        match tool {
+            "screen" => capture_screen(args),
+            "click" => mouse_click(args),
+            "type" => keyboard_type(args),
+            "scroll" => mouse_scroll(args),
+            "open" => open_target(args),
+            "clip" => clipboard_op(args),
+            other => Err(anyhow!("Unknown desktop tool '{}'", other)),
+        }
     }
 
-    if !text.is_empty() {
-        let quoted = ps_single_quote(text);
-        // Copy text to clipboard and paste via Ctrl+V for fast, Unicode-safe typing
-        let script = format!(
-            r#"
-Add-Type -AssemblyName System.Windows.Forms
-Set-Clipboard -Value {quoted}
-Start-Sleep -Milliseconds 40
-[System.Windows.Forms.SendKeys]::SendWait('^v')
-"#
-        );
-        run_ps(&script, 10).await?;
-    }
+    fn capture_screen(args: &Value) -> Result<Value> {
+        let max_w = args
+            .get("width")
+            .and_then(|v| v.as_u64())
+            .unwrap_or(1280)
+            .clamp(320, 2560) as u32;
 
-    if !key.is_empty() {
-        let send_seq = match key.trim().to_lowercase().as_str() {
-            "enter" | "return" => "{ENTER}",
-            "tab" => "{TAB}",
-            "esc" | "escape" => "{ESC}",
-            "backspace" => "{BACKSPACE}",
-            "delete" | "del" => "{DELETE}",
-            "up" => "{UP}",
-            "down" => "{DOWN}",
-            "left" => "{LEFT}",
-            "right" => "{RIGHT}",
-            "ctrl+c" => "^c",
-            "ctrl+v" => "^v",
-            "ctrl+a" => "^a",
-            "ctrl+s" => "^s",
-            "ctrl+z" => "^z",
-            "ctrl+w" => "^w",
-            "ctrl+l" => "^l",
-            "alt+tab" => "%{TAB}",
-            "alt+f4" => "%{F4}",
-            "win" => "^{ESC}",
-            other => {
-                return Err(anyhow!("Unsupported key shortcut: '{}'", other));
+        unsafe {
+            let w = GetSystemMetrics(SM_CXSCREEN);
+            let h = GetSystemMetrics(SM_CYSCREEN);
+            if w <= 0 || h <= 0 {
+                return Err(anyhow!("Unable to query primary screen dimensions"));
             }
-        };
-        let script = format!(
-            r#"
-Add-Type -AssemblyName System.Windows.Forms
-[System.Windows.Forms.SendKeys]::SendWait('{send_seq}')
-"#
-        );
-        run_ps(&script, 10).await?;
+
+            let screen_dc = GetDC(ptr::null_mut());
+            if screen_dc.is_null() {
+                return Err(anyhow!("GetDC failed"));
+            }
+            let mem_dc = CreateCompatibleDC(screen_dc);
+            let bmp = CreateCompatibleBitmap(screen_dc, w, h);
+            let old = SelectObject(mem_dc, bmp);
+
+            let ok = BitBlt(mem_dc, 0, 0, w, h, screen_dc, 0, 0, SRCCOPY);
+            if ok == 0 {
+                SelectObject(mem_dc, old);
+                DeleteObject(bmp);
+                DeleteDC(mem_dc);
+                ReleaseDC(ptr::null_mut(), screen_dc);
+                return Err(anyhow!("BitBlt screen capture failed"));
+            }
+
+            let mut bmi = BITMAPINFO {
+                bmiHeader: BITMAPINFOHEADER {
+                    biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
+                    biWidth: w,
+                    biHeight: -h, // top-down DIB
+                    biPlanes: 1,
+                    biBitCount: 32,
+                    biCompression: BI_RGB,
+                    biSizeImage: 0,
+                    biXPelsPerMeter: 0,
+                    biYPelsPerMeter: 0,
+                    biClrUsed: 0,
+                    biClrImportant: 0,
+                },
+                bmiColors: [std::mem::zeroed(); 1],
+            };
+
+            let mut bgra = vec![0u8; (w as usize) * (h as usize) * 4];
+            let lines = GetDIBits(
+                mem_dc,
+                bmp,
+                0,
+                h as u32,
+                bgra.as_mut_ptr() as *mut _,
+                &mut bmi,
+                DIB_RGB_COLORS,
+            );
+
+            SelectObject(mem_dc, old);
+            DeleteObject(bmp);
+            DeleteDC(mem_dc);
+            ReleaseDC(ptr::null_mut(), screen_dc);
+
+            if lines == 0 {
+                return Err(anyhow!("GetDIBits failed"));
+            }
+
+            let mut rgb = Vec::with_capacity((w as usize) * (h as usize) * 3);
+            for px in bgra.chunks_exact(4) {
+                rgb.push(px[2]); // R
+                rgb.push(px[1]); // G
+                rgb.push(px[0]); // B
+            }
+
+            let img = RgbImage::from_raw(w as u32, h as u32, rgb)
+                .ok_or_else(|| anyhow!("Failed to construct RGB buffer"))?;
+
+            let (sw, sh, out_img) = if (w as u32) > max_w {
+                let target_h = ((h as f64) * (max_w as f64 / w as f64)).round().max(1.0) as u32;
+                let resized = image::imageops::resize(&img, max_w, target_h, FilterType::Triangle);
+                (max_w, target_h, resized)
+            } else {
+                (w as u32, h as u32, img)
+            };
+
+            let mut jpeg = Vec::with_capacity(64 * 1024);
+            let mut enc = JpegEncoder::new_with_quality(&mut jpeg, 72);
+            enc.encode(&out_img, sw, sh, image::ExtendedColorType::Rgb8)
+                .map_err(|e| anyhow!("JPEG encode failed: {}", e))?;
+
+            Ok(json!({
+                "width": w,
+                "height": h,
+                "scaled_width": sw,
+                "scaled_height": sh,
+                "mime_type": "image/jpeg",
+                "image_base64": BASE64.encode(&jpeg)
+            }))
+        }
     }
 
-    Ok(json!({ "ok": true, "action": "type", "typed_len": text.len(), "key": key }))
-}
+    fn mouse_click(args: &Value) -> Result<Value> {
+        let x = args
+            .get("x")
+            .and_then(|v| v.as_i64())
+            .ok_or_else(|| anyhow!("Missing 'x' coordinate"))? as i32;
+        let y = args
+            .get("y")
+            .and_then(|v| v.as_i64())
+            .ok_or_else(|| anyhow!("Missing 'y' coordinate"))? as i32;
+        let button = args
+            .get("button")
+            .and_then(|v| v.as_str())
+            .unwrap_or("left");
 
-async fn open_target(args: &Value) -> Result<Value> {
-    let target = args
-        .get("target")
-        .and_then(|v| v.as_str())
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .ok_or_else(|| anyhow!("Missing 'target' parameter"))?;
+        unsafe {
+            SetCursorPos(x, y);
+            thread::sleep(Duration::from_millis(20));
+            match button {
+                "right" => {
+                    mouse_event(MOUSEEVENTF_RIGHTDOWN, 0, 0, 0, 0);
+                    mouse_event(MOUSEEVENTF_RIGHTUP, 0, 0, 0, 0);
+                }
+                "double" => {
+                    mouse_event(MOUSEEVENTF_LEFTDOWN, 0, 0, 0, 0);
+                    mouse_event(MOUSEEVENTF_LEFTUP, 0, 0, 0, 0);
+                    thread::sleep(Duration::from_millis(55));
+                    mouse_event(MOUSEEVENTF_LEFTDOWN, 0, 0, 0, 0);
+                    mouse_event(MOUSEEVENTF_LEFTUP, 0, 0, 0, 0);
+                }
+                _ => {
+                    mouse_event(MOUSEEVENTF_LEFTDOWN, 0, 0, 0, 0);
+                    mouse_event(MOUSEEVENTF_LEFTUP, 0, 0, 0, 0);
+                }
+            }
+        }
+        Ok(json!({ "ok": true, "action": "click", "x": x, "y": y, "button": button }))
+    }
 
-    let quoted = ps_single_quote(target);
-    let script = format!("Start-Process -FilePath {quoted}");
-    run_ps(&script, 10).await?;
-    Ok(json!({ "ok": true, "action": "open", "target": target }))
-}
+    fn mouse_scroll(args: &Value) -> Result<Value> {
+        let delta = args
+            .get("delta")
+            .and_then(|v| v.as_i64())
+            .ok_or_else(|| anyhow!("Missing 'delta' parameter"))?;
+        let wheel_units = (delta.clamp(-50, 50) * 120) as i32;
 
-async fn clipboard_op(args: &Value) -> Result<Value> {
-    if let Some(text) = args.get("text").and_then(|v| v.as_str()) {
-        let quoted = ps_single_quote(text);
-        let script = format!("Set-Clipboard -Value {quoted}");
-        run_ps(&script, 8).await?;
-        Ok(json!({ "ok": true, "action": "clip_write", "length": text.len() }))
-    } else {
-        let content = run_ps("Get-Clipboard -Raw", 8).await?;
-        Ok(json!({ "ok": true, "action": "clip_read", "text": content }))
+        unsafe {
+            if let (Some(x), Some(y)) = (
+                args.get("x").and_then(|v| v.as_i64()),
+                args.get("y").and_then(|v| v.as_i64()),
+            ) {
+                SetCursorPos(x as i32, y as i32);
+            }
+            mouse_event(MOUSEEVENTF_WHEEL, 0, 0, wheel_units, 0);
+        }
+        Ok(json!({ "ok": true, "action": "scroll", "delta": delta }))
+    }
+
+    fn send_vk(vk: u16, up: bool) {
+        let input = INPUT {
+            r#type: INPUT_KEYBOARD,
+            Anonymous: INPUT_0 {
+                ki: KEYBDINPUT {
+                    wVk: vk,
+                    wScan: 0,
+                    dwFlags: if up { KEYEVENTF_KEYUP } else { 0 },
+                    time: 0,
+                    dwExtraInfo: 0,
+                },
+            },
+        };
+        unsafe {
+            SendInput(1, &input, std::mem::size_of::<INPUT>() as i32);
+        }
+    }
+
+    fn tap_vk(vk: u16) {
+        send_vk(vk, false);
+        send_vk(vk, true);
+    }
+
+    fn tap_combo(mod_vk: u16, key_vk: u16) {
+        send_vk(mod_vk, false);
+        send_vk(key_vk, false);
+        send_vk(key_vk, true);
+        send_vk(mod_vk, true);
+    }
+
+    fn type_unicode(text: &str) {
+        let mut inputs = Vec::new();
+        for unit in text.encode_utf16() {
+            inputs.push(INPUT {
+                r#type: INPUT_KEYBOARD,
+                Anonymous: INPUT_0 {
+                    ki: KEYBDINPUT {
+                        wVk: 0,
+                        wScan: unit,
+                        dwFlags: KEYEVENTF_UNICODE,
+                        time: 0,
+                        dwExtraInfo: 0,
+                    },
+                },
+            });
+            inputs.push(INPUT {
+                r#type: INPUT_KEYBOARD,
+                Anonymous: INPUT_0 {
+                    ki: KEYBDINPUT {
+                        wVk: 0,
+                        wScan: unit,
+                        dwFlags: KEYEVENTF_UNICODE | KEYEVENTF_KEYUP,
+                        time: 0,
+                        dwExtraInfo: 0,
+                    },
+                },
+            });
+        }
+        if !inputs.is_empty() {
+            unsafe {
+                SendInput(
+                    inputs.len() as u32,
+                    inputs.as_ptr(),
+                    std::mem::size_of::<INPUT>() as i32,
+                );
+            }
+        }
+    }
+
+    fn keyboard_type(args: &Value) -> Result<Value> {
+        let text = args.get("text").and_then(|v| v.as_str()).unwrap_or("");
+        let key = args.get("key").and_then(|v| v.as_str()).unwrap_or("");
+
+        if text.is_empty() && key.is_empty() {
+            return Err(anyhow!("Provide either 'text' or 'key'"));
+        }
+
+        if !text.is_empty() {
+            type_unicode(text);
+        }
+
+        if !key.is_empty() {
+            match key.trim().to_lowercase().as_str() {
+                "enter" | "return" => tap_vk(VK_RETURN),
+                "tab" => tap_vk(VK_TAB),
+                "esc" | "escape" => tap_vk(VK_ESCAPE),
+                "backspace" => tap_vk(VK_BACK),
+                "delete" | "del" => tap_vk(VK_DELETE),
+                "up" => tap_vk(VK_UP),
+                "down" => tap_vk(VK_DOWN),
+                "left" => tap_vk(VK_LEFT),
+                "right" => tap_vk(VK_RIGHT),
+                "ctrl+c" => tap_combo(VK_CONTROL, b'C' as u16),
+                "ctrl+v" => tap_combo(VK_CONTROL, b'V' as u16),
+                "ctrl+a" => tap_combo(VK_CONTROL, b'A' as u16),
+                "ctrl+s" => tap_combo(VK_CONTROL, b'S' as u16),
+                "ctrl+z" => tap_combo(VK_CONTROL, b'Z' as u16),
+                "ctrl+w" => tap_combo(VK_CONTROL, b'W' as u16),
+                "ctrl+l" => tap_combo(VK_CONTROL, b'L' as u16),
+                "alt+tab" => tap_combo(VK_MENU, VK_TAB),
+                "alt+f4" => tap_combo(VK_MENU, VK_F4),
+                "win" => tap_vk(VK_LWIN),
+                other => return Err(anyhow!("Unsupported key shortcut: '{}'", other)),
+            }
+        }
+
+        Ok(json!({ "ok": true, "action": "type", "typed_len": text.len(), "key": key }))
+    }
+
+    fn to_wide(s: &str) -> Vec<u16> {
+        OsStr::new(s).encode_wide().chain(std::iter::once(0)).collect()
+    }
+
+    fn open_target(args: &Value) -> Result<Value> {
+        let target = args
+            .get("target")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| anyhow!("Missing 'target' parameter"))?;
+
+        let op = to_wide("open");
+        let file = to_wide(target);
+        let res = unsafe {
+            ShellExecuteW(
+                ptr::null_mut(),
+                op.as_ptr(),
+                file.as_ptr(),
+                ptr::null(),
+                ptr::null(),
+                SW_SHOWNORMAL,
+            )
+        };
+        if (res as isize) <= 32 {
+            return Err(anyhow!("ShellExecuteW failed for '{}'", target));
+        }
+        Ok(json!({ "ok": true, "action": "open", "target": target }))
+    }
+
+    fn clipboard_op(args: &Value) -> Result<Value> {
+        if let Some(text) = args.get("text").and_then(|v| v.as_str()) {
+            let wide = to_wide(text);
+            let bytes = wide.len() * 2;
+            unsafe {
+                if OpenClipboard(ptr::null_mut()) == 0 {
+                    return Err(anyhow!("OpenClipboard failed"));
+                }
+                EmptyClipboard();
+                let hmem = GlobalAlloc(GMEM_MOVEABLE, bytes);
+                if hmem.is_null() {
+                    CloseClipboard();
+                    return Err(anyhow!("GlobalAlloc failed"));
+                }
+                let dst = GlobalLock(hmem) as *mut u16;
+                if !dst.is_null() {
+                    ptr::copy_nonoverlapping(wide.as_ptr(), dst, wide.len());
+                    GlobalUnlock(hmem);
+                }
+                SetClipboardData(CF_UNICODETEXT, hmem);
+                CloseClipboard();
+            }
+            Ok(json!({ "ok": true, "action": "clip_write", "length": text.len() }))
+        } else {
+            unsafe {
+                if OpenClipboard(ptr::null_mut()) == 0 {
+                    return Err(anyhow!("OpenClipboard failed"));
+                }
+                let handle = GetClipboardData(CF_UNICODETEXT);
+                let text = if handle.is_null() {
+                    String::new()
+                } else {
+                    let ptr = GlobalLock(handle) as *const u16;
+                    let s = if ptr.is_null() {
+                        String::new()
+                    } else {
+                        let mut len = 0usize;
+                        while *ptr.add(len) != 0 {
+                            len += 1;
+                        }
+                        String::from_utf16_lossy(std::slice::from_raw_parts(ptr, len))
+                    };
+                    GlobalUnlock(handle);
+                    s
+                };
+                CloseClipboard();
+                Ok(json!({ "ok": true, "action": "clip_read", "text": text }))
+            }
+        }
     }
 }
