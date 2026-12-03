@@ -212,6 +212,14 @@ impl Db {
             r#"CREATE INDEX IF NOT EXISTS device_jobs_queue ON device_jobs (created_at, id)
                WHERE status = 'queued'"#,
             r#"CREATE INDEX IF NOT EXISTS device_jobs_user ON device_jobs (user_id, created_at DESC)"#,
+            r#"CREATE TABLE IF NOT EXISTS pty_sessions (
+                id TEXT PRIMARY KEY,
+                user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                device_id TEXT NOT NULL,
+                created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+                closed_at TIMESTAMPTZ
+            )"#,
+            r#"CREATE INDEX IF NOT EXISTS pty_sessions_owner ON pty_sessions (user_id, device_id, created_at DESC)"#,
             r#"CREATE TABLE IF NOT EXISTS terminal_jobs (
                 id TEXT PRIMARY KEY,
                 user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
@@ -325,6 +333,39 @@ impl Db {
             WHERE user_id = $1 AND id = $2 AND status = 'queued'")
             .bind(user).bind(id).execute(&self.pool).await?;
         Ok(cancelled.rows_affected() == 1)
+    }
+
+    pub async fn reserve_pty(&self, id: &str, user: &str, device: &str) -> Result<bool> {
+        let mut tx = self.pool.begin().await?;
+        query("SELECT pg_advisory_xact_lock(hashtextextended($1, 19097))")
+            .bind(user).execute(&mut *tx).await?;
+        let count: i64 = query_scalar("SELECT COUNT(*) FROM pty_sessions
+           WHERE user_id = $1 AND closed_at IS NULL AND created_at > NOW() - INTERVAL '30 minutes'")
+            .bind(user).fetch_one(&mut *tx).await?;
+        if count >= 8 { return Ok(false); }
+        query("INSERT INTO pty_sessions (id, user_id, device_id) VALUES ($1, $2, $3)")
+            .bind(id).bind(user).bind(device).execute(&mut *tx).await?;
+        tx.commit().await?;
+        Ok(true)
+    }
+
+    pub async fn list_pty(&self, user: &str, device: &str) -> Result<Vec<String>> {
+        Ok(query_scalar("SELECT id FROM pty_sessions WHERE user_id = $1 AND device_id = $2
+            AND closed_at IS NULL AND created_at > NOW() - INTERVAL '30 minutes'
+            ORDER BY created_at DESC LIMIT 8")
+            .bind(user).bind(device).fetch_all(&self.pool).await?)
+    }
+
+    pub async fn owns_pty(&self, id: &str, user: &str, device: &str) -> Result<bool> {
+        Ok(query_scalar("SELECT EXISTS(SELECT 1 FROM pty_sessions WHERE id = $1 AND user_id = $2
+            AND device_id = $3 AND closed_at IS NULL AND created_at > NOW() - INTERVAL '30 minutes')")
+            .bind(id).bind(user).bind(device).fetch_one(&self.pool).await?)
+    }
+
+    pub async fn close_pty(&self, id: &str, user: &str) -> Result<()> {
+        query("UPDATE pty_sessions SET closed_at = NOW() WHERE id = $1 AND user_id = $2")
+            .bind(id).bind(user).execute(&self.pool).await?;
+        Ok(())
     }
 
     pub async fn begin_terminal_job(&self, id: &str, user: &str, device: &str) -> Result<bool> {

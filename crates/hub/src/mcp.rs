@@ -138,7 +138,7 @@ pub async fn mcp_handler(
             for dev in devices {
                 for mut t in dev.tools {
                     // Normalize legacy agent names to clean single-word names
-                    if !dev.mode.allows_tool(&t.name) {
+                    if t.name == "pty_session" || !dev.mode.allows_tool(&t.name) {
                         continue;
                     }
                     t.name = match t.name.as_str() {
@@ -209,6 +209,7 @@ async fn dispatch_tool(
 ) -> ToolResult {
     let started = Instant::now();
     match name {
+        "pty_session" => ToolResult::error("Interactive PTY sessions require a console login."),
         "devices" | "list_devices" => {
             let devices = state
                 .registry
@@ -227,7 +228,7 @@ async fn dispatch_tool(
                         "workspace": d.workspace,
                         "container": d.container,
                         "modules": d.modules,
-                        "tools": d.tools.iter().filter(|tool| d.mode.allows_tool(&tool.name)).map(|tool| &tool.name).collect::<Vec<_>>(),
+                        "tools": d.tools.iter().filter(|tool| tool.name != "pty_session" && d.mode.allows_tool(&tool.name)).map(|tool| &tool.name).collect::<Vec<_>>(),
                     })
                 })
                 .collect();

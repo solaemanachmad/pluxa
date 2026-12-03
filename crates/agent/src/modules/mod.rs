@@ -5,6 +5,8 @@ pub mod desktop;
 #[path = "desktop_x11.rs"]
 pub mod desktop;
 pub mod fs;
+#[cfg(target_os = "linux")]
+mod pty_linux;
 pub mod shell;
 
 use crate::guard::Guard;
@@ -42,11 +44,14 @@ impl ModuleHost {
             Arc::new(bridge::BridgeModule),
         ];
         #[cfg(target_os = "linux")]
-        let modules = if desktop::available() {
+        let modules = {
             let mut modules = modules;
-            modules.push(Arc::new(desktop::DesktopModule));
-            modules
-        } else {
+            if desktop::available() {
+                modules.push(Arc::new(desktop::DesktopModule));
+            }
+            if pty_linux::enabled() {
+                modules.push(Arc::new(pty_linux::PtyModule::default()));
+            }
             modules
         };
         Self { modules }

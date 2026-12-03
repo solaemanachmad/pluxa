@@ -8,6 +8,7 @@ mod mail;
 mod mcp;
 mod oauth;
 mod portal;
+mod pty;
 mod registry;
 mod relay;
 mod shield;
@@ -117,6 +118,11 @@ async fn main() -> anyhow::Result<()> {
             get(artifacts::download).put(artifacts::append),
         )
         .route("/api/artifacts/:id/finalize", post(artifacts::finish))
+        .route(
+            "/api/pty/:device/sessions",
+            get(pty::list).post(pty::create),
+        )
+        .route("/api/pty/:device/sessions/:id", post(pty::control))
         .route("/api/jobs", get(jobs::list).post(jobs::submit))
         .route("/api/jobs/:id/cancel", post(jobs::cancel))
         .route(

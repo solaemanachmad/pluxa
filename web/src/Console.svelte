@@ -1,5 +1,6 @@
 <script>
   import { onMount } from 'svelte';
+  import InteractiveTerminal from './InteractiveTerminal.svelte';
   import Artifacts from './Artifacts.svelte';
   import DeviceJobs from './DeviceJobs.svelte';
   import PluxaLogo from './PluxaLogo.svelte';
@@ -2028,6 +2029,10 @@
             {/key}
           {:else if inspectorTab === 'shell' && selectedDevice.mode !== 'full'}
             <div class="term-welcome">Terminal access requires Full mode.</div>
+          {:else if inspectorTab === 'shell' && selectedDevice.modules?.includes('pty-systemd-v1')}
+            {#key selectedDevice.device_id}
+              <InteractiveTerminal token={sessionToken} device={selectedDevice.device_id} />
+            {/key}
           {:else if inspectorTab === 'shell'}
             <details class="term-welcome">
               <summary>Recent terminal jobs</summary>

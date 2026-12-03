@@ -24,7 +24,7 @@ impl AccessMode {
 
     pub fn allows_tool(&self, tool: &str) -> bool {
         match tool {
-            "run" | "shell_exec" => self.allows_shell(),
+            "run" | "shell_exec" | "pty_session" => self.allows_shell(),
             "write" | "fs_write" => self.allows_write(),
             "screen" | "click" | "type" | "scroll" | "open" | "clip" | "desktop_windows"
             | "desktop_focus" => *self == Self::Full,
