@@ -17,10 +17,15 @@ futures = "0.3"
 reqwest = { version = "0.12", features = ["json", "native-tls"] }
 async-trait = "0.1"
 data-encoding = "2.6"
+cap-std = "4.0.3"
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.59", features = [
   "Win32_Foundation",
+  "Win32_Storage_FileSystem",
   "Win32_Graphics_Gdi",
   "Win32_UI_WindowsAndMessaging",
   "Win32_UI_Input_KeyboardAndMouse",

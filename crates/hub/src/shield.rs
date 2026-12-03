@@ -53,6 +53,13 @@ impl RateLimit {
         let now = Instant::now();
         let cutoff = now - Duration::from_secs(window_secs);
         let mut map = self.buckets.lock().await;
+        map.retain(|_, entries| {
+            entries.retain(|&ts| ts > cutoff);
+            !entries.is_empty()
+        });
+        if !map.contains_key(key) && map.len() >= 10_000 {
+            return false;
+        }
         let list = map.entry(key.to_string()).or_default();
         list.retain(|&ts| ts > cutoff);
         if list.len() >= max_req {
@@ -65,19 +72,27 @@ impl RateLimit {
 
 /// Extracts client IP from reverse proxy headers (Caddy sets X-Forwarded-For).
 pub fn client_ip(req: &Request) -> String {
+    let trusted = std::env::var("PLUXA_TRUSTED_PROXY").ok().and_then(|value| value.parse::<std::net::IpAddr>().ok());
+    client_ip_with_proxy(req, trusted)
+}
+
+fn client_ip_with_proxy(req: &Request, trusted: Option<std::net::IpAddr>) -> String {
+    let peer = req.extensions().get::<axum::extract::ConnectInfo<std::net::SocketAddr>>().map(|info| info.0.ip());
+    if peer.is_some() && peer == trusted {
     if let Some(xff) = req
         .headers()
         .get("x-forwarded-for")
         .and_then(|v| v.to_str().ok())
     {
-        if let Some(first) = xff.split(',').next() {
+        if let Some(first) = xff.split(',').next_back() {
             let trimmed = first.trim();
-            if !trimmed.is_empty() {
-                return trimmed.to_string();
+            if let Ok(ip) = trimmed.parse::<std::net::IpAddr>() {
+                return ip.to_string();
             }
         }
     }
-    "local".to_string()
+    }
+    peer.map(|ip| ip.to_string()).unwrap_or_else(|| "unknown".to_string())
 }
 
 /// Middleware enforcing OWASP security headers on every response (OWASP A03 / A05).
@@ -139,4 +154,44 @@ pub async fn throttle(
     }
 
     next.run(req).await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[tokio::test]
+    async fn rate_limit_rejects_excess_requests() {
+        let limiter = RateLimit::new();
+        assert!(limiter.allow("test", 2, 60).await);
+        assert!(limiter.allow("test", 2, 60).await);
+        assert!(!limiter.allow("test", 2, 60).await);
+        assert!(limiter.allow("other", 2, 60).await);
+    }
+    #[tokio::test]
+    async fn expired_buckets_are_removed() {
+        let limiter = RateLimit::new();
+        limiter.buckets.lock().await.insert("old".into(), vec![Instant::now() - Duration::from_secs(120)]);
+        assert!(limiter.allow("new", 2, 60).await);
+        assert!(!limiter.buckets.lock().await.contains_key("old"));
+    }
+}
+
+#[cfg(test)]
+mod proxy_tests {
+    use super::*;
+    fn request() -> Request {
+        let mut req = Request::new(axum::body::Body::empty());
+        req.extensions_mut().insert(axum::extract::ConnectInfo("192.0.2.1:1234".parse::<std::net::SocketAddr>().unwrap()));
+        req.headers_mut().insert("x-forwarded-for", HeaderValue::from_static("203.0.113.5, 198.51.100.7"));
+        req
+    }
+    #[test]
+    fn untrusted_forwarded_header_is_ignored() {
+        assert_eq!(client_ip_with_proxy(&request(), None), "192.0.2.1");
+        assert_eq!(client_ip_with_proxy(&request(), Some("192.0.2.2".parse().unwrap())), "192.0.2.1");
+    }
+    #[test]
+    fn trusted_proxy_uses_nearest_forwarded_address() {
+        assert_eq!(client_ip_with_proxy(&request(), Some("192.0.2.1".parse().unwrap())), "198.51.100.7");
+    }
 }

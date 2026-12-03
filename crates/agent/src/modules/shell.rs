@@ -78,6 +78,8 @@ impl Module for ShellModule {
                 };
 
                 cmd.current_dir(&cwd)
+                    .kill_on_drop(true)
+                    .stdin(Stdio::null())
                     .stdout(Stdio::piped())
                     .stderr(Stdio::piped());
 

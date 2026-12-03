@@ -21,6 +21,8 @@ pub struct PairSession {
     pub device_id: String,
     pub os: String,
     pub mode: AccessMode,
+    #[serde(skip)]
+    pub claim_secret: String,
     pub approved: bool,
     pub issued_token: Option<String>,
     #[serde(skip_serializing)]
@@ -63,13 +65,19 @@ impl PairStore {
         let mut map = self.sessions.write().await;
         map.retain(|_, s| s.expires_at > now);
 
-        let raw = Uuid::new_v4().simple().to_string().to_uppercase();
-        let code = format!("PLX-{}", &raw[..4]);
+        let code = loop {
+            let raw = Uuid::new_v4().simple().to_string().to_uppercase();
+            let candidate = format!("PLX-{}", &raw[..12]);
+            if !map.contains_key(&candidate) {
+                break candidate;
+            }
+        };
         let session = PairSession {
             code: code.clone(),
             device_id,
             os,
             mode,
+            claim_secret: Uuid::new_v4().simple().to_string(),
             approved: false,
             issued_token: None,
             expires_at: now + Duration::minutes(5),
@@ -92,7 +100,10 @@ impl PairStore {
         let Some(session) = sessions.get_mut(&key) else {
             return Ok(None);
         };
-        if !session.approved {
+        if session.approved {
+            return Ok(None);
+        }
+        {
             let token = format!("plx_{}", Uuid::new_v4().simple());
             db.save_device(
                 &token,
@@ -109,28 +120,20 @@ impl PairStore {
     }
 
     /// One-time claim: once approved and retrieved by the agent, the token is cleared from RAM.
-    pub async fn poll_code(&self, code: &str) -> Option<PairSession> {
+    pub async fn poll_code(&self, code: &str, claim_secret: &str) -> Option<PairSession> {
         let now = Utc::now();
         let key = code.trim().to_uppercase();
         let mut sessions = self.sessions.write().await;
         sessions.retain(|_, s| s.expires_at > now);
 
         let session = sessions.get(&key)?.clone();
+        if !constant_eq(claim_secret, &session.claim_secret) {
+            return None;
+        }
         if session.approved {
             sessions.remove(&key);
         }
         Some(session)
-    }
-
-    pub async fn list_pending(&self) -> Vec<PairSession> {
-        let now = Utc::now();
-        self.sessions
-            .read()
-            .await
-            .values()
-            .filter(|s| !s.approved && s.expires_at > now)
-            .cloned()
-            .collect()
     }
 }
 
@@ -181,9 +184,26 @@ pub async fn resolve_principal(
     db: &Db,
     master_token: &str,
 ) -> Option<AuthPrincipal> {
+    resolve_session(headers, db, master_token, false).await
+}
+
+pub async fn resolve_mcp_principal(
+    headers: &HeaderMap,
+    db: &Db,
+    master_token: &str,
+) -> Option<AuthPrincipal> {
+    resolve_session(headers, db, master_token, true).await
+}
+
+async fn resolve_session(
+    headers: &HeaderMap,
+    db: &Db,
+    master_token: &str,
+    allow_oauth: bool,
+) -> Option<AuthPrincipal> {
     let token = extract_bearer(headers)?;
 
-    if let Ok(Some(user)) = db.verify_session(&token).await {
+    if let Ok(Some(user)) = db.verify_session(&token, allow_oauth).await {
         return Some(principal_from_user(user));
     }
 
@@ -215,12 +235,64 @@ pub fn principal_from_user(u: User) -> AuthPrincipal {
     }
 }
 
-pub async fn verify_agent_token(token: &str, db: &Db, master_token: &str) -> Option<String> {
+pub async fn verify_agent_token(
+    token: &str,
+    device_id: &str,
+    mode: AccessMode,
+    db: &Db,
+    master_token: &str,
+) -> Option<String> {
     if !master_token.is_empty() && constant_eq(token, master_token) {
         return Some("system".to_string());
     }
-    if let Ok(Some((user_id, _device_id))) = db.verify_device_token(token).await {
-        return Some(user_id);
+    if let Ok(Some((user_id, bound_device, bound_mode))) = db.verify_device_token(token).await {
+        if bound_device == device_id && bound_mode == mode.as_str() {
+            return Some(user_id);
+        }
     }
     None
+}
+
+#[cfg(test)]
+mod pairing_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn pairing_codes_are_unique_and_well_formed() {
+        let store = PairStore::new();
+        let mut codes = std::collections::HashSet::new();
+        for i in 0..128 {
+            let session = store
+                .create_pair_code(format!("test-{i}"), "linux".into(), AccessMode::Readonly)
+                .await;
+            assert_eq!(session.code.len(), 16);
+            assert!(session.code.starts_with("PLX-"));
+            assert!(session.code[4..].chars().all(|c| c.is_ascii_hexdigit()));
+            assert!(codes.insert(session.code));
+        }
+    }
+
+    #[tokio::test]
+    async fn approved_pairing_can_only_be_claimed_once() {
+        let store = PairStore::new();
+        let session = store
+            .create_pair_code("test".into(), "linux".into(), AccessMode::Readonly)
+            .await;
+        store
+            .sessions
+            .write()
+            .await
+            .get_mut(&session.code)
+            .unwrap()
+            .approved = true;
+        assert!(store.poll_code(&session.code, "wrong").await.is_none());
+        assert!(store
+            .poll_code(&session.code, &session.claim_secret)
+            .await
+            .is_some());
+        assert!(store
+            .poll_code(&session.code, &session.claim_secret)
+            .await
+            .is_none());
+    }
 }

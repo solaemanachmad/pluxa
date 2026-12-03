@@ -43,7 +43,7 @@ pub async fn mcp_handler(
     Json(req): Json<JsonRpcRequest>,
 ) -> impl IntoResponse {
     let Some(principal) =
-        auth::resolve_principal(&headers, &state.db, &state.config.master_token).await
+        auth::resolve_mcp_principal(&headers, &state.db, &state.config.master_token).await
     else {
         let challenge = format!(
             "Bearer resource_metadata=\"{}/.well-known/oauth-protected-resource\"",

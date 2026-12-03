@@ -17,7 +17,6 @@
   let researchUrl = $state('https://research.pluxa.tech');
   let devices = $state([]);
   let pairedDevices = $state([]);
-  let pendingPairs = $state([]);
 
   function applyTheme(next) {
     theme = next;
@@ -54,14 +53,12 @@
         currentUser = j.user || null;
         devices = j.online_devices || [];
         pairedDevices = j.paired_devices || [];
-        pendingPairs = j.pending_pairs || [];
         return true;
       } else {
         authenticated = false;
         currentUser = null;
         devices = [];
         pairedDevices = [];
-        pendingPairs = [];
         return false;
       }
     } catch {
@@ -91,7 +88,6 @@
     currentUser = null;
     devices = [];
     pairedDevices = [];
-    pendingPairs = [];
     localStorage.removeItem('pluxa_session');
     navigate('/login');
   }
@@ -135,7 +131,6 @@
     {researchUrl}
     {devices}
     {pairedDevices}
-    {pendingPairs}
     {refreshStatus}
     {onSignOut}
     {navigate}

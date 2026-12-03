@@ -27,14 +27,21 @@ fn is_running_in_container() -> bool {
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
     tracing_subscriber::fmt()
-        .with_env_filter(
-            std::env::var("RUST_LOG").unwrap_or_else(|_| "agent=info".to_string()),
-        )
+        .with_env_filter(std::env::var("RUST_LOG").unwrap_or_else(|_| "agent=info".to_string()))
         .init();
 
     let args = Cli::parse();
     let hostname = detect_hostname();
     let device_id = args.name.unwrap_or_else(|| hostname.to_lowercase());
+    anyhow::ensure!(
+        !device_id.is_empty()
+            && device_id.len() <= 128
+            && device_id
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
+            && !device_id.ends_with('.'),
+        "Device ID must use letters, numbers, hyphens, underscores, or internal dots"
+    );
     let os = std::env::consts::OS.to_string();
     let arch = std::env::consts::ARCH.to_string();
 

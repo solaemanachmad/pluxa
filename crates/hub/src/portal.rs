@@ -177,8 +177,9 @@ pub async fn register_user(
         }
     };
 
-    let user = match state.db.create_user(&email, &hash).await {
-        Ok(u) => u,
+    let user = match state.db.create_user(&email, &hash, state.config.open_signup).await {
+        Ok(Some(user)) => user,
+        Ok(None) => return (StatusCode::FORBIDDEN, Json(json!({ "ok": false, "error": "Public registration is disabled." }))),
         Err(_) => {
             return (
                 StatusCode::CONFLICT,
@@ -223,7 +224,10 @@ pub async fn register_user(
     }
 
     // Fallback when RESEND_API_KEY is not configured yet
-    let _ = state.db.mark_email_verified(&user.id).await;
+    if let Err(error) = state.db.mark_email_verified(&user.id).await {
+        tracing::error!(%error, "Could not verify initial account");
+        return (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "ok": false, "error": "Account verification failed." })));
+    }
     match state.db.create_session(&user.id, "web", 30).await {
         Ok(token) => (
             StatusCode::CREATED,
@@ -645,6 +649,7 @@ pub async fn request_pair(
     Json(json!({
         "ok": true,
         "code": session.code,
+        "claim_secret": session.claim_secret,
         "approve_url": format!("{}/", state.config.public_url),
     }))
 }
@@ -653,8 +658,10 @@ pub async fn request_pair(
 pub async fn poll_pair(
     State(state): State<AppState>,
     Path(code): Path<String>,
+    headers: HeaderMap,
 ) -> impl IntoResponse {
-    match state.pairs.poll_code(&code).await {
+    let claim_secret = headers.get("x-pluxa-pair-claim").and_then(|value| value.to_str().ok()).unwrap_or_default();
+    match state.pairs.poll_code(&code, claim_secret).await {
         Some(s) => (
             StatusCode::OK,
             Json(json!({
@@ -727,11 +734,16 @@ pub async fn revoke_device(
 
     match state
         .db
-        .revoke_device(&principal.user_id, &req.device_id, principal.is_admin())
+        .revoke_device(&principal.user_id, &req.device_id, false)
         .await
     {
-        Ok(_) => {
-            state.registry.unregister(&req.device_id).await;
+        Ok(updated) => {
+            let disconnected = state.registry
+                .unregister_for(&req.device_id, &principal.user_id, principal.is_admin())
+                .await;
+            if updated == 0 && !disconnected {
+                return (StatusCode::NOT_FOUND, Json(json!({ "ok": false, "error": "Device not found or access denied." })));
+            }
             (
                 StatusCode::OK,
                 Json(json!({ "ok": true, "revoked": req.device_id })),
@@ -769,7 +781,7 @@ pub async fn rename_device(
 
     let db_updated = state
         .db
-        .rename_device(&principal.user_id, &req.device_id, clean, principal.is_admin())
+        .rename_device(&principal.user_id, &req.device_id, clean, false)
         .await
         .unwrap_or(0);
     let live_updated = state
@@ -995,10 +1007,9 @@ pub async fn status_api(
         .await;
     let paired = state
         .db
-        .list_paired_devices(&principal.user_id, principal.is_admin())
+        .list_paired_devices(&principal.user_id, false)
         .await
         .unwrap_or_default();
-    let pending = state.pairs.list_pending().await;
 
     (
         StatusCode::OK,
@@ -1013,7 +1024,6 @@ pub async fn status_api(
             "research_url": state.config.research_url,
             "online_devices": devices,
             "paired_devices": paired,
-            "pending_pairs": pending,
         })),
     )
 }

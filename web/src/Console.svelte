@@ -12,7 +12,6 @@
     researchUrl,
     devices,
     pairedDevices,
-    pendingPairs,
     refreshStatus,
     onSignOut,
     navigate
@@ -920,7 +919,7 @@
   async function runQuickShell(e) {
     if (e) e.preventDefault();
     const cmd = quickCmd.trim();
-    if (!selectedDevice || !cmd || quickShellLoading) return;
+    if (selectedDevice?.mode !== 'full' || !cmd || quickShellLoading) return;
 
     if (cmd.toLowerCase() === 'clear' || cmd.toLowerCase() === 'cls') {
       termLines = [];
@@ -971,7 +970,7 @@
   async function approveDevice(codeOverride) {
     const code = (codeOverride || pairCode).trim();
     if (!code) {
-      pairNotice = 'Enter a PLX-XXXX pairing code.';
+      pairNotice = 'Enter a PLX-XXXXXXXXXXXX pairing code.';
       return;
     }
     const r = await fetch('/api/pair/approve', {
@@ -1429,11 +1428,6 @@
             <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><line x1="12" y1="8" x2="12" y2="16"/><line x1="8" y1="12" x2="16" y2="12"/></svg>
             {#if !sidebarCollapsed}<span>Enroll</span>{/if}
           </span>
-          {#if !sidebarCollapsed && pendingPairs.length > 0}
-            <span class="badge amber">{pendingPairs.length}</span>
-          {:else if sidebarCollapsed && pendingPairs.length > 0}
-            <span class="dot-amber"></span>
-          {/if}
         </button>
 
         <button class="side-item" class:active={activeTab === 'console'} onclick={() => (activeTab = 'console')} title="Console">
@@ -1930,6 +1924,8 @@
               </table>
             </div>
           {/if}
+          {:else if inspectorTab === 'shell' && selectedDevice.mode !== 'full'}
+            <div class="term-welcome">Terminal access requires Full mode.</div>
           {:else if inspectorTab === 'shell'}
             <div class="ws-term-wrap">
               <div class="term-live ws-term" bind:this={termBodyEl} role="presentation" onclick={() => termInputEl?.focus()}>
@@ -2181,42 +2177,16 @@
                 <span class="step-num">2</span>
                 <h2>Approve Pairing</h2>
               </div>
-              {#if pendingPairs.length > 0}
-                <span class="badge amber">{pendingPairs.length} pending</span>
-              {/if}
             </div>
             <div class="card-body">
               <div style="display:flex;gap:8px">
-                <input class="input mono" type="text" bind:value={pairCode} placeholder="PLX-XXXX" />
+                <input class="input mono" type="text" bind:value={pairCode} placeholder="PLX-XXXXXXXXXXXX" />
                 <button class="btn btn-primary" onclick={() => approveDevice()}>Approve</button>
               </div>
               {#if pairNotice}
                 <p style="color:var(--emerald);font-size:12.5px;margin:10px 0 0">{pairNotice}</p>
               {/if}
 
-              {#if pendingPairs.length > 0}
-                <div style="margin-top:14px;border-top:1px solid var(--border);padding-top:10px">
-                  {#each pendingPairs as p (p.code)}
-                    <div class="pending-row">
-                      <div>
-                        <strong>{p.device_id}</strong>
-                        <span class="badge" style="margin-left:8px">{p.code}</span>
-                        <span class="badge" style="margin-left:6px">{p.os} · {modeLabel(p.mode)}</span>
-                      </div>
-                      <div style="display:flex;align-items:center;gap:6px">
-                        <button
-                          class="icon-btn"
-                          onclick={() => openQrModal(`Pair ${p.device_id}`, `${baseUrl}/console?pair=${encodeURIComponent(p.code)}`)}
-                          title="Show QR to approve from phone"
-                        >
-                          <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="7" height="7"/><rect x="14" y="3" width="7" height="7"/><rect x="3" y="14" width="7" height="7"/><path d="M14 14h3v3h-3zM18 18h3v3h-3z"/></svg>
-                        </button>
-                        <button class="btn btn-sm btn-emerald" onclick={() => approveDevice(p.code)}>Approve</button>
-                      </div>
-                    </div>
-                  {/each}
-                </div>
-              {/if}
             </div>
           </div>
         </div>
