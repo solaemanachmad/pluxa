@@ -67,7 +67,11 @@ async fn main() -> anyhow::Result<()> {
         workspace: guard.workspace.display().to_string(),
         container: is_running_in_container(),
         modules: host.module_names(),
-        tools: host.all_tools(),
+        tools: host
+            .all_tools()
+            .into_iter()
+            .filter(|tool| guard.mode.allows_tool(&tool.name))
+            .collect(),
     };
 
     let mut explicit_token = args.token.clone();

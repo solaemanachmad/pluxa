@@ -49,6 +49,7 @@ impl Guard {
         Ok(())
     }
 
+    #[cfg(any(windows, test))]
     pub fn ensure_full_allowed(&self) -> Result<()> {
         if self.mode != AccessMode::Full {
             return Err(anyhow!(

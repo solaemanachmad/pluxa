@@ -1,4 +1,5 @@
 pub mod bridge;
+#[cfg(windows)]
 pub mod desktop;
 pub mod fs;
 pub mod shell;
@@ -34,6 +35,7 @@ impl ModuleHost {
             modules: vec![
                 Arc::new(fs::FsModule),
                 Arc::new(shell::ShellModule),
+                #[cfg(windows)]
                 Arc::new(desktop::DesktopModule),
                 Arc::new(bridge::BridgeModule),
             ],

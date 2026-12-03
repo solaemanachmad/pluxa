@@ -16,6 +16,26 @@ impl Module for DesktopModule {
     fn tools(&self) -> Vec<ToolSpec> {
         vec![
             ToolSpec {
+                name: "desktop_windows".into(),
+                description: "List visible top-level windows on the current Windows desktop.".into(),
+                input_schema: json!({ "type": "object", "properties": { "device": { "type": "string" } } }),
+                annotations: None,
+            },
+            ToolSpec {
+                name: "desktop_focus".into(),
+                description: "Bring a visible window to the foreground, subject to Windows focus rules.".into(),
+                input_schema: json!({
+                    "type": "object",
+                    "properties": {
+                        "device": { "type": "string" },
+                        "window_id": { "type": "string" },
+                        "process_id": { "type": "integer", "minimum": 1 }
+                    },
+                    "required": ["window_id", "process_id"]
+                }),
+                annotations: None,
+            },
+            ToolSpec {
                 name: "screen".to_string(),
                 description: "Capture a compressed JPEG screenshot of the primary display (requires full mode).".to_string(),
                 input_schema: json!({
@@ -133,6 +153,7 @@ mod win32 {
     use std::ptr;
     use std::thread;
     use std::time::Duration;
+    use windows_sys::Win32::Foundation::{BOOL, HWND, LPARAM, RECT};
     use windows_sys::Win32::Graphics::Gdi::{
         BitBlt, CreateCompatibleBitmap, CreateCompatibleDC, DeleteDC, DeleteObject, GetDC,
         GetDIBits, ReleaseDC, SelectObject, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, DIB_RGB_COLORS,
@@ -147,18 +168,22 @@ mod win32 {
     use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
         mouse_event, SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_KEYUP,
         KEYEVENTF_UNICODE, MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP, MOUSEEVENTF_RIGHTDOWN,
-        MOUSEEVENTF_RIGHTUP, MOUSEEVENTF_WHEEL, VK_BACK, VK_CONTROL, VK_DELETE, VK_DOWN,
-        VK_ESCAPE, VK_F4, VK_LEFT, VK_LWIN, VK_MENU, VK_RETURN, VK_RIGHT, VK_TAB, VK_UP,
+        MOUSEEVENTF_RIGHTUP, MOUSEEVENTF_WHEEL, VK_BACK, VK_CONTROL, VK_DELETE, VK_DOWN, VK_ESCAPE,
+        VK_F4, VK_LEFT, VK_LWIN, VK_MENU, VK_RETURN, VK_RIGHT, VK_TAB, VK_UP,
     };
     use windows_sys::Win32::UI::Shell::ShellExecuteW;
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        GetSystemMetrics, SetCursorPos, SM_CXSCREEN, SM_CYSCREEN, SW_SHOWNORMAL,
+        EnumWindows, GetSystemMetrics, GetWindowRect, GetWindowTextW, GetWindowThreadProcessId,
+        IsWindowVisible, SetCursorPos, SetForegroundWindow, SM_CXSCREEN, SM_CYSCREEN,
+        SW_SHOWNORMAL,
     };
 
     const CF_UNICODETEXT: u32 = 13;
 
     pub fn dispatch(tool: &str, args: &Value) -> Result<Value> {
         match tool {
+            "desktop_windows" => list_windows(),
+            "desktop_focus" => focus_window(args),
             "screen" => capture_screen(args),
             "click" => mouse_click(args),
             "type" => keyboard_type(args),
@@ -167,6 +192,83 @@ mod win32 {
             "clip" => clipboard_op(args),
             other => Err(anyhow!("Unknown desktop tool '{}'", other)),
         }
+    }
+
+    const MAX_WINDOWS: usize = 256;
+
+    fn list_windows() -> Result<Value> {
+        let mut handles = Vec::<usize>::new();
+        unsafe extern "system" fn collect(handle: HWND, context: LPARAM) -> BOOL {
+            // EnumWindows invokes this callback synchronously with our live vector.
+            let windows = unsafe { &mut *(context as *mut Vec<usize>) };
+            if windows.len() == MAX_WINDOWS {
+                return 0;
+            }
+            if unsafe { IsWindowVisible(handle) } != 0 {
+                windows.push(handle as usize);
+            }
+            1
+        }
+        let success = unsafe { EnumWindows(Some(collect), &mut handles as *mut _ as LPARAM) };
+        let truncated = handles.len() == MAX_WINDOWS;
+        anyhow::ensure!(
+            success != 0 || truncated,
+            "Could not enumerate desktop windows"
+        );
+
+        let windows: Vec<Value> = handles
+            .into_iter()
+            .filter_map(|id| {
+                let handle = id as HWND;
+                let mut title = [0u16; 512];
+                let mut process_id = 0;
+                let mut bounds = RECT {
+                    left: 0,
+                    top: 0,
+                    right: 0,
+                    bottom: 0,
+                };
+                let len = unsafe { GetWindowTextW(handle, title.as_mut_ptr(), title.len() as i32) };
+                unsafe { GetWindowThreadProcessId(handle, &mut process_id) };
+                if len == 0 || process_id == 0 || unsafe { GetWindowRect(handle, &mut bounds) } == 0
+                {
+                    return None;
+                }
+                Some(json!({
+                    "window_id": format!("{id:x}"),
+                    "process_id": process_id,
+                    "title": String::from_utf16_lossy(&title[..len as usize]),
+                    "bounds": { "left": bounds.left, "top": bounds.top,
+                                "right": bounds.right, "bottom": bounds.bottom }
+                }))
+            })
+            .collect();
+        Ok(json!({ "windows": windows, "truncated": truncated }))
+    }
+
+    fn focus_window(args: &Value) -> Result<Value> {
+        let window_id = args
+            .get("window_id")
+            .and_then(Value::as_str)
+            .ok_or_else(|| anyhow!("Window ID is required"))?;
+        let process_id = args
+            .get("process_id")
+            .and_then(Value::as_u64)
+            .and_then(|id| u32::try_from(id).ok())
+            .filter(|id| *id != 0)
+            .ok_or_else(|| anyhow!("Valid process ID is required"))?;
+        let handle = usize::from_str_radix(window_id, 16)? as HWND;
+        let mut actual_process = 0;
+        unsafe { GetWindowThreadProcessId(handle, &mut actual_process) };
+        anyhow::ensure!(
+            actual_process == process_id && unsafe { IsWindowVisible(handle) } != 0,
+            "Window is no longer visible or its identity changed"
+        );
+        anyhow::ensure!(
+            unsafe { SetForegroundWindow(handle) } != 0,
+            "Windows did not allow this window to acquire focus"
+        );
+        Ok(json!({ "focused": true, "window_id": window_id, "process_id": process_id }))
     }
 
     fn capture_screen(args: &Value) -> Result<Value> {
@@ -438,7 +540,10 @@ mod win32 {
     }
 
     fn to_wide(s: &str) -> Vec<u16> {
-        OsStr::new(s).encode_wide().chain(std::iter::once(0)).collect()
+        OsStr::new(s)
+            .encode_wide()
+            .chain(std::iter::once(0))
+            .collect()
     }
 
     fn open_target(args: &Value) -> Result<Value> {

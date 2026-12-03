@@ -22,6 +22,16 @@ impl AccessMode {
         matches!(self, AccessMode::Full)
     }
 
+    pub fn allows_tool(&self, tool: &str) -> bool {
+        match tool {
+            "run" | "shell_exec" => self.allows_shell(),
+            "write" | "fs_write" => self.allows_write(),
+            "screen" | "click" | "type" | "scroll" | "open" | "clip" | "desktop_windows"
+            | "desktop_focus" => *self == Self::Full,
+            _ => true,
+        }
+    }
+
     pub fn as_str(&self) -> &'static str {
         match self {
             AccessMode::Readonly => "readonly",

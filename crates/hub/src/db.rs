@@ -78,6 +78,41 @@ pub struct OAuthCodeRecord {
     pub expires_at: DateTime<Utc>,
 }
 
+#[derive(Serialize)]
+pub struct TerminalJob {
+    id: String,
+    status: String,
+    exit_code: Option<i32>,
+    started_at: DateTime<Utc>,
+    finished_at: Option<DateTime<Utc>>,
+}
+
+#[derive(Serialize)]
+pub struct DeviceJob {
+    pub id: String,
+    #[serde(skip)]
+    pub user_id: String,
+    pub device_id: String,
+    pub status: String,
+    pub created_at: DateTime<Utc>,
+    pub finished_at: Option<DateTime<Utc>>,
+    pub result: Option<Value>,
+}
+
+impl DeviceJob {
+    fn from_row(row: PgRow) -> Self {
+        Self {
+            id: row.get("id"),
+            user_id: row.get("user_id"),
+            device_id: row.get("device_id"),
+            status: row.get("status"),
+            created_at: row.get("created_at"),
+            finished_at: row.get("finished_at"),
+            result: row.get("result"),
+        }
+    }
+}
+
 #[derive(Clone)]
 pub struct Db {
     pool: PgPool,
@@ -136,6 +171,35 @@ impl Db {
                 code_challenge_method TEXT NOT NULL DEFAULT 'S256',
                 expires_at TIMESTAMPTZ NOT NULL
             )"#,
+            r#"CREATE TABLE IF NOT EXISTS device_jobs (
+                id TEXT PRIMARY KEY,
+                user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                device_id TEXT NOT NULL,
+                idempotency_key TEXT NOT NULL,
+                status TEXT NOT NULL DEFAULT 'queued'
+                    CHECK (status IN ('queued', 'running', 'completed', 'failed', 'cancelled', 'interrupted')),
+                created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+                finished_at TIMESTAMPTZ,
+                lease_until TIMESTAMPTZ,
+                result JSONB,
+                UNIQUE (user_id, idempotency_key)
+            )"#,
+            r#"CREATE INDEX IF NOT EXISTS device_jobs_queue ON device_jobs (created_at, id)
+               WHERE status = 'queued'"#,
+            r#"CREATE INDEX IF NOT EXISTS device_jobs_user ON device_jobs (user_id, created_at DESC)"#,
+            r#"CREATE TABLE IF NOT EXISTS terminal_jobs (
+                id TEXT PRIMARY KEY,
+                user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                device_id TEXT NOT NULL,
+                status TEXT NOT NULL CHECK (status IN ('running', 'succeeded', 'failed', 'interrupted')),
+                exit_code INTEGER,
+                started_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+                finished_at TIMESTAMPTZ
+            )"#,
+            r#"CREATE UNIQUE INDEX IF NOT EXISTS terminal_jobs_active
+               ON terminal_jobs (user_id, device_id) WHERE status = 'running'"#,
+            r#"CREATE INDEX IF NOT EXISTS terminal_jobs_history
+               ON terminal_jobs (user_id, device_id, started_at DESC)"#,
             r#"CREATE TABLE IF NOT EXISTS audit_logs (
                 id BIGSERIAL PRIMARY KEY,
                 user_id TEXT NOT NULL,
@@ -179,6 +243,105 @@ impl Db {
         }
         transaction.commit().await?;
         Ok(())
+    }
+
+    pub async fn submit_device_job(&self, id: &str, user: &str, device: &str, key: &str) -> Result<Option<DeviceJob>> {
+        let mut tx = self.pool.begin().await?;
+        query("SELECT pg_advisory_xact_lock(hashtextextended($1, 17943))")
+            .bind(user).execute(&mut *tx).await?;
+        let previous = query("SELECT * FROM device_jobs WHERE user_id = $1 AND idempotency_key = $2")
+            .bind(user).bind(key).fetch_optional(&mut *tx).await?;
+        if let Some(row) = previous {
+            let job = DeviceJob::from_row(row);
+            return Ok((job.device_id == device).then_some(job));
+        }
+        let active: i64 = query_scalar("SELECT COUNT(*) FROM device_jobs
+            WHERE user_id = $1 AND status IN ('queued', 'running')")
+            .bind(user).fetch_one(&mut *tx).await?;
+        if active >= 16 {
+            return Ok(None);
+        }
+        let job = query("INSERT INTO device_jobs (id, user_id, device_id, idempotency_key)
+                         VALUES ($1, $2, $3, $4) RETURNING *")
+            .bind(id).bind(user).bind(device).bind(key)
+            .fetch_one(&mut *tx).await?;
+        tx.commit().await?;
+        Ok(Some(DeviceJob::from_row(job)))
+    }
+
+    pub async fn list_device_jobs(&self, user: &str) -> Result<Vec<DeviceJob>> {
+        let rows = query("SELECT * FROM device_jobs WHERE user_id = $1 ORDER BY created_at DESC, id DESC LIMIT 50")
+            .bind(user).fetch_all(&self.pool).await?;
+        Ok(rows.into_iter().map(DeviceJob::from_row).collect())
+    }
+
+    pub async fn claim_device_job(&self) -> Result<Option<DeviceJob>> {
+        query("UPDATE device_jobs SET status = 'interrupted', finished_at = NOW(), lease_until = NULL
+               WHERE status = 'running' AND lease_until <= NOW()")
+            .execute(&self.pool).await?;
+        let row = query("UPDATE device_jobs SET status = 'running', lease_until = NOW() + INTERVAL '30 seconds'
+                         WHERE id = (SELECT id FROM device_jobs WHERE status = 'queued'
+                                     ORDER BY created_at, id FOR UPDATE SKIP LOCKED LIMIT 1)
+                         RETURNING *")
+            .fetch_optional(&self.pool).await?;
+        Ok(row.map(DeviceJob::from_row))
+    }
+
+    pub async fn finish_device_job(&self, id: &str, status: &str, result: Option<Value>) -> Result<()> {
+        query("UPDATE device_jobs SET status = $2, result = $3, finished_at = NOW(), lease_until = NULL
+               WHERE id = $1 AND status = 'running' AND lease_until > NOW()")
+            .bind(id).bind(status).bind(result)
+            .execute(&self.pool).await?;
+        Ok(())
+    }
+
+    pub async fn cancel_device_job(&self, user: &str, id: &str) -> Result<bool> {
+        let cancelled = query("UPDATE device_jobs SET status = 'cancelled', finished_at = NOW()
+            WHERE user_id = $1 AND id = $2 AND status = 'queued'")
+            .bind(user).bind(id).execute(&self.pool).await?;
+        Ok(cancelled.rows_affected() == 1)
+    }
+
+    pub async fn begin_terminal_job(&self, id: &str, user: &str, device: &str) -> Result<bool> {
+        let mut transaction = self.pool.begin().await?;
+        query("UPDATE terminal_jobs SET status = 'interrupted', finished_at = NOW()
+               WHERE user_id = $1 AND device_id = $2 AND status = 'running'
+               AND started_at < NOW() - INTERVAL '90 seconds'")
+            .bind(user).bind(device)
+            .execute(&mut *transaction).await?;
+        let result = query("INSERT INTO terminal_jobs (id, user_id, device_id, status)
+                            VALUES ($1, $2, $3, 'running') ON CONFLICT DO NOTHING")
+            .bind(id).bind(user).bind(device)
+            .execute(&mut *transaction).await?;
+        transaction.commit().await?;
+        Ok(result.rows_affected() == 1)
+    }
+
+    pub async fn finish_terminal_job(&self, id: &str, status: &str, exit_code: Option<i32>) -> Result<()> {
+        let result = query("UPDATE terminal_jobs SET status = $2, exit_code = $3, finished_at = NOW()
+                            WHERE id = $1 AND status = 'running'")
+            .bind(id).bind(status).bind(exit_code)
+            .execute(&self.pool).await?;
+        anyhow::ensure!(result.rows_affected() == 1, "Terminal job is no longer running");
+        Ok(())
+    }
+
+    pub async fn terminal_history(&self, user: &str, device: &str) -> Result<Vec<TerminalJob>> {
+        let rows = query("SELECT id, exit_code, started_at,
+                          CASE WHEN status = 'running' AND started_at < NOW() - INTERVAL '90 seconds'
+                               THEN 'interrupted' ELSE status END AS effective_status,
+                          finished_at
+                          FROM terminal_jobs WHERE user_id = $1 AND device_id = $2
+                          ORDER BY started_at DESC LIMIT 50")
+            .bind(user).bind(device)
+            .fetch_all(&self.pool).await?;
+        Ok(rows.iter().map(|row| TerminalJob {
+            id: row.get("id"),
+            status: row.get("effective_status"),
+            exit_code: row.get("exit_code"),
+            started_at: row.get("started_at"),
+            finished_at: row.get("finished_at"),
+        }).collect())
     }
 
     pub async fn count_users(&self) -> Result<i64> {

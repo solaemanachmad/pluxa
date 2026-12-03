@@ -4,6 +4,7 @@ use anyhow::{anyhow, Result};
 use async_trait::async_trait;
 use proto::ToolSpec;
 use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
 use std::io::{Read, Write};
 use std::path::Path;
 
@@ -51,7 +52,8 @@ impl Module for FsModule {
                     "properties": {
                         "device": { "type": "string", "description": "Target machine name or ID" },
                         "path": { "type": "string", "description": "File path to write" },
-                        "content": { "type": "string", "description": "Full text content to write" }
+                        "content": { "type": "string", "description": "Full text content to write" },
+                        "sha256": { "type": "string", "pattern": "^[a-f0-9]{64}$", "description": "Verify transferred bytes against this SHA-256 digest" }
                     },
                     "required": ["path", "content"]
                 }),
@@ -124,6 +126,16 @@ impl Module for FsModule {
                         (args.get("content").and_then(Value::as_str).ok_or_else(|| anyhow!("Missing 'content' parameter"))?.as_bytes().to_vec(), "utf8")
                     };
                     let parent = relative.parent().filter(|parent| !parent.as_os_str().is_empty());
+                    if let Some(expected) = args.get("sha256") {
+                        let expected = expected.as_str().ok_or_else(|| anyhow!("Invalid SHA-256"))?;
+                        let actual = format!("{:x}", Sha256::digest(&content));
+                        anyhow::ensure!(actual == expected, "Transfer integrity check failed");
+                        let atomic = verified_transfer(workspace.as_deref(), &relative, &content)?;
+                        return Ok(json!({
+                            "path": path.display().to_string(), "bytes_written": content.len(),
+                            "encoding": encoding, "status": "saved", "sha256": actual, "atomic": atomic
+                        }));
+                    }
                     if let Some(dir) = &workspace {
                         if let Some(parent) = parent { dir.create_dir_all(parent)?; }
                         let mut file = open_restricted(dir, &relative, true)?;
@@ -139,6 +151,98 @@ impl Module for FsModule {
             }
         }).await?
     }
+}
+
+fn publish_transfer(
+    dir: Option<&cap_std::fs::Dir>,
+    temporary: &Path,
+    path: &Path,
+) -> std::io::Result<()> {
+    #[cfg(windows)]
+    {
+        match dir {
+            Some(dir) => {
+                dir.hard_link(temporary, dir, path)?;
+                dir.remove_file(temporary)
+            }
+            None => {
+                std::fs::hard_link(temporary, path)?;
+                std::fs::remove_file(temporary)
+            }
+        }
+    }
+    #[cfg(not(windows))]
+    match dir {
+        Some(dir) => dir.rename(temporary, dir, path),
+        None => std::fs::rename(temporary, path),
+    }
+}
+
+fn verified_transfer(dir: Option<&cap_std::fs::Dir>, path: &Path, bytes: &[u8]) -> Result<bool> {
+    anyhow::ensure!(path.file_name().is_some(), "Transfer requires a file path");
+    let parent = path
+        .parent()
+        .filter(|path| !path.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    let temporary = parent.join(format!(".pluxa-{}.part", uuid::Uuid::new_v4()));
+    let metadata = match dir {
+        Some(dir) => dir
+            .symlink_metadata(path)
+            .map(|metadata| metadata.is_file()),
+        None => std::fs::symlink_metadata(path).map(|metadata| metadata.is_file()),
+    };
+    if let Ok(regular) = metadata.as_ref() {
+        anyhow::ensure!(*regular, "Transfer destination must be a regular file");
+        let existing = match dir {
+            Some(dir) => open_restricted(dir, path, true)?,
+            None => std::fs::OpenOptions::new().write(true).open(path)?,
+        };
+        #[cfg(windows)]
+        {
+            let mut existing = existing;
+            // Replacing the file could drop an existing destination's Windows ACL.
+            existing.set_len(0)?;
+            existing.write_all(bytes)?;
+            existing.sync_all()?;
+            return Ok(false);
+        }
+        #[cfg(not(windows))]
+        drop(existing);
+    } else if let Err(error) = metadata {
+        if error.kind() != std::io::ErrorKind::NotFound {
+            return Err(error.into());
+        }
+    }
+    let mut cap_options = cap_std::fs::OpenOptions::new();
+    cap_options.write(true).create_new(true);
+    let mut std_options = std::fs::OpenOptions::new();
+    std_options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        cap_std::fs::OpenOptionsExt::mode(&mut cap_options, 0o600);
+        std::os::unix::fs::OpenOptionsExt::mode(&mut std_options, 0o600);
+    }
+    let mut file = match dir {
+        Some(dir) => {
+            dir.create_dir_all(parent)?;
+            dir.open_with(&temporary, &cap_options)?.into_std()
+        }
+        None => {
+            std::fs::create_dir_all(parent)?;
+            std_options.open(&temporary)?
+        }
+    };
+    let written = file.write_all(bytes).and_then(|_| file.sync_all());
+    drop(file);
+    let finalized = written.and_then(|_| publish_transfer(dir, &temporary, path));
+    if let Err(error) = finalized {
+        let _ = match dir {
+            Some(dir) => dir.remove_file(&temporary),
+            None => std::fs::remove_file(&temporary),
+        };
+        return Err(error.into());
+    }
+    Ok(true)
 }
 
 fn open_restricted(dir: &cap_std::fs::Dir, path: &Path, write: bool) -> Result<std::fs::File> {

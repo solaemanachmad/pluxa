@@ -6,6 +6,7 @@ use proto::ToolSpec;
 use serde_json::{json, Value};
 use std::process::Stdio;
 use std::time::Duration;
+use tokio::io::{AsyncRead, AsyncReadExt};
 use tokio::process::Command;
 
 pub struct ShellModule;
@@ -83,21 +84,52 @@ impl Module for ShellModule {
                     .stdout(Stdio::piped())
                     .stderr(Stdio::piped());
 
-                let output = tokio::time::timeout(Duration::from_secs(45), cmd.output())
+                let mut child = cmd.spawn()?;
+                let stdout = child
+                    .stdout
+                    .take()
+                    .ok_or_else(|| anyhow!("Missing stdout pipe"))?;
+                let stderr = child
+                    .stderr
+                    .take()
+                    .ok_or_else(|| anyhow!("Missing stderr pipe"))?;
+                let (status, (stdout, stdout_truncated), (stderr, stderr_truncated)) =
+                    tokio::time::timeout(Duration::from_secs(45), async {
+                        tokio::try_join!(
+                            child.wait(),
+                            bounded_output(stdout),
+                            bounded_output(stderr)
+                        )
+                    })
                     .await
                     .map_err(|_| anyhow!("Command timed out after 45 seconds"))??;
 
-                let stdout = String::from_utf8_lossy(&output.stdout).to_string();
-                let stderr = String::from_utf8_lossy(&output.stderr).to_string();
-
                 Ok(json!({
-                    "exit_code": output.status.code().unwrap_or(-1),
+                    "exit_code": status.code().unwrap_or(-1),
                     "cwd": cwd.display().to_string(),
-                    "stdout": stdout,
-                    "stderr": stderr,
+                    "stdout": String::from_utf8_lossy(&stdout),
+                    "stderr": String::from_utf8_lossy(&stderr),
+                    "stdout_truncated": stdout_truncated,
+                    "stderr_truncated": stderr_truncated,
                 }))
             }
             other => Err(anyhow!("Unsupported shell tool: {}", other)),
         }
+    }
+}
+
+async fn bounded_output(mut reader: impl AsyncRead + Unpin) -> std::io::Result<(Vec<u8>, bool)> {
+    const LIMIT: usize = 256 * 1024;
+    let mut output = Vec::new();
+    let mut chunk = [0; 8192];
+    let mut truncated = false;
+    loop {
+        let read = reader.read(&mut chunk).await?;
+        if read == 0 {
+            return Ok((output, truncated));
+        }
+        let retained = read.min(LIMIT - output.len());
+        output.extend_from_slice(&chunk[..retained]);
+        truncated |= retained < read;
     }
 }

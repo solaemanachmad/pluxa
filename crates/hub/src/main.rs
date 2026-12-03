@@ -2,6 +2,7 @@ mod auth;
 mod config;
 mod db;
 mod ext;
+mod jobs;
 mod mail;
 mod mcp;
 mod oauth;
@@ -9,6 +10,7 @@ mod portal;
 mod registry;
 mod relay;
 mod shield;
+mod terminal;
 mod totp;
 
 use auth::PairStore;
@@ -54,6 +56,8 @@ async fn main() -> anyhow::Result<()> {
         registry: Registry::new(),
     };
 
+    tokio::spawn(jobs::worker(state.clone()));
+
     let app = Router::new()
         // Portal SPA Routes & Zero-Config Bootstrap Endpoints
         .route("/", get(portal::index_page))
@@ -90,11 +94,23 @@ async fn main() -> anyhow::Result<()> {
         .route("/api/qr", get(portal::qr_code_api))
         .route("/api/devices/rename", post(portal::rename_device))
         .route("/api/devices/revoke", post(portal::revoke_device))
-        .route("/api/extensions", get(portal::list_extensions).post(portal::create_extension))
+        .route(
+            "/api/extensions",
+            get(portal::list_extensions).post(portal::create_extension),
+        )
         .route("/api/extensions/toggle", post(portal::toggle_extension))
-        .route("/api/extensions/token", post(portal::update_extension_token))
+        .route(
+            "/api/extensions/token",
+            post(portal::update_extension_token),
+        )
         .route("/api/extensions/delete", post(portal::delete_extension))
         .route("/api/audit", get(portal::audit_logs))
+        .route("/api/jobs", get(jobs::list).post(jobs::submit))
+        .route("/api/jobs/:id/cancel", post(jobs::cancel))
+        .route(
+            "/api/terminal/:device/jobs",
+            get(terminal::history).post(terminal::execute),
+        )
         // MCP OAuth 2.0 + PKCE + Dynamic Client Registration (ChatGPT & Claude.ai Web)
         .route(
             "/.well-known/oauth-protected-resource",
@@ -128,6 +144,10 @@ async fn main() -> anyhow::Result<()> {
 
     info!("Pluxa Hub v0.2.0 listening on http://{}", bind);
     let listener = tokio::net::TcpListener::bind(&bind).await?;
-    axum::serve(listener, app.into_make_service_with_connect_info::<std::net::SocketAddr>()).await?;
+    axum::serve(
+        listener,
+        app.into_make_service_with_connect_info::<std::net::SocketAddr>(),
+    )
+    .await?;
     Ok(())
 }

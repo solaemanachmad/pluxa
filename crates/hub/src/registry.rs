@@ -155,16 +155,8 @@ impl Registry {
                     device_id
                 ));
             }
-            let permitted = match tool {
-                "run" | "shell_exec" => dev.info.mode.allows_shell(),
-                "write" | "fs_write" => dev.info.mode.allows_write(),
-                "screen" | "click" | "type" | "scroll" | "open" | "clip" => {
-                    dev.info.mode == proto::AccessMode::Full
-                }
-                _ => true,
-            };
             anyhow::ensure!(
-                permitted,
+                dev.info.mode.allows_tool(tool),
                 "Tool is unavailable in this device's access mode"
             );
             // Map clean single-word tool names to legacy agent names if an older agent binary is connected

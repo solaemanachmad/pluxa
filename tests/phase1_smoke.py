@@ -1,4 +1,5 @@
-import base64, hashlib, json, os, re, subprocess, tempfile, time
+import base64, hashlib, json, os, re, signal, subprocess, tempfile, time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from urllib.error import HTTPError
 from urllib.parse import urlencode, urlparse, parse_qs
@@ -30,8 +31,8 @@ def call(name, arguments, token):
     result, _ = request('/mcp', {'jsonrpc':'2.0', 'id':1, 'method':'tools/call', 'params':{'name':name, 'arguments':arguments}}, token)
     return result['result']
 
-def wait_for_status(predicate):
-    for _ in range(80):
+def wait_for_status(predicate, attempts=80):
+    for _ in range(attempts):
         try:
             if predicate():
                 return
@@ -52,6 +53,7 @@ with tempfile.TemporaryDirectory() as folder:
                PLUXA_TOKEN='test-master-for-local-qa-only', PLUXA_SIGNUP='false', RESEND_API_KEY='')
     hub = subprocess.Popen(['target/debug/hub'], env=env)
     agent = None
+    full_agent = None
     try:
         wait_for_status(lambda: request('/api/status')[0]['ok'])
         credentials = {'email':'phase1@example.test', 'password':'phase1-qa-password'}
@@ -76,7 +78,60 @@ with tempfile.TemporaryDirectory() as folder:
         assert call('read', dict(args, path='outside-hardlink'), token)['isError']
         assert call('write', dict(args, path='outside-hardlink', content='blocked'), token)['isError']
         assert outside.read_text() == 'outside-workspace'
+        reject = call('write', dict(args, content='corrupt', sha256='0'*64), token)
+        assert reject['isError'] and (workspace / 'qa.txt').read_text() == 'phase1-ok'
+        transfer = call('transfer', {'from':'phase1-agent','source':'qa.txt',
+                        'to':'phase1-agent','target':'copied.txt'}, token)
+        expected_hash = hashlib.sha256(b'phase1-ok').hexdigest()
+        assert expected_hash in str(transfer) and (workspace / 'copied.txt').read_text() == 'phase1-ok'
         assert call('run', {'device':'phase1-agent','command':'true'}, token)['isError']
+        request('/api/jobs', status=401)
+        request('/api/jobs', {'device':'unowned-device', 'idempotency_key':'unowned'}, token, status=404)
+        os.kill(agent.pid, signal.SIGSTOP)
+        try:
+            inspect = {'device':'phase1-agent', 'idempotency_key':'inspection-once'}
+            device_job = request('/api/jobs', inspect, token, status=202)[0]['job']
+            assert request('/api/jobs', inspect, token, status=202)[0]['job']['id'] == device_job['id']
+            wait_for_status(lambda: any(job['id'] == device_job['id'] and job['status'] == 'running'
+                for job in request('/api/jobs', token=token)[0]['jobs']))
+            cancelled_job = request('/api/jobs', dict(inspect, idempotency_key='cancel-before-dispatch'),
+                                    token, status=202)[0]['job']
+            request(f"/api/jobs/{cancelled_job['id']}/cancel", {}, token)
+        finally:
+            os.kill(agent.pid, signal.SIGCONT)
+        wait_for_status(lambda: any(job['id'] == device_job['id'] and job['status'] == 'completed'
+            for job in request('/api/jobs', token=token)[0]['jobs']))
+        assert device_job['id'] in str(call('jobs_status', {}, token))
+        request('/api/terminal/phase1-agent/jobs', {'command':'true'}, status=401)
+        request('/api/terminal/phase1-agent/jobs', {'command':'true'}, token, status=403)
+        full_log = Path(folder) / 'full-agent.log'
+        with full_log.open('w') as stream:
+            full_agent = subprocess.Popen(['target/debug/agent', '--ephemeral', '--hub',
+                'ws://127.0.0.1:18439/ws/agent', '--name', 'phase2-terminal-agent',
+                '--workspace', str(workspace), '--mode', 'full'], stdout=stream, stderr=stream)
+        wait_for_status(lambda: re.search(r'PLX-[A-F0-9]{12}', full_log.read_text()))
+        full_code = re.search(r'PLX-[A-F0-9]{12}', full_log.read_text()).group()
+        request('/api/pair/approve', {'code':full_code}, token)
+        wait_for_status(lambda: any(device['device_id'] == 'phase2-terminal-agent'
+            for device in request('/api/status', token=token)[0]['online_devices']))
+        terminal_path = '/api/terminal/phase2-terminal-agent/jobs'
+        assert request(terminal_path, token=token)[0]['jobs'] == []
+        terminal = request(terminal_path, {'command':"printf 'terminal-job-ok'"}, token)[0]
+        assert terminal['status'] == 'succeeded'
+        assert terminal['output']['stdout'] == 'terminal-job-ok'
+        history = request(terminal_path, token=token)[0]['jobs']
+        assert history[0]['id'] == terminal['id'] and history[0]['exit_code'] == 0
+        assert 'terminal-job-ok' not in str(history)
+        failed = request(terminal_path, {'command':'exit 7'}, token)[0]
+        assert failed['status'] == 'failed' and failed['output']['exit_code'] == 7
+        large = request(terminal_path, {'command':'head -c 300000 /dev/zero'}, token)[0]
+        assert len(large['output']['stdout']) == 256 * 1024
+        assert large['output']['stdout_truncated']
+        with ThreadPoolExecutor(max_workers=1) as terminal_executor:
+            slow = terminal_executor.submit(request, terminal_path, {'command':'sleep 2'}, token)
+            wait_for_status(lambda: request(terminal_path, token=token)[0]['jobs'][0]['status'] == 'running')
+            request(terminal_path, {'command':'true'}, token, status=409)
+            assert slow.result()[0]['status'] == 'succeeded'
         redirect = 'http://127.0.0.1:18440/callback'
         client = request('/oauth/register', {'redirect_uris':[redirect]}, status=201)[0]['client_id']
         verifier = 'v' * 43
@@ -92,11 +147,35 @@ with tempfile.TemporaryDirectory() as folder:
         request('/oauth/token', exchange, status=400, form=True)
         assert 'phase1-ok' in str(call('read', args, oauth))
         assert not request('/api/status', token=oauth)[0]['authenticated']
+        request(terminal_path, token=oauth, status=401)
         request('/api/devices/revoke', {'device_id':'phase1-agent'}, token)
         assert call('read', args, token)['isError']
-        print('PostgreSQL, pairing, Agent–Hub–MCP, OAuth PKCE, and revocation passed')
+        interrupted = {'device':'phase2-terminal-agent', 'idempotency_key':'interrupted-once'}
+        os.kill(full_agent.pid, signal.SIGSTOP)
+        try:
+            interrupted_job = request('/api/jobs', interrupted, token, status=202)[0]['job']
+            wait_for_status(lambda: any(job['id'] == interrupted_job['id'] and job['status'] == 'running'
+                for job in request('/api/jobs', token=token)[0]['jobs']))
+            hub.terminate()
+            hub.wait(timeout=10)
+        finally:
+            os.kill(full_agent.pid, signal.SIGCONT)
+        hub = subprocess.Popen(['target/debug/hub'], env=dict(env, PLUXA_SIGNUP='true'))
+        wait_for_status(lambda: request('/api/status')[0]['ok'])
+        outsider = request('/api/auth/register', dict(credentials, email='outsider@example.test'), status=201)[0]['token']
+        assert request('/api/jobs', token=outsider)[0]['jobs'] == []
+        request(f"/api/jobs/{interrupted_job['id']}/cancel", {}, outsider, status=404)
+        wait_for_status(lambda: any(job['id'] == interrupted_job['id'] and job['status'] == 'interrupted'
+            for job in request('/api/jobs', token=token)[0]['jobs']), attempts=150)
+        assert request('/api/jobs', interrupted, token, status=202)[0]['job']['id'] == interrupted_job['id']
+        history = request(terminal_path, token=token)[0]['jobs']
+        assert any(job['id'] == terminal['id'] and job['status'] == 'succeeded' for job in history)
+        jobs = {job['id']: job for job in request('/api/jobs', token=token)[0]['jobs']}
+        assert jobs[device_job['id']]['status'] == 'completed'
+        assert jobs[cancelled_job['id']]['status'] == 'cancelled'
+        print('PostgreSQL, pairing, Agent–Hub–MCP, OAuth PKCE, terminal jobs, device job recovery, and revocation passed')
     finally:
-        for process in (agent, hub):
+        for process in (full_agent, agent, hub):
             if process:
                 process.terminate()
                 process.wait(timeout=10)

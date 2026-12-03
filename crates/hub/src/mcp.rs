@@ -1,6 +1,8 @@
 use crate::auth::{self, AuthPrincipal};
 use crate::ext;
 use crate::AppState;
+use base64::{engine::general_purpose::STANDARD, Engine};
+use sha2::{Digest, Sha256};
 use axum::{
     extract::State,
     http::{header, HeaderMap, StatusCode},
@@ -13,7 +15,7 @@ use std::time::Instant;
 
 fn default_annotations(name: &str) -> Value {
     match name {
-        "devices" | "info" | "files" | "read" | "screen" => json!({
+        "devices" | "info" | "files" | "read" | "screen" | "desktop_windows" | "jobs_status" => json!({
             "readOnlyHint": true,
             "destructiveHint": false,
             "idempotentHint": true,
@@ -109,6 +111,12 @@ pub async fn mcp_handler(
                     }),
                     annotations: Some(default_annotations("transfer")),
                 },
+                ToolSpec {
+                    name: "jobs_status".into(),
+                    description: "List recent read-only device inspection jobs belonging to the authenticated account.".into(),
+                    input_schema: json!({ "type": "object", "properties": {} }),
+                    annotations: Some(default_annotations("jobs_status")),
+                },
             ];
 
             let devices = state
@@ -117,11 +125,15 @@ pub async fn mcp_handler(
                 .await;
             let mut seen = std::collections::HashSet::new();
             seen.insert("devices".to_string());
+            seen.insert("jobs_status".to_string());
             seen.insert("transfer".to_string());
 
             for dev in devices {
                 for mut t in dev.tools {
                     // Normalize legacy agent names to clean single-word names
+                    if !dev.mode.allows_tool(&t.name) {
+                        continue;
+                    }
                     t.name = match t.name.as_str() {
                         "fs_list" => "files".to_string(),
                         "fs_read" => "read".to_string(),
@@ -208,6 +220,7 @@ async fn dispatch_tool(
                         "workspace": d.workspace,
                         "container": d.container,
                         "modules": d.modules,
+                        "tools": d.tools.iter().filter(|tool| d.mode.allows_tool(&tool.name)).map(|tool| &tool.name).collect::<Vec<_>>(),
                     })
                 })
                 .collect();
@@ -215,6 +228,13 @@ async fn dispatch_tool(
                 serde_json::to_string_pretty(&summary).unwrap_or_else(|_| "[]".to_string()),
             )
         }
+        "jobs_status" => match state.db.list_device_jobs(&principal.user_id).await {
+            Ok(jobs) => ToolResult::text(json!({ "jobs": jobs }).to_string()),
+            Err(err) => {
+                tracing::error!(%err, "Could not read device jobs for MCP");
+                ToolResult::error("Could not read device jobs.")
+            }
+        },
         "transfer" | "transfer_file" => {
             let src_dev = args
                 .get("from")
@@ -252,17 +272,20 @@ async fn dispatch_tool(
                     30,
                 )
                 .await;
-            let write_args = match read_res {
+            let (mut write_args, sha256) = match read_res {
                 Ok((true, data)) => {
-                    if let Some(b64) = data.get("content_base64").and_then(|v| v.as_str()) {
-                        json!({ "path": dst_path, "content_base64": b64 })
+                    if let Some(b64) = data.get("content_base64").and_then(Value::as_str) {
+                        if b64.len() > (25usize * 1024 * 1024).div_ceil(3) * 4 {
+                            return ToolResult::error("Source file exceeds the 25 MB transfer limit");
+                        }
+                        let Ok(bytes) = STANDARD.decode(b64) else {
+                            return ToolResult::error("Source agent returned invalid file data");
+                        };
+                        (json!({ "path": dst_path, "content_base64": b64 }), format!("{:x}", Sha256::digest(bytes)))
+                    } else if let Some(text) = data.get("content").and_then(Value::as_str) {
+                        (json!({ "path": dst_path, "content": text }), format!("{:x}", Sha256::digest(text.as_bytes())))
                     } else {
-                        let content = data
-                            .get("content")
-                            .and_then(|v| v.as_str())
-                            .unwrap_or_default()
-                            .to_string();
-                        json!({ "path": dst_path, "content": content })
+                        return ToolResult::error("Source agent returned no file data");
                     }
                 }
                 Ok((false, err)) => {
@@ -281,6 +304,7 @@ async fn dispatch_tool(
                 Err(e) => return ToolResult::error(e.to_string()),
             };
 
+            write_args["sha256"] = json!(sha256);
             let write_res = state
                 .registry
                 .invoke_on_device(
@@ -296,6 +320,11 @@ async fn dispatch_tool(
             let ms = started.elapsed().as_millis() as i32;
             match write_res {
                 Ok((true, write_data)) => {
+                    let integrity = match write_data.get("sha256").and_then(Value::as_str) {
+                        Some(actual) if actual == sha256 => format!("SHA-256 {sha256}"),
+                        Some(_) => return ToolResult::error("Destination reported a different checksum"),
+                        None => "legacy destination did not verify SHA-256".to_string(),
+                    };
                     let bytes = write_data
                         .get("bytes_written")
                         .and_then(|v| v.as_u64())
@@ -305,8 +334,8 @@ async fn dispatch_tool(
                         .log_audit(&principal.user_id, dst_dev, "transfer", true, ms)
                         .await;
                     ToolResult::text(format!(
-                        "Transferred '{}' ({}) -> '{}' ({}) ({} bytes)",
-                        src_path, src_dev, dst_path, dst_dev, bytes
+                        "Transferred '{}' ({}) -> '{}' ({}) ({} bytes, {})",
+                        src_path, src_dev, dst_path, dst_dev, bytes, integrity
                     ))
                 }
                 Ok((false, err)) => {

@@ -1,0 +1,102 @@
+<script>
+  let { token, device } = $props();
+  let jobs = $state([]);
+  let error = $state('');
+  let loading = $state(true);
+  let submitting = $state(false);
+  let cancelling = $state('');
+  let requestKey = $state('');
+
+  async function load(signal) {
+    try {
+      const response = await fetch('/api/jobs', {
+        headers: { Authorization: `Bearer ${token}` },
+        signal
+      });
+      if (!response.ok) throw new Error('Could not load device jobs.');
+      const data = await response.json();
+      if (!signal?.aborted) jobs = data.jobs;
+    } catch (exception) {
+      if (!signal?.aborted) error = exception.message;
+    } finally {
+      if (!signal?.aborted) loading = false;
+    }
+  }
+
+  async function change(path, data) {
+    const response = await fetch(path, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+      body: data === undefined ? undefined : JSON.stringify(data)
+    });
+    const result = await response.json();
+    if (!response.ok) throw new Error(result.error || 'Could not update the job.');
+  }
+
+  async function submit() {
+    submitting = true;
+    error = '';
+    requestKey ||= crypto.randomUUID();
+    try {
+      await change('/api/jobs', { device, idempotency_key: requestKey });
+      requestKey = '';
+      await load();
+    } catch (exception) {
+      error = exception.message;
+    } finally {
+      submitting = false;
+    }
+  }
+
+  async function cancel(id) {
+    cancelling = id;
+    error = '';
+    try {
+      await change(`/api/jobs/${encodeURIComponent(id)}/cancel`);
+    } catch (exception) {
+      error = exception.message;
+    } finally {
+      await load();
+      cancelling = '';
+    }
+  }
+
+  $effect(() => {
+    const controller = new AbortController();
+    load(controller.signal);
+    const interval = setInterval(() => load(controller.signal), 3000);
+    return () => {
+      clearInterval(interval);
+      controller.abort();
+    };
+  });
+</script>
+
+<section class="card">
+  <div class="card-body">
+    <button class="btn btn-primary" onclick={submit} disabled={submitting}>
+      {submitting ? 'Submitting…' : 'Inspect device'}
+    </button>
+    {#if error}<p role="alert">{error}</p>{/if}
+    {#if loading}
+      <p role="status">Loading jobs…</p>
+    {:else if !jobs.some(job => job.device_id === device)}
+      <p>No device jobs yet.</p>
+    {:else}
+      <ul>
+        {#each jobs.filter(job => job.device_id === device) as job (job.id)}
+          <li>
+            <time datetime={job.created_at}>{new Date(job.created_at).toLocaleString()}</time>
+            <span> · {job.status}</span>
+            {#if job.result?.os}
+              <span> · {job.result.os} / {job.result.arch}</span>
+            {/if}
+            {#if job.status === 'queued'}
+              <button class="btn btn-sm" onclick={() => cancel(job.id)} disabled={cancelling !== ''}>Cancel</button>
+            {/if}
+          </li>
+        {/each}
+      </ul>
+    {/if}
+  </div>
+</section>

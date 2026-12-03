@@ -18,10 +18,12 @@ dependencies = [
  "reqwest",
  "serde",
  "serde_json",
+ "sha2",
  "tokio",
  "tokio-tungstenite 0.21.0",
  "tracing",
  "tracing-subscriber",
+ "uuid",
  "windows-sys 0.59.0",
 ]
 
