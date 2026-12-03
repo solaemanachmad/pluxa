@@ -1,6 +1,9 @@
 pub mod bridge;
 #[cfg(windows)]
 pub mod desktop;
+#[cfg(target_os = "linux")]
+#[path = "desktop_x11.rs"]
+pub mod desktop;
 pub mod fs;
 pub mod shell;
 
@@ -31,15 +34,22 @@ pub struct ModuleHost {
 
 impl ModuleHost {
     pub fn default_modules() -> Self {
-        Self {
-            modules: vec![
-                Arc::new(fs::FsModule),
-                Arc::new(shell::ShellModule),
-                #[cfg(windows)]
-                Arc::new(desktop::DesktopModule),
-                Arc::new(bridge::BridgeModule),
-            ],
-        }
+        let modules: Vec<Arc<dyn Module>> = vec![
+            Arc::new(fs::FsModule),
+            Arc::new(shell::ShellModule),
+            #[cfg(windows)]
+            Arc::new(desktop::DesktopModule),
+            Arc::new(bridge::BridgeModule),
+        ];
+        #[cfg(target_os = "linux")]
+        let modules = if desktop::available() {
+            let mut modules = modules;
+            modules.push(Arc::new(desktop::DesktopModule));
+            modules
+        } else {
+            modules
+        };
+        Self { modules }
     }
 
     pub fn module_names(&self) -> Vec<String> {

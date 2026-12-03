@@ -11,15 +11,17 @@ class NoRedirect(HTTPRedirectHandler):
 
 base = 'http://127.0.0.1:18439'
 opener = build_opener(NoRedirect())
-def request(path, data=None, token=None, *, status=200, form=False):
+def request(path, data=None, token=None, *, status=200, form=False, method=None):
     headers = {}
     if token:
         headers['Authorization'] = 'Bearer ' + token
-    if data is not None:
+    if isinstance(data, bytes):
+        headers['Content-Type'] = 'application/octet-stream'
+    elif data is not None:
         headers['Content-Type'] = 'application/x-www-form-urlencoded' if form else 'application/json'
         data = (urlencode(data) if form else json.dumps(data)).encode()
     try:
-        response = opener.open(Request(base + path, data, headers), timeout=5)
+        response = opener.open(Request(base + path, data, headers, method=method), timeout=5)
     except HTTPError as error:
         response = error
     with response:
@@ -114,6 +116,19 @@ with tempfile.TemporaryDirectory() as folder:
         request('/api/pair/approve', {'code':full_code}, token)
         wait_for_status(lambda: any(device['device_id'] == 'phase2-terminal-agent'
             for device in request('/api/status', token=token)[0]['online_devices']))
+        if os.environ.get('PLUXA_TEST_X11') == '1':
+            restricted = call('screen', {'device':'phase1-agent'}, token)
+            assert restricted['isError']
+            windows = call('desktop_windows', {'device':'phase2-terminal-agent'}, token)
+            desktop = json.loads(windows['content'][0]['text'])['windows']
+            window = next(item for item in desktop if 'PluxaPhase2Fixture' in item['title'])
+            focus = call('desktop_focus', {'device':'phase2-terminal-agent',
+                                           'window_id':window['window_id']}, token)
+            assert not focus.get('isError'), focus
+            frame = call('screen', {'device':'phase2-terminal-agent',
+                                    'window_id':window['window_id']}, token)
+            image = next(item for item in frame['content'] if item['type'] == 'image')
+            assert base64.b64decode(image['data']).startswith(b'\xff\xd8')
         terminal_path = '/api/terminal/phase2-terminal-agent/jobs'
         assert request(terminal_path, token=token)[0]['jobs'] == []
         terminal = request(terminal_path, {'command':"printf 'terminal-job-ok'"}, token)[0]
@@ -150,6 +165,23 @@ with tempfile.TemporaryDirectory() as folder:
         request(terminal_path, token=oauth, status=401)
         request('/api/devices/revoke', {'device_id':'phase1-agent'}, token)
         assert call('read', args, token)['isError']
+        chunk = b'A' * (1024 * 1024)
+        remainder = b'phase2-resume'
+        digest = hashlib.sha256(chunk + remainder).hexdigest()
+        upload = request('/api/artifacts', {'name':'resumable.txt','size':len(chunk)+len(remainder),
+                                             'sha256':digest, 'job_id':device_job['id']}, token, status=201)[0]['artifact']
+        upload_path = f"/api/artifacts/{upload['id']}"
+        request(f'{upload_path}/chunks/0', chunk, token, method='PUT')
+        request(f'{upload_path}/chunks/0', chunk, token, method='PUT')
+        request(f'{upload_path}/chunks/0', b'B' * len(chunk), token, method='PUT', status=409)
+        request(f'{upload_path}/chunks/0', token=token, status=404)
+        request(f'{upload_path}/finalize', {}, token, status=409)
+        bad = request('/api/artifacts', {'name':'bad.txt','size':3,'sha256':'a'*64}, token,
+                      status=201)[0]['artifact']
+        bad_path = f"/api/artifacts/{bad['id']}"
+        request(f'{bad_path}/chunks/0', b'bad', token, method='PUT')
+        request(f'{bad_path}/finalize', {}, token, status=422)
+        request(f'{bad_path}/chunks/0', token=token, status=404)
         interrupted = {'device':'phase2-terminal-agent', 'idempotency_key':'interrupted-once'}
         os.kill(full_agent.pid, signal.SIGSTOP)
         try:
@@ -163,6 +195,20 @@ with tempfile.TemporaryDirectory() as folder:
         hub = subprocess.Popen(['target/debug/hub'], env=dict(env, PLUXA_SIGNUP='true'))
         wait_for_status(lambda: request('/api/status')[0]['ok'])
         outsider = request('/api/auth/register', dict(credentials, email='outsider@example.test'), status=201)[0]['token']
+        assert request('/api/artifacts', token=outsider)[0]['artifacts'] == []
+        request('/api/artifacts', {'name':'foreign.txt','size':0,
+                'sha256':hashlib.sha256(b'').hexdigest(), 'job_id':device_job['id']}, outsider, status=409)
+        request(f'{upload_path}/chunks/{len(chunk)}', remainder, outsider, method='PUT', status=404)
+        saved = request('/api/artifacts', token=token)[0]['artifacts']
+        assert next(item for item in saved if item['id'] == upload['id'])['received'] == len(chunk)
+        request(f'{upload_path}/chunks/{len(chunk)}', remainder, token, method='PUT')
+        artifact = request(f'{upload_path}/finalize', {}, token)[0]['artifact']
+        assert artifact['completed'] and artifact['job_id'] == device_job['id']
+        assert upload['id'] in str(call('artifacts_list', {}, token))
+        assert upload['id'] not in str(call('artifacts_list', {}, outsider))
+        assert request(f'{upload_path}/chunks/0', token=token)[0] == chunk
+        assert request(f'{upload_path}/chunks/{len(chunk)}', token=token)[0] == remainder
+        request(f'{upload_path}/chunks/0', token=outsider, status=404)
         assert request('/api/jobs', token=outsider)[0]['jobs'] == []
         request(f"/api/jobs/{interrupted_job['id']}/cancel", {}, outsider, status=404)
         wait_for_status(lambda: any(job['id'] == interrupted_job['id'] and job['status'] == 'interrupted'
@@ -173,7 +219,7 @@ with tempfile.TemporaryDirectory() as folder:
         jobs = {job['id']: job for job in request('/api/jobs', token=token)[0]['jobs']}
         assert jobs[device_job['id']]['status'] == 'completed'
         assert jobs[cancelled_job['id']]['status'] == 'cancelled'
-        print('PostgreSQL, pairing, Agent–Hub–MCP, OAuth PKCE, terminal jobs, device job recovery, and revocation passed')
+        print('PostgreSQL, pairing, Agent–Hub–MCP, OAuth PKCE, terminal jobs, device job recovery, resumable artifacts, and revocation passed')
     finally:
         for process in (full_agent, agent, hub):
             if process:

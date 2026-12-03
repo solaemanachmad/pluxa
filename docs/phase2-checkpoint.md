@@ -12,13 +12,14 @@ The execution branch is `feat/pluxa-core-execution`, based on Phase 1 commit `64
 | Recovery | Queued records survive a hub restart. Expired claims become interrupted and are never automatically dispatched again. Results are stored only for the running claim inside its lease. |
 | MCP | `devices` exposes permitted tool names. `tools/list` filters tools by the device access mode. `jobs_status` lists recent inspection jobs under the authenticated account. |
 | File transfer | The hub hashes source bytes with SHA-256. Updated destination agents validate before writing and acknowledge the digest. Unix agents finalize with a temporary sibling file and a scoped rename. Windows overwrites use the existing opened file to preserve its ACL. A legacy destination is reported as unverified. |
-| Desktop | Windows agents enumerate visible, titled top-level windows and can request native foreground focus by window handle and process ID. The console exposes these tools in the Screen view. Windows controls foreground permissions. |
+| Desktop | Windows agents enumerate visible titled windows and request native focus. Linux X11 agents enumerate, focus, and capture visible windows using an authenticated local display. The console checks advertised capabilities. Wayland and headless Linux do not advertise desktop tools. |
+| Resumable artifacts | Authenticated uploads reserve up to 25 MiB per file and 100 MiB or 32 records per account. PostgreSQL persists 1 MiB chunks. A retry must match the stored bytes at that offset. Completion checks SHA-256, then makes the object downloadable. An artifact can reference an inspection job owned by the same account. MCP lists completed artifact metadata. |
 
 ## Platform verification
 
 | Platform | Status |
 | --- | --- |
-| Linux aarch64 sandbox | Authorized environment for Rust tests and disposable PostgreSQL integration. Native desktop tools are excluded from advertised capabilities. |
+| Linux aarch64 sandbox | Authorized environment for Rust tests and disposable PostgreSQL integration. Headless agents exclude desktop tools. The Xvfb fixture tests native X11 focus, authorized window capture, and Workspace-mode denial through MCP. |
 | Windows x86-64 | The workspace passed cargo check for x86_64-pc-windows-msvc against the target SDK. Native runtime acceptance requires a separate authorized desktop VM. The existing working PC is excluded. |
 | macOS | No authorized runtime. Native desktop capability is unavailable. |
 
@@ -36,8 +37,14 @@ During rollback, retain the database and switch the application image back to th
 
 ## Acceptance gaps and exact next steps
 
-1. Add a versioned terminal session protocol with an explicit Full-mode capability, bounded output cursors, attach authorization and process-tree cleanup. Implement and verify Linux PTY lifecycle in the sandbox before implementing ConPTY.
-2. Obtain a disposable authorized Windows desktop for live Win32 and ConPTY tests. Add semantic accessibility, window capture, display selection, DPI handling, and explicit clipboard permissions. Linux and macOS native desktop adapters require their own authorized desktop environments.
+1. Add a versioned terminal session protocol with an explicit Full-mode capability, bounded output cursors, attach authorization and process-tree cleanup. The sandbox mounts cgroup v2 read-only and rejects PID namespace creation. Test a delegated cgroup on an authorized Linux VM and ConPTY with a Job Object on an authorized Windows VM. Keep unrestricted persistent terminal sessions disabled until cleanup can be verified.
+2. Obtain a disposable authorized Windows desktop for live Win32 and ConPTY tests. Add semantic accessibility, window capture, display selection, DPI handling, and explicit clipboard permissions. Linux X11 uses a disposable virtual display. Wayland and macOS adapters still need authorized test environments.
 3. Extend the inspection job contract with priority, running cancellation, explicit retry rules, retention, structured progress, and artifact references. Add an integration test that interrupts the worker during an active lease and verifies no duplicate dispatch after restart.
-4. Add transfer sessions, resumable chunks, quotas, temporary-file reconciliation, and retryable artifact finalization. Verify transfer interruption across process restarts.
+4. Extend verified resumable hub artifacts to direct agent-to-agent chunk sessions. Add scheduled retention policy controls and verify interruption on agent restart.
 5. Complete real browser acceptance for the new console, privilege and tenant isolation coverage, and actual ChatGPT and Claude connector verification on development.
+
+## Artifact and X11 test notes
+
+Use `POST /api/artifacts` with `name`, `size`, `sha256`, and optional `job_id`. Send sequential raw chunks with `PUT /api/artifacts/:id/chunks/:offset` and finalize with `POST /api/artifacts/:id/finalize`. List metadata with GET on the collection and read finalized chunks at the same offsets. Incomplete uploads expire after 24 hours and finalized uploads expire seven days after verification. Cleanup deletes expired rows and their dependent chunks. Keep the PostgreSQL volume and backups within the development trust boundary.
+
+For X11 QA, with a disposable PostgreSQL database and the web bundle and binaries built, run `xvfb-run -a -s "-screen 0 800x600x24 -nolisten tcp" sh tests/with_x11.sh`. The fixture starts an X11 client, then verifies listing, native focus, capture, and access denial. Linux uses x11rb under MIT OR Apache-2.0. The adapter does not synthesize pointer or keyboard input.

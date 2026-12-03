@@ -1,5 +1,6 @@
 <script>
   import { onMount } from 'svelte';
+  import Artifacts from './Artifacts.svelte';
   import DeviceJobs from './DeviceJobs.svelte';
   import PluxaLogo from './PluxaLogo.svelte';
 
@@ -707,6 +708,8 @@
   }
 
   let desktopWindows = $state([]);
+  let capturedWindow = $state(null);
+  const canSendScreenInput = $derived(selectedDevice?.tools?.some(tool => tool.name === 'click') ?? selectedDevice?.os === 'windows');
   let desktopWindowError = $state('');
   let desktopWindowDevice = $state('');
 
@@ -729,14 +732,22 @@
   async function focusDesktopWindow(event) {
     const device = selectedDevice?.device_id;
     const target = desktopWindows.find(item => item.window_id === event.currentTarget.value);
-    if (!device || desktopWindowDevice !== device || !target) return;
+    if (!device || desktopWindowDevice !== device) return;
+    if (!target) {
+      capturedWindow = null;
+      await captureScreenFrame();
+      return;
+    }
     desktopWindowError = '';
     try {
       const response = await callMcpTool('desktop_focus', {
         device, window_id: target.window_id, process_id: target.process_id
       });
       if (response.result?.isError) throw new Error(response.result.content?.[0]?.text || 'Could not focus window.');
-      if (selectedDevice?.device_id === device) await captureScreenFrame();
+      if (selectedDevice?.device_id === device) {
+        if (selectedDevice.os === 'linux') capturedWindow = { device, id: target.window_id };
+        await captureScreenFrame();
+      }
     } catch (error) {
       if (selectedDevice?.device_id === device) desktopWindowError = error.message;
     }
@@ -754,7 +765,8 @@
     try {
       const j = await callMcpTool('screen', {
         device: selectedDevice.device_id,
-        width: 1280
+        width: 1280,
+        ...(capturedWindow?.device === selectedDevice.device_id ? { window_id: capturedWindow.id } : {})
       });
       if (j.result?.isError) {
         screenError = j.result.content?.[0]?.text || 'Screen capture failed.';
@@ -800,7 +812,7 @@
   });
 
   async function sendScreenClickAt(e, buttonOverride) {
-    if (!selectedDevice || !screenImg || screenBusy) return;
+    if (!canSendScreenInput || !selectedDevice || !screenImg || screenBusy) return;
     const rect = e.currentTarget.getBoundingClientRect();
     if (!rect.width || !rect.height) return;
     const x = Math.round(((e.clientX - rect.left) / rect.width) * screenMeta.width);
@@ -852,7 +864,7 @@
   }
 
   async function handleScreenKeydown(e) {
-    if (screenInputMode !== 'desktop' || !selectedDevice || !screenImg) return;
+    if (!canSendScreenInput || screenInputMode !== 'desktop' || !selectedDevice || !screenImg) return;
     if (e.target && (e.target.tagName === 'INPUT' || e.target.tagName === 'TEXTAREA')) return;
 
     const k = e.key;
@@ -894,7 +906,7 @@
   }
 
   async function sendScreenScroll(delta) {
-    if (!selectedDevice || !screenImg || screenBusy) return;
+    if (!canSendScreenInput || !selectedDevice || !screenImg || screenBusy) return;
     screenBusy = true;
     try {
       await callMcpTool('scroll', { device: selectedDevice.device_id, delta });
@@ -905,7 +917,7 @@
   }
 
   async function handleScreenWheel(e) {
-    if (!selectedDevice || !screenImg || screenBusy) return;
+    if (!canSendScreenInput || !selectedDevice || !screenImg || screenBusy) return;
     e.preventDefault();
     await sendScreenScroll(e.deltaY > 0 ? -3 : 3);
   }
@@ -913,7 +925,7 @@
   async function sendScreenText(e) {
     if (e) e.preventDefault();
     const txt = screenTypeText;
-    if (!selectedDevice || !txt || screenBusy) return;
+    if (!canSendScreenInput || !selectedDevice || !txt || screenBusy) return;
     screenBusy = true;
     try {
       await callMcpTool('type', { device: selectedDevice.device_id, text: txt });
@@ -1789,6 +1801,11 @@
               </button>
               <button
                 class="ws-tab"
+                class:active={inspectorTab === 'artifacts'}
+                onclick={() => { screenAuto = false; inspectorTab = 'artifacts'; }}
+              >Artifacts</button>
+              <button
+                class="ws-tab"
                 class:active={inspectorTab === 'jobs'}
                 onclick={() => { screenAuto = false; inspectorTab = 'jobs'; }}
               >Jobs</button>
@@ -2003,6 +2020,8 @@
               </table>
             </div>
           {/if}
+          {:else if inspectorTab === 'artifacts'}
+            <Artifacts token={sessionToken} />
           {:else if inspectorTab === 'jobs'}
             {#key selectedDevice.device_id}
               <DeviceJobs token={sessionToken} device={selectedDevice.device_id} />
@@ -2061,12 +2080,12 @@
             </div>
           {:else if inspectorTab === 'screen'}
             <div class="ws-screen-wrap">
-              {#if selectedDevice.mode === 'full' && selectedDevice.os === 'windows'}
+              {#if selectedDevice.mode === 'full' && selectedDevice.tools?.some(tool => tool.name === 'desktop_windows')}
                 <div class="screen-toolbar">
                   <button class="btn btn-sm" onclick={readDesktopWindows}>List windows</button>
                   {#if desktopWindowDevice === selectedDevice.device_id && desktopWindows.length}
                     <select class="input" aria-label="Focus desktop window" onchange={focusDesktopWindow}>
-                      <option value="">Focus a window</option>
+                      <option value="">Entire screen</option>
                       {#each desktopWindows as window (window.window_id)}
                         <option value={window.window_id}>{window.title}</option>
                       {/each}
@@ -2095,6 +2114,7 @@
                 </div>
 
                 <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+                  {#if canSendScreenInput}
                   <div class="mode-segment" style="width:auto" role="radiogroup" aria-label="Control Mode">
                     <button
                       type="button"
@@ -2125,6 +2145,7 @@
                     <button class="btn btn-sm" type="button" onclick={() => sendScreenKey('alt+tab')} disabled={screenBusy} title="Send Alt+Tab">Alt+Tab</button>
                   {/if}
 
+                  {/if}
                   <button class="icon-btn" onclick={toggleScreenFullscreen} title={screenFullscreen ? 'Exit Fullscreen' : 'Fullscreen'}>
                     {#if screenFullscreen}
                       <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2"><polyline points="4 14 10 14 10 20"/><polyline points="20 10 14 10 14 4"/><line x1="14" y1="10" x2="21" y2="3"/><line x1="3" y1="21" x2="10" y2="14"/></svg>
@@ -2164,7 +2185,9 @@
                   />
                 </div>
 
-                {#if screenInputMode === 'desktop'}
+                {#if !canSendScreenInput}
+                  <div class="screen-hint">View-only screen capture</div>
+                {:else if screenInputMode === 'desktop'}
                   <div class="screen-hint">
                     <span>Click screen to focus · Left/Right/Double click · Scroll wheel · Type directly on your keyboard</span>
                   </div>

@@ -15,7 +15,7 @@ use std::time::Instant;
 
 fn default_annotations(name: &str) -> Value {
     match name {
-        "devices" | "info" | "files" | "read" | "screen" | "desktop_windows" | "jobs_status" => json!({
+        "devices" | "info" | "files" | "read" | "screen" | "desktop_windows" | "jobs_status" | "artifacts_list" => json!({
             "readOnlyHint": true,
             "destructiveHint": false,
             "idempotentHint": true,
@@ -112,6 +112,12 @@ pub async fn mcp_handler(
                     annotations: Some(default_annotations("transfer")),
                 },
                 ToolSpec {
+                    name: "artifacts_list".into(),
+                    description: "List metadata for completed artifacts owned by the authenticated account.".into(),
+                    input_schema: json!({ "type": "object", "properties": {} }),
+                    annotations: Some(default_annotations("artifacts_list")),
+                },
+                ToolSpec {
                     name: "jobs_status".into(),
                     description: "List recent read-only device inspection jobs belonging to the authenticated account.".into(),
                     input_schema: json!({ "type": "object", "properties": {} }),
@@ -126,6 +132,7 @@ pub async fn mcp_handler(
             let mut seen = std::collections::HashSet::new();
             seen.insert("devices".to_string());
             seen.insert("jobs_status".to_string());
+            seen.insert("artifacts_list".to_string());
             seen.insert("transfer".to_string());
 
             for dev in devices {
@@ -228,6 +235,16 @@ async fn dispatch_tool(
                 serde_json::to_string_pretty(&summary).unwrap_or_else(|_| "[]".to_string()),
             )
         }
+        "artifacts_list" => match state.db.list_artifacts(&principal.user_id).await {
+            Ok(artifacts) => {
+                let completed: Vec<_> = artifacts.into_iter().filter(|item| item.completed).collect();
+                ToolResult::text(json!({ "artifacts": completed }).to_string())
+            }
+            Err(err) => {
+                tracing::error!(%err, "Could not read artifact metadata for MCP");
+                ToolResult::error("Could not read artifact metadata.")
+            }
+        },
         "jobs_status" => match state.db.list_device_jobs(&principal.user_id).await {
             Ok(jobs) => ToolResult::text(json!({ "jobs": jobs }).to_string()),
             Err(err) => {

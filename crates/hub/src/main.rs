@@ -1,3 +1,4 @@
+mod artifacts;
 mod auth;
 mod config;
 mod db;
@@ -17,7 +18,7 @@ use auth::PairStore;
 use axum::{
     extract::DefaultBodyLimit,
     middleware,
-    routing::{get, post},
+    routing::{delete, get, post},
     Router,
 };
 use config::Config;
@@ -57,6 +58,7 @@ async fn main() -> anyhow::Result<()> {
     };
 
     tokio::spawn(jobs::worker(state.clone()));
+    tokio::spawn(artifacts::cleanup(state.clone()));
 
     let app = Router::new()
         // Portal SPA Routes & Zero-Config Bootstrap Endpoints
@@ -105,6 +107,16 @@ async fn main() -> anyhow::Result<()> {
         )
         .route("/api/extensions/delete", post(portal::delete_extension))
         .route("/api/audit", get(portal::audit_logs))
+        .route(
+            "/api/artifacts",
+            get(artifacts::list).post(artifacts::create),
+        )
+        .route("/api/artifacts/:id", delete(artifacts::remove))
+        .route(
+            "/api/artifacts/:id/chunks/:offset",
+            get(artifacts::download).put(artifacts::append),
+        )
+        .route("/api/artifacts/:id/finalize", post(artifacts::finish))
         .route("/api/jobs", get(jobs::list).post(jobs::submit))
         .route("/api/jobs/:id/cancel", post(jobs::cancel))
         .route(

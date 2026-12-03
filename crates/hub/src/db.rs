@@ -7,6 +7,10 @@ use sqlx_core::{query::query, query_scalar::query_scalar, row::Row};
 use sqlx_postgres::{PgPool, PgPoolOptions, PgRow};
 use uuid::Uuid;
 
+#[path = "db_artifacts.rs"]
+mod artifacts;
+pub(crate) use artifacts::Mutation as ArtifactMutation;
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct User {
     pub id: String,
@@ -171,6 +175,25 @@ impl Db {
                 code_challenge_method TEXT NOT NULL DEFAULT 'S256',
                 expires_at TIMESTAMPTZ NOT NULL
             )"#,
+            r#"CREATE TABLE IF NOT EXISTS artifacts (
+                id TEXT PRIMARY KEY,
+                user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                name TEXT NOT NULL,
+                size BIGINT NOT NULL CHECK (size BETWEEN 0 AND 26214400),
+                received BIGINT NOT NULL DEFAULT 0 CHECK (received >= 0 AND received <= size),
+                sha256 TEXT NOT NULL,
+                completed BOOLEAN NOT NULL DEFAULT FALSE,
+                created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+                expires_at TIMESTAMPTZ NOT NULL DEFAULT NOW() + INTERVAL '1 day'
+            )"#,
+            r#"CREATE TABLE IF NOT EXISTS artifact_chunks (
+                artifact_id TEXT NOT NULL REFERENCES artifacts(id) ON DELETE CASCADE,
+                byte_offset BIGINT NOT NULL CHECK (byte_offset >= 0),
+                data BYTEA NOT NULL CHECK (octet_length(data) BETWEEN 1 AND 1048576),
+                PRIMARY KEY (artifact_id, byte_offset)
+            )"#,
+            r#"CREATE INDEX IF NOT EXISTS artifacts_owner ON artifacts (user_id, created_at DESC)"#,
+            r#"CREATE INDEX IF NOT EXISTS artifacts_expiry ON artifacts (expires_at)"#,
             r#"CREATE TABLE IF NOT EXISTS device_jobs (
                 id TEXT PRIMARY KEY,
                 user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
@@ -184,6 +207,8 @@ impl Db {
                 result JSONB,
                 UNIQUE (user_id, idempotency_key)
             )"#,
+            r#"ALTER TABLE artifacts ADD COLUMN IF NOT EXISTS job_id TEXT
+               REFERENCES device_jobs(id) ON DELETE SET NULL"#,
             r#"CREATE INDEX IF NOT EXISTS device_jobs_queue ON device_jobs (created_at, id)
                WHERE status = 'queued'"#,
             r#"CREATE INDEX IF NOT EXISTS device_jobs_user ON device_jobs (user_id, created_at DESC)"#,
