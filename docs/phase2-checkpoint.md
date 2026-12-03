@@ -14,7 +14,7 @@ The execution branch is `feat/pluxa-core-execution`, based on Phase 1 commit `64
 | MCP | `devices` exposes permitted tool names. `tools/list` filters tools by the device access mode. `jobs_status` lists recent inspection jobs under the authenticated account. |
 | File transfer | The hub hashes source bytes with SHA-256. Updated destination agents validate before writing and acknowledge the digest. Unix agents finalize with a temporary sibling file and a scoped rename. Windows overwrites use the existing opened file to preserve its ACL. A legacy destination is reported as unverified. |
 | Desktop | Windows agents enumerate visible titled windows and request native focus. Linux X11 agents enumerate, focus, and capture visible windows using an authenticated local display. The console checks advertised capabilities. Wayland and headless Linux do not advertise desktop tools. |
-| Resumable artifacts | Authenticated uploads reserve up to 25 MiB per file and 100 MiB or 32 records per account. PostgreSQL persists 1 MiB chunks. A retry must match the stored bytes at that offset. Completion checks SHA-256, then makes the object downloadable. An artifact can reference an inspection job owned by the same account. MCP lists completed artifact metadata. |
+| Resumable artifacts | Authenticated uploads reserve up to 25 MiB per file and 100 MiB or 32 records per account. PostgreSQL persists 1 MiB chunks. A retry must match the stored bytes at that offset. Completion checks SHA-256, then makes the object downloadable. An artifact can reference an inspection job owned by the same account. MCP lists completed artifact metadata. The Console job row opens an artifact panel filtered to that job, where uploading, resuming, and downloading use the existing integrity checks. |
 
 ## Platform verification
 
@@ -40,7 +40,7 @@ During rollback, retain the database and switch the application image back to th
 
 1. Add an acknowledged stop protocol for devices that disconnect immediately before revocation. Online replacements and revocations already signal the old agent to stop supervised sessions.
 2. Add semantic accessibility, window capture, display selection, DPI handling, and explicit clipboard permissions. Linux X11 uses a disposable virtual display. Wayland and macOS adapters still need authorized test environments.
-3. Extend the inspection job contract with structured progress and richer artifact presentation. Add an integration test that interrupts the worker during an active lease and verifies no duplicate dispatch after restart.
+3. Extend the inspection job contract with structured progress and long-running execution. The existing integration test interrupts the hub during an active lease and verifies that the job reaches the interrupted state without a new dispatch.
 4. Extend verified resumable hub artifacts to direct agent-to-agent chunk sessions. Add scheduled retention policy controls and verify interruption on agent restart.
 5. Complete real browser acceptance for the new console, privilege and tenant isolation coverage, and actual ChatGPT and Claude connector verification on development.
 

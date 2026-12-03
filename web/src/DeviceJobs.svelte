@@ -1,10 +1,13 @@
 <script>
+  import Artifacts from './Artifacts.svelte';
+
   let { token, device } = $props();
   let jobs = $state([]);
   let error = $state('');
   let loading = $state(true);
   let submitting = $state(false);
   let cancelling = $state('');
+  let artifactJob = $state('');
   let requestKey = $state('');
   let priority = $state(0);
   let delay = $state(0);
@@ -101,11 +104,22 @@
           <li>
             <time datetime={job.created_at}>{new Date(job.created_at).toLocaleString()}</time>
             <span> · {job.status}{job.attempt ? ` · Attempt ${job.attempt}` : ''}</span>
+            {#if job.status === 'retrying' || (job.status === 'queued' && job.delay_seconds)}
+              <span> · Eligible <time datetime={job.available_at}>{new Date(job.available_at).toLocaleString()}</time></span>
+            {/if}
+            {#if job.finished_at}
+              <span> · Finished <time datetime={job.finished_at}>{new Date(job.finished_at).toLocaleString()}</time></span>
+            {/if}
             {#if job.result?.os}
               <span> · {job.result.os} / {job.result.arch}</span>
             {/if}
             {#if ['queued', 'retrying', 'running'].includes(job.status)}
               <button class="btn btn-sm" onclick={() => cancel(job.id)} disabled={cancelling !== ''}>Cancel</button>
+            {/if}
+            <button class="btn btn-sm" aria-expanded={artifactJob === job.id}
+                    onclick={() => artifactJob = artifactJob === job.id ? '' : job.id}>Artifacts</button>
+            {#if artifactJob === job.id}
+              <Artifacts {token} jobId={job.id} />
             {/if}
           </li>
         {/each}

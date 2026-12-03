@@ -1,5 +1,5 @@
 <script>
-  let { token } = $props();
+  let { token, jobId = null } = $props();
   const chunkSize = 1024 * 1024;
   const maxSize = 25 * chunkSize;
   let artifacts = $state([]);
@@ -21,8 +21,8 @@
 
   async function refresh() {
     const data = await (await api('')).json();
-    artifacts = data.artifacts;
-    return data.artifacts;
+    artifacts = data.artifacts.filter(item => !jobId || item.job_id === jobId);
+    return artifacts;
   }
 
   async function digest(data) {
@@ -47,7 +47,7 @@
         const response = await api('', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ name: file.name, size: file.size, sha256 })
+          body: JSON.stringify({ name: file.name, size: file.size, sha256, job_id: jobId })
         });
         ({ artifact } = await response.json());
       }
@@ -132,7 +132,7 @@
     <button class="btn btn-primary" onclick={() => input?.click()} disabled={busy}>Upload or resume file</button>
     {#if notice}<p role="status">{notice}</p>{/if}
     {#if artifacts.length === 0}
-      <p>No artifacts yet.</p>
+      <p>{jobId ? 'No artifacts attached to this job.' : 'No artifacts yet.'}</p>
     {:else}
       <ul>
         {#each artifacts as artifact (artifact.id)}
