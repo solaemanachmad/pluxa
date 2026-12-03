@@ -7,17 +7,27 @@ use std::path::{Path, PathBuf};
 pub struct Guard {
     pub mode: AccessMode,
     pub workspace: PathBuf,
+    pub workspace_dir: Option<std::sync::Arc<cap_std::fs::Dir>>,
 }
 
 impl Guard {
     pub fn new(mode: AccessMode, workspace: PathBuf) -> Result<Self> {
         if !workspace.exists() {
-            let _ = std::fs::create_dir_all(&workspace);
+            std::fs::create_dir_all(&workspace)?;
         }
-        let canonical = std::fs::canonicalize(&workspace).unwrap_or(workspace);
+        let canonical = std::fs::canonicalize(&workspace)?;
+        let workspace_dir = if mode == AccessMode::Full {
+            None
+        } else {
+            Some(std::sync::Arc::new(cap_std::fs::Dir::open_ambient_dir(
+                &canonical,
+                cap_std::ambient_authority(),
+            )?))
+        };
         Ok(Self {
             mode,
             workspace: canonical,
+            workspace_dir,
         })
     }
 
@@ -33,7 +43,7 @@ impl Guard {
     pub fn ensure_shell_allowed(&self) -> Result<()> {
         if !self.mode.allows_shell() {
             return Err(anyhow!(
-                "Shell execution blocked: This PC agent is running in 'readonly' mode."
+                "Shell execution requires explicit full access mode."
             ));
         }
         Ok(())
@@ -61,6 +71,15 @@ impl Guard {
             return Ok(joined);
         }
 
+        if candidate
+            .components()
+            .any(|part| matches!(part, std::path::Component::ParentDir))
+        {
+            return Err(anyhow!(
+                "Parent path components are not allowed in restricted modes"
+            ));
+        }
+
         // For Readonly and Workspace modes, enforce both lexical & symlink-resolved boundary
         let normalized = normalize_lexical(&joined);
         let root_norm = normalize_lexical(&self.workspace);
@@ -73,18 +92,7 @@ impl Guard {
             ));
         }
 
-        if joined.exists() {
-            let real = std::fs::canonicalize(&joined)?;
-            if !real.starts_with(&self.workspace) {
-                return Err(anyhow!(
-                    "Sandbox violation: Symlink target '{}' escapes workspace '{}'",
-                    real.display(),
-                    self.workspace.display()
-                ));
-            }
-        }
-
-        Ok(joined)
+        Ok(normalized)
     }
 }
 
@@ -101,4 +109,25 @@ fn normalize_lexical(path: &Path) -> PathBuf {
         }
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn readonly_rejects_mutating_capabilities() {
+        let guard = Guard::new(AccessMode::Readonly, std::env::temp_dir()).unwrap();
+        assert!(guard.ensure_write_allowed().is_err());
+        assert!(guard.ensure_shell_allowed().is_err());
+        assert!(guard.ensure_full_allowed().is_err());
+    }
+
+    #[test]
+    fn workspace_rejects_parent_escape() {
+        let root = std::env::current_dir().unwrap();
+        let guard = Guard::new(AccessMode::Workspace, root).unwrap();
+        assert!(guard.resolve_path("../outside").is_err());
+        assert!(guard.ensure_shell_allowed().is_err());
+    }
 }

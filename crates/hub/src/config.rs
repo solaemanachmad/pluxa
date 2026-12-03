@@ -14,11 +14,10 @@ pub struct Config {
 }
 
 impl Config {
-    pub fn from_env() -> Self {
+    pub fn from_env() -> anyhow::Result<Self> {
         let bind_addr = env::var("PLUXA_BIND")
             .unwrap_or_else(|_| "0.0.0.0:8080".to_string());
-        let master_token = env::var("PLUXA_TOKEN")
-            .unwrap_or_else(|_| "pluxa-dev-secret-token".to_string());
+        let master_token = required_env("PLUXA_TOKEN")?;
         let public_url = env::var("PLUXA_PUBLIC_URL")
             .unwrap_or_else(|_| "https://pluxa.tech".to_string())
             .trim_end_matches('/')
@@ -27,8 +26,7 @@ impl Config {
             .unwrap_or_else(|_| "https://router.pluxa.tech/v1".to_string());
         let research_url = env::var("RESEARCH_URL")
             .unwrap_or_else(|_| "https://research.pluxa.tech".to_string());
-        let database_url = env::var("DATABASE_URL")
-            .unwrap_or_else(|_| "postgresql://pluxa:pluxa-db-secret@pluxa-db:5432/pluxa".to_string());
+        let database_url = required_env("DATABASE_URL")?;
         let open_signup = env::var("PLUXA_SIGNUP")
             .or_else(|_| env::var("PLUXA_OPEN_SIGNUP"))
             .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
@@ -37,7 +35,7 @@ impl Config {
         let mail_from = env::var("MAIL_FROM")
             .unwrap_or_else(|_| "Pluxa <noreply@pluxa.tech>".to_string());
 
-        Self {
+        Ok(Self {
             bind_addr,
             master_token,
             public_url,
@@ -47,6 +45,12 @@ impl Config {
             open_signup,
             resend_api_key,
             mail_from,
-        }
+        })
     }
+}
+
+fn required_env(name: &str) -> anyhow::Result<String> {
+    let value = env::var(name).map_err(|_| anyhow::anyhow!("Missing required configuration: {name}"))?;
+    if value.trim().is_empty() { anyhow::bail!("Empty required configuration: {name}"); }
+    Ok(value)
 }

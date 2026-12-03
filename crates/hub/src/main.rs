@@ -40,7 +40,7 @@ async fn main() -> anyhow::Result<()> {
         )
         .init();
 
-    let config = Config::from_env();
+    let config = Config::from_env()?;
     let bind = config.bind_addr.clone();
 
     info!("Connecting to PostgreSQL database...");
@@ -124,6 +124,6 @@ async fn main() -> anyhow::Result<()> {
 
     info!("Pluxa Hub v0.2.0 listening on http://{}", bind);
     let listener = tokio::net::TcpListener::bind(&bind).await?;
-    axum::serve(listener, app).await?;
+    axum::serve(listener, app.into_make_service_with_connect_info::<std::net::SocketAddr>()).await?;
     Ok(())
 }

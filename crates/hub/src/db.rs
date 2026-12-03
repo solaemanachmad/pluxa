@@ -169,9 +169,14 @@ impl Db {
                WHERE slug = 'research' AND endpoint = 'http://hub:8000/mcp'"#,
         ];
 
+        let mut transaction = self.pool.begin().await?;
+        sqlx::query("SELECT pg_advisory_xact_lock(735214962)")
+            .execute(&mut *transaction)
+            .await?;
         for sql in stmts {
-            sqlx::query(sql).execute(&self.pool).await?;
+            sqlx::query(sql).execute(&mut *transaction).await?;
         }
+        transaction.commit().await?;
         Ok(())
     }
 
@@ -182,10 +187,19 @@ impl Db {
         Ok(row.get::<i64, _>("cnt"))
     }
 
-    pub async fn create_user(&self, email: &str, password_hash: &str) -> Result<User> {
+    pub async fn create_user(&self, email: &str, password_hash: &str, open_signup: bool) -> Result<Option<User>> {
         let norm = email.trim().to_lowercase();
         let default_name = norm.split('@').next().unwrap_or("user").to_string();
-        let existing = self.count_users().await?;
+        let mut transaction = self.pool.begin().await?;
+        sqlx::query("SELECT pg_advisory_xact_lock(735214963)")
+            .execute(&mut *transaction)
+            .await?;
+        let existing: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM users")
+            .fetch_one(&mut *transaction)
+            .await?;
+        if existing > 0 && !open_signup {
+            return Ok(None);
+        }
         let role = if existing == 0 { "admin" } else { "user" };
         let id = Uuid::new_v4().to_string();
 
@@ -198,11 +212,12 @@ impl Db {
         .bind(&default_name)
         .bind(password_hash)
         .bind(role)
-        .fetch_one(&self.pool)
+        .fetch_one(&mut *transaction)
         .await
         .map_err(|e| anyhow!("Email already registered or database error: {}", e))?;
 
-        Ok(Self::row_to_user(&row))
+        transaction.commit().await?;
+        Ok(Some(Self::row_to_user(&row)))
     }
 
     fn row_to_user(r: &sqlx::postgres::PgRow) -> User {
@@ -462,11 +477,12 @@ impl Db {
         Ok(())
     }
 
-    pub async fn get_device_name(&self, device_id: &str) -> Option<String> {
+    pub async fn get_device_name(&self, device_id: &str, user_id: &str) -> Option<String> {
         let row = sqlx::query(
-            "SELECT name FROM devices WHERE device_id = $1 AND revoked = FALSE ORDER BY last_seen DESC LIMIT 1",
+            "SELECT name FROM devices WHERE device_id = $1 AND user_id = $2 AND revoked = FALSE ORDER BY last_seen DESC LIMIT 1",
         )
         .bind(device_id)
+        .bind(user_id)
         .fetch_optional(&self.pool)
         .await
         .ok()
@@ -502,19 +518,19 @@ impl Db {
     }
 
     /// Returns `Some((user_id, device_id))` if the device token is valid and not revoked.
-    pub async fn verify_device_token(&self, raw_token: &str) -> Result<Option<(String, String)>> {
+    pub async fn verify_device_token(&self, raw_token: &str) -> Result<Option<(String, String, String)>> {
         let hashed = token_hash(raw_token);
         let row = sqlx::query(
             "UPDATE devices SET last_seen = NOW()
              WHERE (token = $1 OR token = $2) AND revoked = FALSE
-             RETURNING user_id, device_id",
+             RETURNING user_id, device_id, mode",
         )
         .bind(&hashed)
         .bind(raw_token)
         .fetch_optional(&self.pool)
         .await?;
 
-        Ok(row.map(|r| (r.get("user_id"), r.get("device_id"))))
+        Ok(row.map(|r| (r.get("user_id"), r.get("device_id"), r.get("mode"))))
     }
 
     pub async fn list_paired_devices(&self, user_id: &str, is_admin: bool) -> Result<Vec<PairedDevice>> {
@@ -610,24 +626,34 @@ impl Db {
         Ok(())
     }
 
-    pub async fn consume_oauth_code(&self, code: &str) -> Result<Option<OAuthCodeRecord>> {
-        let row = sqlx::query(
-            "DELETE FROM oauth_codes WHERE code = $1 AND expires_at > NOW()
-             RETURNING code, client_id, user_id, redirect_uri, code_challenge, code_challenge_method, expires_at",
+    pub async fn exchange_oauth_code(
+        &self,
+        code: &str,
+        client_id: &str,
+        redirect_uri: &str,
+        challenge: &str,
+    ) -> Result<Option<String>> {
+        let token = format!("plxs_{}", Uuid::new_v4().simple());
+        let result = sqlx::query(
+            "WITH consumed AS (
+                DELETE FROM oauth_codes
+                WHERE code = $1 AND client_id = $2 AND redirect_uri = $3
+                    AND code_challenge = $4 AND code_challenge_method = 'S256'
+                    AND expires_at > NOW()
+                RETURNING user_id
+             )
+             INSERT INTO sessions (token, user_id, label, expires_at)
+             SELECT $5, user_id, $6, NOW() + INTERVAL '720 hours' FROM consumed",
         )
         .bind(code)
-        .fetch_optional(&self.pool)
+        .bind(client_id)
+        .bind(redirect_uri)
+        .bind(challenge)
+        .bind(token_hash(&token))
+        .bind(format!("oauth:{client_id}"))
+        .execute(&self.pool)
         .await?;
-
-        Ok(row.map(|r| OAuthCodeRecord {
-            code: r.get("code"),
-            client_id: r.get("client_id"),
-            user_id: r.get("user_id"),
-            redirect_uri: r.get("redirect_uri"),
-            code_challenge: r.get("code_challenge"),
-            code_challenge_method: r.get("code_challenge_method"),
-            expires_at: r.get("expires_at"),
-        }))
+        Ok((result.rows_affected() == 1).then_some(token))
     }
 
     pub async fn log_audit(

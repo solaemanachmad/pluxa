@@ -13,18 +13,15 @@ use tokio::sync::mpsc;
 use tracing::{info, warn};
 
 /// WebSocket upgrade endpoint `/ws/agent` where PC agents connect outbound to Oracle Cloud.
-pub async fn agent_ws(
-    ws: WebSocketUpgrade,
-    State(state): State<AppState>,
-) -> impl IntoResponse {
+pub async fn agent_ws(ws: WebSocketUpgrade, State(state): State<AppState>) -> impl IntoResponse {
     ws.on_upgrade(move |socket| handle_agent_socket(socket, state))
 }
 
 async fn handle_agent_socket(socket: WebSocket, state: AppState) {
     let (mut ws_tx, mut ws_rx) = socket.split();
-    let (tx, mut rx) = mpsc::unbounded_channel::<Frame>();
+    let (tx, mut rx) = mpsc::channel::<Frame>(64);
 
-    let mut registered_device_id: Option<String> = None;
+    let mut registered_device = None;
 
     let send_task = tokio::spawn(async move {
         while let Some(frame) = rx.recv().await {
@@ -53,11 +50,23 @@ async fn handle_agent_socket(socket: WebSocket, state: AppState) {
 
         match frame {
             Frame::Register { token, mut info } => {
-                let Some(owner_id) =
-                    auth::verify_agent_token(&token, &state.db, &state.config.master_token).await
+                if registered_device.is_some() {
+                    break;
+                }
+                let Some(owner_id) = auth::verify_agent_token(
+                    &token,
+                    &info.device_id,
+                    info.mode,
+                    &state.db,
+                    &state.config.master_token,
+                )
+                .await
                 else {
-                    warn!("Rejected unauthorized/revoked token for device '{}'", info.device_id);
-                    let _ = tx.send(Frame::Registered {
+                    warn!(
+                        "Rejected unauthorized/revoked token for device '{}'",
+                        info.device_id
+                    );
+                    let _ = tx.try_send(Frame::Registered {
                         ok: false,
                         message: "Unauthorized or revoked device token. Pair device again."
                             .to_string(),
@@ -67,7 +76,7 @@ async fn handle_agent_socket(socket: WebSocket, state: AppState) {
                 };
 
                 let dev_id = info.device_id.clone();
-                if let Some(saved_name) = state.db.get_device_name(&dev_id).await {
+                if let Some(saved_name) = state.db.get_device_name(&dev_id, &owner_id).await {
                     info.name = saved_name;
                 } else if info.name.trim().is_empty() {
                     info.name = dev_id.clone();
@@ -77,27 +86,38 @@ async fn handle_agent_socket(socket: WebSocket, state: AppState) {
                     "Device registered: '{}' (name='{}') owner='{}' ({}/{}, mode: {:?}, container: {})",
                     dev_id, info.name, owner_id, info.os, info.arch, info.mode, info.container
                 );
-                state.registry.register(owner_id, info, tx.clone()).await;
-                registered_device_id = Some(dev_id.clone());
+                let session = match state.registry.register(owner_id, info, tx.clone()).await {
+                    Ok(session) => session,
+                    Err(error) => {
+                        warn!("Registration rejected: {}", error);
+                        break;
+                    }
+                };
+                registered_device = Some((dev_id.clone(), session));
 
-                let _ = tx.send(Frame::Registered {
+                let _ = tx.try_send(Frame::Registered {
                     ok: true,
                     message: format!("Connected to Pluxa Hub as '{}'", dev_id),
                 });
             }
             Frame::Output { call_id, ok, data } => {
-                state.registry.complete_call(&call_id, ok, data).await;
+                if let Some((_, session)) = &registered_device {
+                    state
+                        .registry
+                        .complete_call(*session, &call_id, ok, data)
+                        .await;
+                }
             }
             Frame::Ping => {
-                let _ = tx.send(Frame::Pong);
+                let _ = tx.try_send(Frame::Pong);
             }
             _ => {}
         }
     }
 
-    if let Some(dev_id) = registered_device_id {
+    if let Some((dev_id, session)) = registered_device {
         info!("Device disconnected: '{}'", dev_id);
-        state.registry.unregister(&dev_id).await;
+        state.registry.unregister_session(&dev_id, session).await;
     }
 
     send_task.abort();

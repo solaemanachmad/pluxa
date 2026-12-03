@@ -7,7 +7,7 @@ use std::str::FromStr;
 pub enum AccessMode {
     /// Only read files, list directories, and inspect running processes.
     Readonly,
-    /// Read/write files and run commands strictly inside the configured workspace root.
+    /// Read/write files within the workspace. Shell execution is disabled.
     Workspace,
     /// Full filesystem and shell access under the current user account.
     Full,
@@ -19,7 +19,7 @@ impl AccessMode {
     }
 
     pub fn allows_shell(&self) -> bool {
-        matches!(self, AccessMode::Workspace | AccessMode::Full)
+        matches!(self, AccessMode::Full)
     }
 
     pub fn as_str(&self) -> &'static str {
@@ -43,5 +43,20 @@ impl FromStr for AccessMode {
                 "Invalid mode '{other}'. Expected: readonly, workspace, or full"
             )),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn readonly_denies_mutation_and_shell() {
+        assert!(!AccessMode::Readonly.allows_write());
+        assert!(!AccessMode::Readonly.allows_shell());
+    }
+    #[test]
+    fn full_mode_preserves_owner_capabilities() {
+        assert!(AccessMode::Full.allows_write());
+        assert!(AccessMode::Full.allows_shell());
     }
 }
