@@ -6,7 +6,7 @@ pub mod desktop;
 pub mod desktop;
 pub mod fs;
 #[cfg(target_os = "linux")]
-mod pty_linux;
+pub(crate) mod pty_linux;
 #[cfg(windows)]
 pub(crate) mod pty_windows;
 pub mod shell;

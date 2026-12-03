@@ -744,6 +744,9 @@ pub async fn revoke_device(
             if updated == 0 && !disconnected {
                 return (StatusCode::NOT_FOUND, Json(json!({ "ok": false, "error": "Device not found or access denied." })));
             }
+            if let Err(err) = state.db.reconcile_pty(&principal.user_id, &req.device_id, None).await {
+                tracing::warn!(%err, "Could not expire revoked terminal records");
+            }
             (
                 StatusCode::OK,
                 Json(json!({ "ok": true, "revoked": req.device_id })),

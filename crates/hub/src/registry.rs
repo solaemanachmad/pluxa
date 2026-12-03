@@ -179,6 +179,13 @@ impl Registry {
                 "Tool is unavailable in this device's access mode"
             );
             // Map clean single-word tool names to legacy agent names if an older agent binary is connected
+            if tool == "pty_session" {
+                let expected = args.get("agent_instance").and_then(Value::as_str);
+                anyhow::ensure!(
+                    expected.is_some() && expected == dev.info.agent_instance.as_deref(),
+                    "Terminal belongs to another agent process"
+                );
+            }
             let has_exact = dev.info.tools.iter().any(|t| t.name == tool);
             let mapped = if has_exact {
                 tool.to_string()
@@ -256,6 +263,7 @@ mod tests {
     fn device() -> DeviceInfo {
         DeviceInfo {
             device_id: "test-device".into(),
+            agent_instance: None,
             name: "test".into(),
             os: "linux".into(),
             arch: "test".into(),

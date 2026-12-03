@@ -6,6 +6,8 @@
   let submitting = $state(false);
   let cancelling = $state('');
   let requestKey = $state('');
+  let priority = $state(0);
+  let delay = $state(0);
 
   async function load(signal) {
     try {
@@ -38,7 +40,7 @@
     error = '';
     requestKey ||= crypto.randomUUID();
     try {
-      await change('/api/jobs', { device, idempotency_key: requestKey });
+      await change('/api/jobs', { device, idempotency_key: requestKey, priority, delay_seconds: delay ?? 0 });
       requestKey = '';
       await load();
     } catch (exception) {
@@ -74,6 +76,17 @@
 
 <section class="card">
   <div class="card-body">
+    <label>
+      Priority
+      <select class="input" bind:value={priority} disabled={submitting} onchange={() => requestKey = ''}>
+        <option value={-1}>Low</option><option value={0}>Normal</option><option value={1}>High</option>
+      </select>
+    </label>
+    <label>
+      Delay (seconds)
+      <input class="input" type="number" min="0" max="300" bind:value={delay} disabled={submitting}
+             oninput={() => requestKey = ''} />
+    </label>
     <button class="btn btn-primary" onclick={submit} disabled={submitting}>
       {submitting ? 'Submitting…' : 'Inspect device'}
     </button>
@@ -87,11 +100,11 @@
         {#each jobs.filter(job => job.device_id === device) as job (job.id)}
           <li>
             <time datetime={job.created_at}>{new Date(job.created_at).toLocaleString()}</time>
-            <span> · {job.status}</span>
+            <span> · {job.status}{job.attempt ? ` · Attempt ${job.attempt}` : ''}</span>
             {#if job.result?.os}
               <span> · {job.result.os} / {job.result.arch}</span>
             {/if}
-            {#if job.status === 'queued'}
+            {#if ['queued', 'retrying', 'running'].includes(job.status)}
               <button class="btn btn-sm" onclick={() => cancel(job.id)} disabled={cancelling !== ''}>Cancel</button>
             {/if}
           </li>

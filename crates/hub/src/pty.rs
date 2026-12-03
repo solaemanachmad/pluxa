@@ -42,6 +42,24 @@ fn db_error(err: anyhow::Error) -> Response {
     )
 }
 
+async fn current_instance(state: &AppState, user: &str, device: &str) -> Option<String> {
+    state
+        .registry
+        .list_devices_for(user, false)
+        .await
+        .into_iter()
+        .find(|target| {
+            target.device_id == device
+                && target.mode.allows_shell()
+                && target
+                    .modules
+                    .iter()
+                    .any(|module| matches!(module.as_str(), "pty-systemd-v1" | "pty-conpty-v1"))
+        })
+        .and_then(|target| target.agent_instance)
+        .filter(|id| Uuid::parse_str(id).is_ok())
+}
+
 pub async fn list(
     State(state): State<AppState>,
     Path(device): Path<String>,
@@ -50,6 +68,15 @@ pub async fn list(
     let Some(user) = owner(&state, &headers).await else {
         return error(StatusCode::UNAUTHORIZED, "Sign in to the console.");
     };
+    if let Some(instance) = current_instance(&state, &user, &device).await {
+        if let Err(err) = state
+            .db
+            .reconcile_pty(&user, &device, Some(&instance))
+            .await
+        {
+            return db_error(err);
+        }
+    }
     match state.db.list_pty(&user, &device).await {
         Ok(sessions) => (StatusCode::OK, Json(json!({ "sessions": sessions }))),
         Err(err) => db_error(err),
@@ -65,22 +92,21 @@ pub async fn create(
     let Some(user) = owner(&state, &headers).await else {
         return error(StatusCode::UNAUTHORIZED, "Sign in to the console.");
     };
-    let online = state.registry.list_devices_for(&user, false).await;
-    if !online.iter().any(|target| {
-        target.device_id == device
-            && target.mode.allows_shell()
-            && target
-                .modules
-                .iter()
-                .any(|module| matches!(module.as_str(), "pty-systemd-v1" | "pty-conpty-v1"))
-    }) {
+    let Some(instance) = current_instance(&state, &user, &device).await else {
         return error(
             StatusCode::NOT_FOUND,
-            "A Full-mode device with supervised PTY is required.",
+            "An updated Full-mode device with supervised PTY is required.",
         );
+    };
+    if let Err(err) = state
+        .db
+        .reconcile_pty(&user, &device, Some(&instance))
+        .await
+    {
+        return db_error(err);
     }
     let id = Uuid::new_v4().to_string();
-    match state.db.reserve_pty(&id, &user, &device).await {
+    match state.db.reserve_pty(&id, &user, &device, &instance).await {
         Ok(true) => {}
         Ok(false) => return error(StatusCode::CONFLICT, "Terminal session limit reached."),
         Err(err) => return db_error(err),
@@ -92,7 +118,7 @@ pub async fn create(
             false,
             &device,
             "pty_session",
-            json!({ "id": id, "action": "open", "rows": size.rows, "cols": size.cols }),
+            json!({ "id": id, "action": "open", "agent_instance": instance, "rows": size.rows, "cols": size.cols }),
             20,
         )
         .await;
@@ -125,13 +151,16 @@ pub async fn control(
     let Some(user) = owner(&state, &headers).await else {
         return error(StatusCode::UNAUTHORIZED, "Sign in to the console.");
     };
-    match state.db.owns_pty(&id, &user, &device).await {
+    let Some(instance) = current_instance(&state, &user, &device).await else {
+        return error(StatusCode::NOT_FOUND, "Terminal session unavailable.");
+    };
+    match state.db.owns_pty(&id, &user, &device, &instance).await {
         Ok(true) => {}
         Ok(false) => return error(StatusCode::NOT_FOUND, "Terminal session unavailable."),
         Err(err) => return db_error(err),
     }
     let closing = matches!(action, Action::Close);
-    let args = match action {
+    let mut args = match action {
         Action::Read { cursor } => json!({ "id": id, "action": "read", "cursor": cursor }),
         Action::Write { text } if text.len() <= 4096 => {
             json!({ "id": id, "action": "write", "text": text })
@@ -142,6 +171,7 @@ pub async fn control(
         Action::Close => json!({ "id": id, "action": "close" }),
         _ => return error(StatusCode::BAD_REQUEST, "Terminal input exceeds 4 KiB."),
     };
+    args["agent_instance"] = json!(instance);
     match state
         .registry
         .invoke_on_device(&user, false, &device, "pty_session", args, 12)

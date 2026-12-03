@@ -13,6 +13,10 @@ use uuid::Uuid;
 pub struct SubmitJob {
     device: String,
     idempotency_key: String,
+    #[serde(default)]
+    priority: i16,
+    #[serde(default)]
+    delay_seconds: i32,
 }
 
 type Response = (StatusCode, Json<Value>);
@@ -38,10 +42,12 @@ pub async fn submit(
         || request.device.len() > 128
         || request.idempotency_key.is_empty()
         || request.idempotency_key.len() > 128
+        || !(-2..=2).contains(&request.priority)
+        || !(0..=300).contains(&request.delay_seconds)
     {
         return error(
             StatusCode::BAD_REQUEST,
-            "Provide a device ID and an idempotency key.",
+            "Provide a device ID, idempotency key, priority from -2 to 2, and delay from 0 to 300 seconds.",
         );
     }
     let devices = state.registry.list_devices_for(&user.user_id, false).await;
@@ -59,13 +65,15 @@ pub async fn submit(
             &user.user_id,
             &request.device,
             &request.idempotency_key,
+            request.priority,
+            request.delay_seconds,
         )
         .await
     {
         Ok(Some(job)) => (StatusCode::ACCEPTED, Json(json!({ "job": job }))),
         Ok(None) => error(
             StatusCode::CONFLICT,
-            "This key is bound to another device or the queue is full.",
+            "The key was used with different parameters or the queue is full.",
         ),
         Err(err) => {
             tracing::error!(%err, "Could not submit a device job");
@@ -99,11 +107,8 @@ pub async fn cancel(
         return error(StatusCode::UNAUTHORIZED, "Sign in to cancel a job.");
     };
     match state.db.cancel_device_job(&user.user_id, &id).await {
-        Ok(true) => (
-            StatusCode::OK,
-            Json(json!({ "id": id, "status": "cancelled" })),
-        ),
-        Ok(false) => error(StatusCode::NOT_FOUND, "No queued job was found."),
+        Ok(Some(status)) => (StatusCode::OK, Json(json!({ "id": id, "status": status }))),
+        Ok(None) => error(StatusCode::NOT_FOUND, "No cancellable job was found."),
         Err(err) => {
             tracing::error!(%err, "Could not cancel device job");
             error(
@@ -149,7 +154,8 @@ async fn run_next(state: &AppState) -> anyhow::Result<()> {
                 "mode": public_detail(&value, "mode"),
             })),
         ),
-        _ => ("failed", None),
+        Ok((false, _)) => ("retryable", None),
+        Err(_) => ("interrupted", None),
     };
     state.db.finish_device_job(&job.id, status, output).await
 }

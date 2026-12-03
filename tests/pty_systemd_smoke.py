@@ -114,7 +114,38 @@ try:
         assert session not in request(sessions, token=token)["sessions"]
         group_procs = Path("/sys/fs/cgroup" + group + "/cgroup.procs")
         wait(lambda: not group_procs.exists() or not group_procs.read_text().strip())
-        print("Supervised PTY input, output, resize, ownership, reattach after hub restart, and process-tree cleanup passed.")
+        crash = request(sessions, args, token, expected=201)["id"]
+        unit = f"pluxa-pty-{crash.replace('-', '')}.service"
+        crash_path = f"{sessions}/{crash}"
+        wait(lambda: manager("show", "--property=ActiveState", "--value", unit) == "active")
+        command = 'sleep 120 & printf ' + chr(39) + 'CRASH_BG=%s' + chr(92) + 'n' + chr(39) + ' "$!"' + chr(10)
+        request(crash_path, {"action":"write","text":command}, token)
+        crash_output = b""
+        def crash_child():
+            global crash_output
+            frame = request(crash_path, {"action":"read","cursor":len(crash_output)}, token)
+            crash_output += base64.b64decode(frame["data_base64"])
+            return re.search(rb"CRASH_BG=(\d+)", crash_output)
+        descendant = wait(crash_child)[1].decode()
+        crash_group = manager("show", "--property=ControlGroup", "--value", unit)
+        crash_procs = Path("/sys/fs/cgroup" + crash_group + "/cgroup.procs")
+        assert descendant in crash_procs.read_text().splitlines()
+        agent.kill()
+        agent.wait(timeout=10)
+        wait(lambda: not crash_procs.exists() or not crash_procs.read_text().strip())
+
+        renewed_log = Path(tmp) / "agent2.log"
+        with renewed_log.open("w") as stream:
+            agent = subprocess.Popen(agent_cmd + ["--ephemeral", "--hub",
+                f"ws://127.0.0.1:{PORT}/ws/agent", "--name", device, "--mode", "full",
+                "--workspace", tmp], env=dict(os.environ, PLUXA_ENABLE_PTY="1"),
+                stdout=stream, stderr=stream)
+        code = wait(lambda: re.search(r"PLX-[A-F0-9]{12}", renewed_log.read_text())).group()
+        request("/api/pair/approve", {"code":code}, token)
+        wait(lambda: any(item["device_id"] == device for item in request("/api/status", token=token)["online_devices"]))
+        assert crash not in request(sessions, token=token)["sessions"]
+        request(crash_path, {"action":"read","cursor":0}, token, expected=404)
+        print("Supervised PTY input, output, resize, ownership, reattach after hub restart, agent crash cleanup, and stale-session reconciliation passed.")
 finally:
     if unit:
         subprocess.run(["systemctl", "--user", "--no-block", "stop", unit],

@@ -104,6 +104,27 @@ with tempfile.TemporaryDirectory() as folder:
         wait_for_status(lambda: any(job['id'] == device_job['id'] and job['status'] == 'completed'
             for job in request('/api/jobs', token=token)[0]['jobs']))
         assert device_job['id'] in str(call('jobs_status', {}, token))
+        delayed = {'device':'phase1-agent', 'idempotency_key':'scheduled', 'priority':2,
+                   'delay_seconds':30}
+        planned = request('/api/jobs', delayed, token, status=202)[0]['job']
+        assert planned['priority'] == 2 and planned['attempt'] == 0
+        assert request('/api/jobs', delayed, token, status=202)[0]['job']['id'] == planned['id']
+        request('/api/jobs', dict(delayed, priority=1), token, status=409)
+        assert request(f"/api/jobs/{planned['id']}/cancel", {}, token)[0]['status'] == 'cancelled'
+
+        os.kill(agent.pid, signal.SIGSTOP)
+        try:
+            active = request('/api/jobs', {'device':'phase1-agent', 'idempotency_key':'cancel-running'},
+                             token, status=202)[0]['job']
+            wait_for_status(lambda: any(job['id'] == active['id'] and job['status'] == 'running'
+                for job in request('/api/jobs', token=token)[0]['jobs']))
+            status = request(f"/api/jobs/{active['id']}/cancel", {}, token)[0]['status']
+            assert status == 'cancelling'
+        finally:
+            os.kill(agent.pid, signal.SIGCONT)
+        wait_for_status(lambda: any(job['id'] == active['id'] and job['status'] == 'cancelled'
+            and job['result'] is None and job['attempt'] == 1
+            for job in request('/api/jobs', token=token)[0]['jobs']))
         request('/api/terminal/phase1-agent/jobs', {'command':'true'}, status=401)
         request('/api/terminal/phase1-agent/jobs', {'command':'true'}, token, status=403)
         full_log = Path(folder) / 'full-agent.log'

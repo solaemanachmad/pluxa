@@ -8,6 +8,7 @@ use serde_json::{json, Value};
 use std::{
     collections::{HashMap, VecDeque},
     io::{Read, Write},
+    os::fd::{AsRawFd, FromRawFd, OwnedFd},
     process::{Command, Stdio},
     sync::{Arc, Mutex},
     time::{Duration, Instant},
@@ -95,6 +96,53 @@ fn systemctl(args: &[&str]) -> Result<std::process::Output> {
     systemctl_with_timeout("7s", args)
 }
 
+fn process_start(pid: u32) -> Result<u64> {
+    let stat = std::fs::read_to_string(format!("/proc/{pid}/stat"))?;
+    Ok(stat
+        .rsplit_once(')')
+        .and_then(|(_, fields)| fields.split_whitespace().nth(19))
+        .ok_or_else(|| anyhow!("Could not verify agent process identity"))?
+        .parse()?)
+}
+
+pub(crate) fn monitor_helper(pid: u32, start: u64) -> Result<i32> {
+    ensure!(
+        enabled() && pid > 1 && process_start(pid)? == start,
+        "Invalid PTY parent process"
+    );
+    let fd = unsafe { libc::syscall(libc::SYS_pidfd_open, pid, 0) };
+    if fd < 0 {
+        return Err(std::io::Error::last_os_error().into());
+    }
+    let fd = unsafe { OwnedFd::from_raw_fd(fd as i32) };
+    ensure!(process_start(pid)? == start, "PTY parent process changed");
+    let mut event = libc::pollfd {
+        fd: fd.as_raw_fd(),
+        events: libc::POLLIN,
+        revents: 0,
+    };
+    let ready = unsafe { libc::poll(&mut event, 1, 0) };
+    ensure!(ready == 0, "PTY parent process is unavailable");
+    let mut shell = Command::new("/bin/sh")
+        .arg("-i")
+        .env_remove("PLUXA_TOKEN")
+        .env_remove("DATABASE_URL")
+        .spawn()?;
+    loop {
+        let code = unsafe { libc::poll(&mut event, 1, 250) };
+        if code > 0 {
+            // Leaving the main systemd process makes systemd kill the remaining cgroup.
+            return Ok(130);
+        }
+        if code < 0 && std::io::Error::last_os_error().kind() != std::io::ErrorKind::Interrupted {
+            return Err(std::io::Error::last_os_error().into());
+        }
+        if let Some(status) = shell.try_wait()? {
+            return Ok(status.code().unwrap_or(1));
+        }
+    }
+}
+
 fn open(id: Uuid, args: &Value, guard: &Guard) -> Result<Session> {
     ensure!(
         systemctl(&["is-system-running"])?.status.success(),
@@ -118,6 +166,7 @@ fn open(id: Uuid, args: &Value, guard: &Guard) -> Result<Session> {
         "--property=TasksMax=64",
         "--property=NoNewPrivileges=yes",
         "--setenv=TERM=xterm-256color",
+        "--setenv=PLUXA_ENABLE_PTY=1",
     ]);
     command.arg(format!("--unit={unit}"));
     let cwd = guard
@@ -125,7 +174,12 @@ fn open(id: Uuid, args: &Value, guard: &Guard) -> Result<Session> {
         .to_str()
         .ok_or_else(|| anyhow!("Workspace path must be UTF-8"))?;
     command.arg(format!("--working-directory={cwd}"));
-    command.args(["--", "/bin/sh", "-i"]);
+    let pid = std::process::id();
+    command.arg("--");
+    command.arg(std::env::current_exe()?);
+    command.arg("--pluxa-pty-monitor");
+    command.arg(pid.to_string());
+    command.arg(process_start(pid)?.to_string());
     let mut reader = pair.master.try_clone_reader()?;
     let writer = pair.master.take_writer()?;
     let fd = pair

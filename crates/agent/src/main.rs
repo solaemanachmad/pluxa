@@ -40,6 +40,25 @@ async fn main() -> anyhow::Result<()> {
             std::process::exit(modules::pty_windows::helper(id)?);
         }
     }
+    #[cfg(target_os = "linux")]
+    {
+        let arguments: Vec<_> = std::env::args_os().collect();
+        if arguments
+            .get(1)
+            .is_some_and(|value| value == "--pluxa-pty-monitor")
+        {
+            anyhow::ensure!(arguments.len() == 4, "Invalid PTY monitor arguments");
+            let pid = arguments[2]
+                .to_str()
+                .ok_or_else(|| anyhow::anyhow!("Invalid PTY parent ID"))?
+                .parse()?;
+            let start = arguments[3]
+                .to_str()
+                .ok_or_else(|| anyhow::anyhow!("Invalid PTY parent timestamp"))?
+                .parse()?;
+            std::process::exit(modules::pty_linux::monitor_helper(pid, start)?);
+        }
+    }
     tracing_subscriber::fmt()
         .with_env_filter(std::env::var("RUST_LOG").unwrap_or_else(|_| "agent=info".to_string()))
         .init();
@@ -72,6 +91,7 @@ async fn main() -> anyhow::Result<()> {
     );
 
     let info = DeviceInfo {
+        agent_instance: Some(uuid::Uuid::new_v4().to_string()),
         name: device_id.clone(),
         device_id: device_id.clone(),
         os: os.clone(),

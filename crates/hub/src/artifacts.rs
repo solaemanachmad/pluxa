@@ -198,6 +198,9 @@ pub async fn cleanup(state: AppState) {
     let mut timer = tokio::time::interval(std::time::Duration::from_secs(60));
     loop {
         timer.tick().await;
+        if let Err(err) = state.db.purge_device_jobs().await {
+            tracing::warn!(%err, "Could not purge expired device jobs");
+        }
         if let Err(err) = state.db.purge_artifacts().await {
             tracing::warn!(%err, "Could not purge expired artifacts");
         }
