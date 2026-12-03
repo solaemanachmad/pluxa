@@ -3,7 +3,8 @@ use anyhow::{anyhow, Result};
 use chrono::{DateTime, Duration, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use sqlx::{postgres::PgPoolOptions, PgPool, Row};
+use sqlx_core::{query::query, query_scalar::query_scalar, row::Row};
+use sqlx_postgres::{PgPool, PgPoolOptions, PgRow};
 use uuid::Uuid;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -170,18 +171,18 @@ impl Db {
         ];
 
         let mut transaction = self.pool.begin().await?;
-        sqlx::query("SELECT pg_advisory_xact_lock(735214962)")
+        query("SELECT pg_advisory_xact_lock(735214962)")
             .execute(&mut *transaction)
             .await?;
         for sql in stmts {
-            sqlx::query(sql).execute(&mut *transaction).await?;
+            query(sql).execute(&mut *transaction).await?;
         }
         transaction.commit().await?;
         Ok(())
     }
 
     pub async fn count_users(&self) -> Result<i64> {
-        let row = sqlx::query("SELECT COUNT(*) as cnt FROM users")
+        let row = query("SELECT COUNT(*) as cnt FROM users")
             .fetch_one(&self.pool)
             .await?;
         Ok(row.get::<i64, _>("cnt"))
@@ -191,10 +192,10 @@ impl Db {
         let norm = email.trim().to_lowercase();
         let default_name = norm.split('@').next().unwrap_or("user").to_string();
         let mut transaction = self.pool.begin().await?;
-        sqlx::query("SELECT pg_advisory_xact_lock(735214963)")
+        query("SELECT pg_advisory_xact_lock(735214963)")
             .execute(&mut *transaction)
             .await?;
-        let existing: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM users")
+        let existing: i64 = query_scalar("SELECT COUNT(*) FROM users")
             .fetch_one(&mut *transaction)
             .await?;
         if existing > 0 && !open_signup {
@@ -203,7 +204,7 @@ impl Db {
         let role = if existing == 0 { "admin" } else { "user" };
         let id = Uuid::new_v4().to_string();
 
-        let row = sqlx::query(
+        let row = query(
             "INSERT INTO users (id, email, username, password_hash, role) VALUES ($1, $2, $3, $4, $5)
              RETURNING id, email, username, password_hash, role, totp_secret, totp_enabled, email_verified, created_at",
         )
@@ -220,7 +221,7 @@ impl Db {
         Ok(Some(Self::row_to_user(&row)))
     }
 
-    fn row_to_user(r: &sqlx::postgres::PgRow) -> User {
+    fn row_to_user(r: &PgRow) -> User {
         User {
             id: r.get("id"),
             email: r.get("email"),
@@ -236,7 +237,7 @@ impl Db {
 
     pub async fn find_user_by_email(&self, email: &str) -> Result<Option<User>> {
         let norm = email.trim().to_lowercase();
-        let row = sqlx::query(
+        let row = query(
             "SELECT id, email, username, password_hash, role, totp_secret, totp_enabled, email_verified, created_at FROM users WHERE email = $1",
         )
         .bind(&norm)
@@ -247,7 +248,7 @@ impl Db {
     }
 
     pub async fn find_user_by_id(&self, user_id: &str) -> Result<Option<User>> {
-        let row = sqlx::query(
+        let row = query(
             "SELECT id, email, username, password_hash, role, totp_secret, totp_enabled, email_verified, created_at FROM users WHERE id = $1",
         )
         .bind(user_id)
@@ -260,7 +261,7 @@ impl Db {
     pub async fn set_email_otp(&self, user_id: &str, raw_otp: &str, mins: i64) -> Result<()> {
         let hashed = token_hash(raw_otp.trim());
         let exp = Utc::now() + Duration::minutes(mins);
-        sqlx::query("UPDATE users SET otp_hash = $1, otp_expires = $2 WHERE id = $3")
+        query("UPDATE users SET otp_hash = $1, otp_expires = $2 WHERE id = $3")
             .bind(&hashed)
             .bind(exp)
             .bind(user_id)
@@ -270,7 +271,7 @@ impl Db {
     }
 
     pub async fn mark_email_verified(&self, user_id: &str) -> Result<()> {
-        sqlx::query("UPDATE users SET email_verified = TRUE, otp_hash = NULL, otp_expires = NULL WHERE id = $1")
+        query("UPDATE users SET email_verified = TRUE, otp_hash = NULL, otp_expires = NULL WHERE id = $1")
             .bind(user_id)
             .execute(&self.pool)
             .await?;
@@ -280,7 +281,7 @@ impl Db {
     pub async fn verify_email_otp(&self, email: &str, raw_otp: &str) -> Result<Option<User>> {
         let norm = email.trim().to_lowercase();
         let hashed = token_hash(raw_otp.trim());
-        let row = sqlx::query(
+        let row = query(
             "UPDATE users
              SET email_verified = TRUE, otp_hash = NULL, otp_expires = NULL
              WHERE email = $1 AND otp_hash = $2 AND otp_expires > NOW()
@@ -301,7 +302,7 @@ impl Db {
     ) -> Result<Option<User>> {
         let norm = email.trim().to_lowercase();
         let hashed = token_hash(raw_otp.trim());
-        let row = sqlx::query(
+        let row = query(
             "UPDATE users
              SET password_hash = $3, email_verified = TRUE, otp_hash = NULL, otp_expires = NULL
              WHERE email = $1 AND otp_hash = $2 AND otp_expires > NOW()
@@ -315,7 +316,7 @@ impl Db {
 
         if let Some(ref r) = row {
             let uid: String = r.get("id");
-            sqlx::query("DELETE FROM sessions WHERE user_id = $1")
+            query("DELETE FROM sessions WHERE user_id = $1")
                 .bind(&uid)
                 .execute(&self.pool)
                 .await?;
@@ -324,7 +325,7 @@ impl Db {
     }
 
     pub async fn update_username(&self, user_id: &str, username: &str) -> Result<()> {
-        sqlx::query("UPDATE users SET username = $1 WHERE id = $2")
+        query("UPDATE users SET username = $1 WHERE id = $2")
             .bind(username.trim())
             .bind(user_id)
             .execute(&self.pool)
@@ -338,7 +339,7 @@ impl Db {
         new_hash: &str,
         keep_raw_token: Option<&str>,
     ) -> Result<()> {
-        sqlx::query("UPDATE users SET password_hash = $1 WHERE id = $2")
+        query("UPDATE users SET password_hash = $1 WHERE id = $2")
             .bind(new_hash)
             .bind(user_id)
             .execute(&self.pool)
@@ -346,7 +347,7 @@ impl Db {
 
         if let Some(tok) = keep_raw_token {
             let keep_hash = token_hash(tok);
-            sqlx::query("DELETE FROM sessions WHERE user_id = $1 AND token <> $2 AND token <> $3")
+            query("DELETE FROM sessions WHERE user_id = $1 AND token <> $2 AND token <> $3")
                 .bind(user_id)
                 .bind(&keep_hash)
                 .bind(tok)
@@ -357,7 +358,7 @@ impl Db {
     }
 
     pub async fn set_totp_pending(&self, user_id: &str, secret: &str) -> Result<()> {
-        sqlx::query("UPDATE users SET totp_secret = $1 WHERE id = $2")
+        query("UPDATE users SET totp_secret = $1 WHERE id = $2")
             .bind(secret)
             .bind(user_id)
             .execute(&self.pool)
@@ -366,7 +367,7 @@ impl Db {
     }
 
     pub async fn enable_totp(&self, user_id: &str) -> Result<()> {
-        sqlx::query("UPDATE users SET totp_enabled = TRUE WHERE id = $1")
+        query("UPDATE users SET totp_enabled = TRUE WHERE id = $1")
             .bind(user_id)
             .execute(&self.pool)
             .await?;
@@ -374,7 +375,7 @@ impl Db {
     }
 
     pub async fn disable_totp(&self, user_id: &str) -> Result<()> {
-        sqlx::query("UPDATE users SET totp_enabled = FALSE, totp_secret = NULL WHERE id = $1")
+        query("UPDATE users SET totp_enabled = FALSE, totp_secret = NULL WHERE id = $1")
             .bind(user_id)
             .execute(&self.pool)
             .await?;
@@ -382,7 +383,7 @@ impl Db {
     }
 
     pub async fn list_sessions(&self, user_id: &str) -> Result<Vec<SessionInfo>> {
-        let rows = sqlx::query(
+        let rows = query(
             "SELECT LEFT(token, 12) AS id, label, created_at, expires_at
              FROM sessions WHERE user_id = $1 AND expires_at > NOW()
              ORDER BY created_at DESC",
@@ -404,7 +405,7 @@ impl Db {
 
     pub async fn revoke_session_prefix(&self, user_id: &str, prefix: &str) -> Result<u64> {
         let pattern = format!("{}%", prefix.trim());
-        let res = sqlx::query("DELETE FROM sessions WHERE user_id = $1 AND token LIKE $2")
+        let res = query("DELETE FROM sessions WHERE user_id = $1 AND token LIKE $2")
             .bind(user_id)
             .bind(&pattern)
             .execute(&self.pool)
@@ -416,7 +417,7 @@ impl Db {
         let raw_token = format!("plxs_{}", Uuid::new_v4().simple());
         let hashed = token_hash(&raw_token);
         let expires = Utc::now() + Duration::days(days);
-        sqlx::query(
+        query(
             "INSERT INTO sessions (token, user_id, label, expires_at) VALUES ($1, $2, $3, $4)",
         )
         .bind(&hashed)
@@ -428,16 +429,18 @@ impl Db {
         Ok(raw_token)
     }
 
-    pub async fn verify_session(&self, raw_token: &str) -> Result<Option<User>> {
+    pub async fn verify_session(&self, raw_token: &str, allow_oauth: bool) -> Result<Option<User>> {
         let hashed = token_hash(raw_token);
-        let row = sqlx::query(
+        let row = query(
             "SELECT u.id, u.email, u.username, u.password_hash, u.role, u.totp_secret, u.totp_enabled, u.email_verified, u.created_at
              FROM sessions s
              JOIN users u ON u.id = s.user_id
-             WHERE (s.token = $1 OR s.token = $2) AND s.expires_at > NOW()",
+             WHERE (s.token = $1 OR s.token = $2) AND s.expires_at > NOW()
+               AND ($3 OR s.label NOT LIKE 'oauth:%')",
         )
         .bind(&hashed)
         .bind(raw_token)
+        .bind(allow_oauth)
         .fetch_optional(&self.pool)
         .await?;
 
@@ -446,7 +449,7 @@ impl Db {
 
     pub async fn delete_session(&self, raw_token: &str) -> Result<()> {
         let hashed = token_hash(raw_token);
-        sqlx::query("DELETE FROM sessions WHERE token = $1 OR token = $2")
+        query("DELETE FROM sessions WHERE token = $1 OR token = $2")
             .bind(&hashed)
             .bind(raw_token)
             .execute(&self.pool)
@@ -463,7 +466,7 @@ impl Db {
         mode: &str,
     ) -> Result<()> {
         let hashed = token_hash(raw_token);
-        sqlx::query(
+        query(
             "INSERT INTO devices (token, user_id, device_id, name, os, mode) VALUES ($1, $2, $3, $4, $5, $6)",
         )
         .bind(&hashed)
@@ -478,7 +481,7 @@ impl Db {
     }
 
     pub async fn get_device_name(&self, device_id: &str, user_id: &str) -> Option<String> {
-        let row = sqlx::query(
+        let row = query(
             "SELECT name FROM devices WHERE device_id = $1 AND user_id = $2 AND revoked = FALSE ORDER BY last_seen DESC LIMIT 1",
         )
         .bind(device_id)
@@ -499,13 +502,13 @@ impl Db {
         is_admin: bool,
     ) -> Result<u64> {
         let res = if is_admin {
-            sqlx::query("UPDATE devices SET name = $1 WHERE device_id = $2 AND revoked = FALSE")
+            query("UPDATE devices SET name = $1 WHERE device_id = $2 AND revoked = FALSE")
                 .bind(new_name)
                 .bind(device_id)
                 .execute(&self.pool)
                 .await?
         } else {
-            sqlx::query(
+            query(
                 "UPDATE devices SET name = $1 WHERE device_id = $2 AND user_id = $3 AND revoked = FALSE",
             )
             .bind(new_name)
@@ -520,7 +523,7 @@ impl Db {
     /// Returns `Some((user_id, device_id))` if the device token is valid and not revoked.
     pub async fn verify_device_token(&self, raw_token: &str) -> Result<Option<(String, String, String)>> {
         let hashed = token_hash(raw_token);
-        let row = sqlx::query(
+        let row = query(
             "UPDATE devices SET last_seen = NOW()
              WHERE (token = $1 OR token = $2) AND revoked = FALSE
              RETURNING user_id, device_id, mode",
@@ -535,14 +538,14 @@ impl Db {
 
     pub async fn list_paired_devices(&self, user_id: &str, is_admin: bool) -> Result<Vec<PairedDevice>> {
         let rows = if is_admin {
-            sqlx::query(
+            query(
                 "SELECT device_id, CASE WHEN name <> '' THEN name ELSE device_id END AS name, user_id, os, mode, revoked, created_at, last_seen
                  FROM devices WHERE revoked = FALSE ORDER BY last_seen DESC",
             )
             .fetch_all(&self.pool)
             .await?
         } else {
-            sqlx::query(
+            query(
                 "SELECT device_id, CASE WHEN name <> '' THEN name ELSE device_id END AS name, user_id, os, mode, revoked, created_at, last_seen
                  FROM devices WHERE user_id = $1 AND revoked = FALSE ORDER BY last_seen DESC",
             )
@@ -568,12 +571,12 @@ impl Db {
 
     pub async fn revoke_device(&self, user_id: &str, device_id: &str, is_admin: bool) -> Result<u64> {
         let res = if is_admin {
-            sqlx::query("UPDATE devices SET revoked = TRUE WHERE device_id = $1")
+            query("UPDATE devices SET revoked = TRUE WHERE device_id = $1")
                 .bind(device_id)
                 .execute(&self.pool)
                 .await?
         } else {
-            sqlx::query("UPDATE devices SET revoked = TRUE WHERE device_id = $1 AND user_id = $2")
+            query("UPDATE devices SET revoked = TRUE WHERE device_id = $1 AND user_id = $2")
                 .bind(device_id)
                 .bind(user_id)
                 .execute(&self.pool)
@@ -588,7 +591,7 @@ impl Db {
         client_name: &str,
         redirect_uris: Value,
     ) -> Result<()> {
-        sqlx::query(
+        query(
             "INSERT INTO oauth_clients (client_id, client_name, redirect_uris) VALUES ($1, $2, $3)",
         )
         .bind(client_id)
@@ -600,7 +603,7 @@ impl Db {
     }
 
     pub async fn get_oauth_client(&self, client_id: &str) -> Result<Option<(String, Value)>> {
-        let row = sqlx::query(
+        let row = query(
             "SELECT client_name, redirect_uris FROM oauth_clients WHERE client_id = $1",
         )
         .bind(client_id)
@@ -610,7 +613,7 @@ impl Db {
     }
 
     pub async fn save_oauth_code(&self, rec: &OAuthCodeRecord) -> Result<()> {
-        sqlx::query(
+        query(
             "INSERT INTO oauth_codes (code, client_id, user_id, redirect_uri, code_challenge, code_challenge_method, expires_at)
              VALUES ($1, $2, $3, $4, $5, $6, $7)",
         )
@@ -634,7 +637,7 @@ impl Db {
         challenge: &str,
     ) -> Result<Option<String>> {
         let token = format!("plxs_{}", Uuid::new_v4().simple());
-        let result = sqlx::query(
+        let result = query(
             "WITH consumed AS (
                 DELETE FROM oauth_codes
                 WHERE code = $1 AND client_id = $2 AND redirect_uri = $3
@@ -664,7 +667,7 @@ impl Db {
         ok: bool,
         duration_ms: i32,
     ) {
-        let _ = sqlx::query(
+        let _ = query(
             "INSERT INTO audit_logs (user_id, device_id, tool, ok, duration_ms)
              VALUES ($1, $2, $3, $4, $5)",
         )
@@ -679,14 +682,14 @@ impl Db {
 
     pub async fn list_audit_logs(&self, user_id: &str, is_admin: bool) -> Result<Vec<AuditEntry>> {
         let rows = if is_admin {
-            sqlx::query(
+            query(
                 "SELECT id, user_id, device_id, tool, ok, duration_ms, created_at
                  FROM audit_logs ORDER BY id DESC LIMIT 50",
             )
             .fetch_all(&self.pool)
             .await?
         } else {
-            sqlx::query(
+            query(
                 "SELECT id, user_id, device_id, tool, ok, duration_ms, created_at
                  FROM audit_logs WHERE user_id = $1 ORDER BY id DESC LIMIT 50",
             )
@@ -710,7 +713,7 @@ impl Db {
     }
 
     pub async fn list_extensions(&self) -> Result<Vec<ExtensionRow>> {
-        let rows = sqlx::query(
+        let rows = query(
             "SELECT id, slug, name, endpoint, health_url, token, enabled, created_at
              FROM extensions ORDER BY created_at ASC",
         )
@@ -737,7 +740,7 @@ impl Db {
     }
 
     pub async fn get_extension_by_slug(&self, slug: &str) -> Option<ExtensionRow> {
-        let row = sqlx::query(
+        let row = query(
             "SELECT id, slug, name, endpoint, health_url, token, enabled, created_at
              FROM extensions WHERE slug = $1",
         )
@@ -770,7 +773,7 @@ impl Db {
         token: &str,
     ) -> Result<()> {
         let id = format!("ext_{}", Uuid::new_v4().simple());
-        sqlx::query(
+        query(
             "INSERT INTO extensions (id, slug, name, endpoint, health_url, token, enabled)
              VALUES ($1, $2, $3, $4, $5, $6, TRUE)",
         )
@@ -787,7 +790,7 @@ impl Db {
     }
 
     pub async fn update_extension_token(&self, slug: &str, token: &str) -> Result<u64> {
-        let res = sqlx::query("UPDATE extensions SET token = $1 WHERE slug = $2")
+        let res = query("UPDATE extensions SET token = $1 WHERE slug = $2")
             .bind(token)
             .bind(slug)
             .execute(&self.pool)
@@ -796,7 +799,7 @@ impl Db {
     }
 
     pub async fn toggle_extension(&self, slug: &str, enabled: bool) -> Result<u64> {
-        let res = sqlx::query("UPDATE extensions SET enabled = $1 WHERE slug = $2")
+        let res = query("UPDATE extensions SET enabled = $1 WHERE slug = $2")
             .bind(enabled)
             .bind(slug)
             .execute(&self.pool)
@@ -805,7 +808,7 @@ impl Db {
     }
 
     pub async fn delete_extension(&self, slug: &str) -> Result<u64> {
-        let res = sqlx::query("DELETE FROM extensions WHERE slug = $1")
+        let res = query("DELETE FROM extensions WHERE slug = $1")
             .bind(slug)
             .execute(&self.pool)
             .await?;

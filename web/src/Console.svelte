@@ -919,7 +919,7 @@
   async function runQuickShell(e) {
     if (e) e.preventDefault();
     const cmd = quickCmd.trim();
-    if (!selectedDevice || !cmd || quickShellLoading) return;
+    if (selectedDevice?.mode !== 'full' || !cmd || quickShellLoading) return;
 
     if (cmd.toLowerCase() === 'clear' || cmd.toLowerCase() === 'cls') {
       termLines = [];
@@ -1924,6 +1924,8 @@
               </table>
             </div>
           {/if}
+          {:else if inspectorTab === 'shell' && selectedDevice.mode !== 'full'}
+            <div class="term-welcome">Terminal access requires Full mode.</div>
           {:else if inspectorTab === 'shell'}
             <div class="ws-term-wrap">
               <div class="term-live ws-term" bind:this={termBodyEl} role="presentation" onclick={() => termInputEl?.focus()}>

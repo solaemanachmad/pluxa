@@ -66,3 +66,7 @@ jobs:
         working-directory: web
       - run: cargo build --workspace --locked
       - run: python3 tests/phase1_smoke.py
+      - run: docker compose -f compose.dev.yml config --quiet
+        env:
+          DEV_DB_PASSWORD: phase1_ci_only
+          DEV_HUB_TOKEN: phase1_ci_only

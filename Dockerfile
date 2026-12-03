@@ -1,8 +1,8 @@
 # Stage 1: Build Svelte 5 Frontend
 FROM node:22-bookworm-slim AS frontend
 WORKDIR /web
-COPY web/package.json ./
-RUN npm install
+COPY web/package.json web/package-lock.json ./
+RUN npm ci
 COPY web/ ./
 RUN npm run build
 
@@ -14,7 +14,7 @@ COPY . .
 COPY --from=frontend /web/dist /build/web/dist
 RUN --mount=type=cache,target=/usr/local/cargo/registry \
     --mount=type=cache,target=/build/target \
-    cargo build --release --workspace && \
+    cargo build --release --workspace --locked && \
     cp /build/target/release/hub /usr/local/bin/hub && \
     cp /build/target/release/agent /usr/local/bin/agent
 

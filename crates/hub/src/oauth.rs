@@ -96,6 +96,8 @@ pub async fn register_client(
 
 #[derive(Debug, Deserialize)]
 pub struct AuthorizeQuery {
+    #[serde(default = "default_response_type")]
+    pub response_type: String,
     pub client_id: String,
     pub redirect_uri: String,
     #[serde(default)]
@@ -104,6 +106,10 @@ pub struct AuthorizeQuery {
     pub code_challenge: String,
     #[serde(default = "default_s256")]
     pub code_challenge_method: String,
+}
+
+fn default_response_type() -> String {
+    "code".to_string()
 }
 
 fn default_s256() -> String {
@@ -190,6 +196,9 @@ pub async fn authorize_get(
     State(state): State<AppState>,
     Query(q): Query<AuthorizeQuery>,
 ) -> impl IntoResponse {
+    if q.response_type != "code" {
+        return (StatusCode::BAD_REQUEST, "Unsupported response type").into_response();
+    }
     if !valid_redirect(&q.redirect_uri)
         || !valid_challenge(&q.code_challenge, &q.code_challenge_method)
     {
@@ -228,6 +237,8 @@ pub async fn authorize_get(
 
 #[derive(Debug, Deserialize)]
 pub struct AuthorizeForm {
+    #[serde(default = "default_response_type")]
+    pub response_type: String,
     pub client_id: String,
     pub redirect_uri: String,
     #[serde(default)]
@@ -248,6 +259,7 @@ pub async fn authorize_post(
     Form(form): Form<AuthorizeForm>,
 ) -> impl IntoResponse {
     let q = AuthorizeQuery {
+        response_type: form.response_type,
         client_id: form.client_id.clone(),
         redirect_uri: form.redirect_uri.clone(),
         state: form.state.clone(),
@@ -255,6 +267,9 @@ pub async fn authorize_post(
         code_challenge_method: form.code_challenge_method.clone(),
     };
 
+    if q.response_type != "code" {
+        return (StatusCode::BAD_REQUEST, "Unsupported response type").into_response();
+    }
     if !valid_redirect(&q.redirect_uri)
         || !valid_challenge(&q.code_challenge, &q.code_challenge_method)
     {

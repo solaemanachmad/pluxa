@@ -46,6 +46,7 @@ with tempfile.TemporaryDirectory() as folder:
     outside = Path(folder) / "outside.txt"
     outside.write_text("outside-workspace")
     (workspace / "outside-link").symlink_to(outside)
+    os.link(outside, workspace / "outside-hardlink")
     log = Path(folder) / 'agent.log'
     env = dict(os.environ, PLUXA_BIND='127.0.0.1:18439', PLUXA_PUBLIC_URL=base,
                PLUXA_TOKEN='test-master-for-local-qa-only', PLUXA_SIGNUP='false', RESEND_API_KEY='')
@@ -72,6 +73,8 @@ with tempfile.TemporaryDirectory() as folder:
         assert 'phase1-ok' in str(call('read', args, token))
         assert call('read', dict(args, path='outside-link'), token)['isError']
         assert call('write', dict(args, path='outside-link', content='blocked'), token)['isError']
+        assert call('read', dict(args, path='outside-hardlink'), token)['isError']
+        assert call('write', dict(args, path='outside-hardlink', content='blocked'), token)['isError']
         assert outside.read_text() == 'outside-workspace'
         assert call('run', {'device':'phase1-agent','command':'true'}, token)['isError']
         redirect = 'http://127.0.0.1:18440/callback'
@@ -88,6 +91,7 @@ with tempfile.TemporaryDirectory() as folder:
         oauth = request('/oauth/token', exchange, form=True)[0]['access_token']
         request('/oauth/token', exchange, status=400, form=True)
         assert 'phase1-ok' in str(call('read', args, oauth))
+        assert not request('/api/status', token=oauth)[0]['authenticated']
         request('/api/devices/revoke', {'device_id':'phase1-agent'}, token)
         assert call('read', args, token)['isError']
         print('PostgreSQL, pairing, Agent–Hub–MCP, OAuth PKCE, and revocation passed')

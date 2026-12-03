@@ -184,9 +184,26 @@ pub async fn resolve_principal(
     db: &Db,
     master_token: &str,
 ) -> Option<AuthPrincipal> {
+    resolve_session(headers, db, master_token, false).await
+}
+
+pub async fn resolve_mcp_principal(
+    headers: &HeaderMap,
+    db: &Db,
+    master_token: &str,
+) -> Option<AuthPrincipal> {
+    resolve_session(headers, db, master_token, true).await
+}
+
+async fn resolve_session(
+    headers: &HeaderMap,
+    db: &Db,
+    master_token: &str,
+    allow_oauth: bool,
+) -> Option<AuthPrincipal> {
     let token = extract_bearer(headers)?;
 
-    if let Ok(Some(user)) = db.verify_session(&token).await {
+    if let Ok(Some(user)) = db.verify_session(&token, allow_oauth).await {
         return Some(principal_from_user(user));
     }
 

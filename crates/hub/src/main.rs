@@ -101,6 +101,10 @@ async fn main() -> anyhow::Result<()> {
             get(oauth::protected_resource),
         )
         .route(
+            "/.well-known/oauth-protected-resource/mcp",
+            get(oauth::protected_resource),
+        )
+        .route(
             "/.well-known/oauth-authorization-server",
             get(oauth::auth_server_metadata),
         )

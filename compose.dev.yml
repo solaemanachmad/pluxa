@@ -15,6 +15,10 @@ services:
       retries: 12
   hub:
     build: .
+    user: "65534:65534"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
     environment:
       PLUXA_BIND: 0.0.0.0:8080
       PLUXA_PUBLIC_URL: https://dev.pluxa.tech

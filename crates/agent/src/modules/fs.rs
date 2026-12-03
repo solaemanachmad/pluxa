@@ -4,7 +4,7 @@ use anyhow::{anyhow, Result};
 use async_trait::async_trait;
 use proto::ToolSpec;
 use serde_json::{json, Value};
-use std::io::Read;
+use std::io::{Read, Write};
 use std::path::Path;
 
 pub struct FsModule;
@@ -101,7 +101,7 @@ impl Module for FsModule {
                 "read" | "fs_read" => {
                     const MAX_BYTES: usize = 25 * 1024 * 1024;
                     let file = match &workspace {
-                        Some(dir) if dir.metadata(&relative)?.is_file() => dir.open(&relative)?.into_std(),
+                        Some(dir) => open_restricted(dir, &relative, false)?,
                         None if std::fs::metadata(&path)?.is_file() => std::fs::File::open(&path)?,
                         _ => return Err(anyhow!("Only regular files can be transferred")),
                     };
@@ -126,7 +126,9 @@ impl Module for FsModule {
                     let parent = relative.parent().filter(|parent| !parent.as_os_str().is_empty());
                     if let Some(dir) = &workspace {
                         if let Some(parent) = parent { dir.create_dir_all(parent)?; }
-                        dir.write(&relative, &content)?;
+                        let mut file = open_restricted(dir, &relative, true)?;
+                        file.set_len(0)?;
+                        file.write_all(&content)?;
                     } else {
                         if let Some(parent) = parent { std::fs::create_dir_all(parent)?; }
                         std::fs::write(&path, &content)?;
@@ -137,6 +139,50 @@ impl Module for FsModule {
             }
         }).await?
     }
+}
+
+fn open_restricted(dir: &cap_std::fs::Dir, path: &Path, write: bool) -> Result<std::fs::File> {
+    match dir.metadata(path) {
+        Ok(metadata) => anyhow::ensure!(metadata.is_file(), "Only regular files are allowed"),
+        Err(error) if write && error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => return Err(error.into()),
+    }
+
+    let mut options = cap_std::fs::OpenOptions::new();
+    options.read(!write).write(write).create(write);
+    #[cfg(unix)]
+    {
+        use cap_std::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NONBLOCK);
+    }
+    let file = dir.open_with(path, &options)?.into_std();
+    let metadata = file.metadata()?;
+    anyhow::ensure!(metadata.is_file(), "Only regular files are allowed");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        anyhow::ensure!(metadata.nlink() == 1, "Hard-linked files are not allowed");
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::io::AsRawHandle;
+        use windows_sys::Win32::Storage::FileSystem::{
+            GetFileInformationByHandle, BY_HANDLE_FILE_INFORMATION,
+        };
+
+        let mut information = std::mem::MaybeUninit::<BY_HANDLE_FILE_INFORMATION>::uninit();
+        // The handle stays open until after the call and the OS initializes the buffer on success.
+        if unsafe { GetFileInformationByHandle(file.as_raw_handle(), information.as_mut_ptr()) }
+            == 0
+        {
+            return Err(std::io::Error::last_os_error().into());
+        }
+        anyhow::ensure!(
+            unsafe { information.assume_init() }.nNumberOfLinks == 1,
+            "Hard-linked files are not allowed"
+        );
+    }
+    Ok(file)
 }
 
 fn file_entry(name: &std::ffi::OsStr, directory: bool, size: u64) -> Value {
