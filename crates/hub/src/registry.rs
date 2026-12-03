@@ -17,6 +17,7 @@ struct ConnectedDevice {
     owner_id: String,
     info: DeviceInfo,
     tx: mpsc::Sender<Frame>,
+    shutdown: Option<oneshot::Sender<bool>>,
 }
 
 /// Manages all connected PC agents with strict per-user multi-tenant ownership isolation.
@@ -31,11 +32,22 @@ impl Registry {
         Self::default()
     }
 
+    #[cfg(test)]
     pub async fn register(
         &self,
         owner_id: String,
         info: DeviceInfo,
         tx: mpsc::Sender<Frame>,
+    ) -> Result<Uuid> {
+        self.register_connection(owner_id, info, tx, None).await
+    }
+
+    pub async fn register_connection(
+        &self,
+        owner_id: String,
+        info: DeviceInfo,
+        tx: mpsc::Sender<Frame>,
+        shutdown: Option<oneshot::Sender<bool>>,
     ) -> Result<Uuid> {
         let id = info.device_id.clone();
         let mut devices = self.devices.write().await;
@@ -53,8 +65,12 @@ impl Registry {
                 owner_id,
                 info,
                 tx,
+                shutdown,
             },
         ) {
+            if let Some(signal) = previous.shutdown {
+                let _ = signal.send(false);
+            }
             self.pending_calls
                 .write()
                 .await
@@ -71,6 +87,9 @@ impl Registry {
             return false;
         }
         if let Some(device) = devices.remove(device_id) {
+            if let Some(signal) = device.shutdown {
+                let _ = signal.send(true);
+            }
             self.pending_calls
                 .write()
                 .await
@@ -247,6 +266,30 @@ mod tests {
             modules: vec![],
             tools: vec![],
         }
+    }
+
+    #[tokio::test]
+    async fn supervised_connections_are_signalled_on_replacement_and_revocation() {
+        let registry = Registry::new();
+        let (first_stop, first_notice) = oneshot::channel();
+        let (second_stop, second_notice) = oneshot::channel();
+        let (tx, _rx) = mpsc::channel(1);
+        registry
+            .register_connection("owner".into(), device(), tx.clone(), Some(first_stop))
+            .await
+            .unwrap();
+        registry
+            .register_connection("owner".into(), device(), tx, Some(second_stop))
+            .await
+            .unwrap();
+        assert!(!first_notice.await.unwrap());
+        assert!(
+            !registry
+                .unregister_for("test-device", "outsider", false)
+                .await
+        );
+        assert!(registry.unregister_for("test-device", "owner", false).await);
+        assert!(second_notice.await.unwrap());
     }
 
     #[tokio::test]

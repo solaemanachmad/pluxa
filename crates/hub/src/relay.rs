@@ -9,7 +9,7 @@ use axum::{
 };
 use futures::{SinkExt, StreamExt};
 use proto::Frame;
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, oneshot};
 use tracing::{info, warn};
 
 /// WebSocket upgrade endpoint `/ws/agent` where PC agents connect outbound to Oracle Cloud.
@@ -23,10 +23,36 @@ async fn handle_agent_socket(socket: WebSocket, state: AppState) {
 
     let mut registered_device = None;
 
+    let (signal, mut stopped) = oneshot::channel::<bool>();
+    let mut signal = Some(signal);
+
     let send_task = tokio::spawn(async move {
-        while let Some(frame) = rx.recv().await {
-            if let Ok(json) = serde_json::to_string(&frame) {
-                if ws_tx.send(Message::Text(json)).await.is_err() {
+        let mut watch_shutdown = true;
+        loop {
+            let frame = tokio::select! {
+                biased;
+                result = &mut stopped, if watch_shutdown => match result {
+                    Ok(revoked) => {
+                        if let Ok(payload) = serde_json::to_string(&Frame::AgentStop { revoked }) {
+                            let _ = tokio::time::timeout(std::time::Duration::from_secs(3),
+                                ws_tx.send(Message::Text(payload))).await;
+                        }
+                        let _ = tokio::time::timeout(std::time::Duration::from_secs(3),
+                            ws_tx.send(Message::Close(None))).await;
+                        break;
+                    }
+                    Err(_) => {
+                        watch_shutdown = false;
+                        continue;
+                    }
+                },
+                frame = rx.recv() => frame,
+            };
+            let Some(frame) = frame else {
+                break;
+            };
+            if let Ok(payload) = serde_json::to_string(&frame) {
+                if ws_tx.send(Message::Text(payload)).await.is_err() {
                     break;
                 }
             }
@@ -86,7 +112,16 @@ async fn handle_agent_socket(socket: WebSocket, state: AppState) {
                     "Device registered: '{}' (name='{}') owner='{}' ({}/{}, mode: {:?}, container: {})",
                     dev_id, info.name, owner_id, info.os, info.arch, info.mode, info.container
                 );
-                let session = match state.registry.register(owner_id, info, tx.clone()).await {
+                let supports_stop = info
+                    .modules
+                    .iter()
+                    .any(|module| matches!(module.as_str(), "pty-systemd-v1" | "pty-conpty-v1"));
+                let shutdown = if supports_stop { signal.take() } else { None };
+                let session = match state
+                    .registry
+                    .register_connection(owner_id, info, tx.clone(), shutdown)
+                    .await
+                {
                     Ok(session) => session,
                     Err(error) => {
                         warn!("Registration rejected: {}", error);

@@ -12,6 +12,7 @@ use tracing::{error, info, warn};
 pub enum TunnelExit {
     Disconnected,
     AuthRejected,
+    Replaced,
 }
 
 /// Keeps a persistent outbound WebSocket tunnel from the local PC to the Oracle Cloud Hub.
@@ -26,7 +27,10 @@ pub async fn run_until_rejected(
 ) -> TunnelExit {
     loop {
         match connect_once(&hub_ws_url, &token, &info, &guard, &host).await {
-            Ok(TunnelExit::AuthRejected) => return TunnelExit::AuthRejected,
+            Ok(exit @ (TunnelExit::AuthRejected | TunnelExit::Replaced)) => {
+                host.stop_sessions().await;
+                return exit;
+            }
             Ok(TunnelExit::Disconnected) => warn!("Disconnected from Hub. Reconnecting in 4s..."),
             Err(e) => error!("Tunnel connection error: {}. Retrying in 5s...", e),
         }
@@ -74,6 +78,13 @@ async fn connect_once(
                             error!("Hub Rejected Registration: {}", message);
                             return Ok(TunnelExit::AuthRejected);
                         }
+                    }
+                    Frame::AgentStop { revoked } => {
+                        return Ok(if revoked {
+                            TunnelExit::AuthRejected
+                        } else {
+                            TunnelExit::Replaced
+                        });
                     }
                     Frame::Invoke {
                         call_id,

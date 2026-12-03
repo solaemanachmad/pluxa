@@ -2029,7 +2029,7 @@
             {/key}
           {:else if inspectorTab === 'shell' && selectedDevice.mode !== 'full'}
             <div class="term-welcome">Terminal access requires Full mode.</div>
-          {:else if inspectorTab === 'shell' && selectedDevice.modules?.includes('pty-systemd-v1')}
+          {:else if inspectorTab === 'shell' && selectedDevice.modules?.some(module => module === 'pty-systemd-v1' || module === 'pty-conpty-v1')}
             {#key selectedDevice.device_id}
               <InteractiveTerminal token={sessionToken} device={selectedDevice.device_id} />
             {/key}

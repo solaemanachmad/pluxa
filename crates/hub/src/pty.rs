@@ -72,7 +72,7 @@ pub async fn create(
             && target
                 .modules
                 .iter()
-                .any(|module| module == "pty-systemd-v1")
+                .any(|module| matches!(module.as_str(), "pty-systemd-v1" | "pty-conpty-v1"))
     }) {
         return error(
             StatusCode::NOT_FOUND,

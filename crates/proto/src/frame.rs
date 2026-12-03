@@ -45,6 +45,10 @@ pub enum Frame {
         ok: bool,
         data: Value,
     },
+    /// End supervised sessions because this authenticated connection was replaced or revoked.
+    AgentStop {
+        revoked: bool,
+    },
     /// Heartbeat ping/pong.
     Ping,
     Pong,

@@ -7,6 +7,8 @@ pub mod desktop;
 pub mod fs;
 #[cfg(target_os = "linux")]
 mod pty_linux;
+#[cfg(windows)]
+pub(crate) mod pty_windows;
 pub mod shell;
 
 use crate::guard::Guard;
@@ -25,6 +27,8 @@ pub trait Module: Send + Sync {
 
     /// MCP tool definitions provided by this module.
     fn tools(&self) -> Vec<ToolSpec>;
+
+    async fn stop_sessions(&self) {}
 
     /// Executes a tool owned by this module under the enforced Guard policy.
     async fn execute(&self, tool: &str, args: Value, guard: &Guard) -> Result<Value>;
@@ -54,6 +58,14 @@ impl ModuleHost {
             }
             modules
         };
+        #[cfg(windows)]
+        let modules = {
+            let mut modules = modules;
+            if pty_windows::enabled() {
+                modules.push(Arc::new(pty_windows::PtyModule::default()));
+            }
+            modules
+        };
         Self { modules }
     }
 
@@ -67,6 +79,10 @@ impl ModuleHost {
             out.extend(m.tools());
         }
         out
+    }
+
+    pub async fn stop_sessions(&self) {
+        futures::future::join_all(self.modules.iter().map(|module| module.stop_sessions())).await;
     }
 
     pub async fn dispatch(&self, tool: &str, args: Value, guard: &Guard) -> Result<Value> {

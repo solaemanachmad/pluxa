@@ -206,6 +206,25 @@ impl Module for PtyModule {
         }]
     }
 
+    async fn stop_sessions(&self) {
+        let sessions = self.sessions.clone();
+        let _ = tokio::task::spawn_blocking(move || {
+            let Ok(mut sessions) = sessions.lock() else { return; };
+            let pending = std::mem::take(&mut *sessions);
+            drop(sessions);
+            std::thread::scope(|scope| {
+                for (id, mut session) in pending {
+                    scope.spawn(move || {
+                        let unit = unit_name(id);
+                        if !matches!(systemctl(&["stop", &unit]), Ok(result) if result.status.success()) {
+                            let _ = session.child.kill();
+                        }
+                    });
+                }
+            });
+        }).await;
+    }
+
     async fn execute(&self, tool: &str, args: Value, guard: &Guard) -> Result<Value> {
         guard.ensure_full_allowed()?;
         ensure!(

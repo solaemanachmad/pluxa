@@ -7,7 +7,7 @@ The execution branch is `feat/pluxa-core-execution`, based on Phase 1 commit `64
 | Surface | Behavior |
 | --- | --- |
 | Console terminal | An authenticated operator may run one command at a time per account and Full-mode device. PostgreSQL records status and exit code. Command text and output are excluded from the records. |
-| Linux interactive PTY | A Full-mode agent may opt in with `PLUXA_ENABLE_PTY=1`. An authenticated xterm.js console opens and attaches to PostgreSQL-backed session IDs. The agent returns cursor-based bounded output and accepts input, resize, and close operations. A dedicated systemd user service contains the shell in a cgroup. |
+| Interactive PTY | A Full-mode agent may opt in with `PLUXA_ENABLE_PTY=1`. An authenticated xterm.js console opens and attaches to PostgreSQL-backed session IDs. The agent returns cursor-based bounded output and accepts input, resize, and close operations. Linux uses a systemd user service and cgroup. Windows uses ConPTY and a Job Object. The Windows helper starts its shell only after assignment to the job. |
 | Device Jobs | `GET /api/jobs` lists the operator's last 50 inspection jobs. `POST /api/jobs` accepts a device ID and an idempotency key. The same key and device return the same record. `POST /api/jobs/:id/cancel` cancels queued jobs owned by that account. |
 | Job worker | PostgreSQL claims queued inspections with row locks and a 30-second lease. Each hub worker holds at most one active inspection. Each account has at most 16 queued or running jobs. The worker sends the existing read-only `info` operation with a 10-second deadline. |
 | Recovery | Queued records survive a hub restart. Expired claims become interrupted and are never automatically dispatched again. Results are stored only for the running claim inside its lease. |
@@ -21,7 +21,7 @@ The execution branch is `feat/pluxa-core-execution`, based on Phase 1 commit `64
 | Platform | Status |
 | --- | --- |
 | Linux aarch64 sandbox | Authorized environment for Rust tests and disposable PostgreSQL integration. Headless agents exclude desktop tools. The Xvfb fixture tests native X11 focus, authorized window capture, and Workspace-mode denial through MCP. |
-| Windows x86-64 | The workspace passed cargo check for x86_64-pc-windows-msvc against the target SDK. Native runtime acceptance requires a separate authorized desktop VM. The existing working PC is excluded. |
+| Windows x86-64 | The authorized working-pc passed native Win32 enumeration and focus, ConPTY input/output and resize, and Job Object process-tree cleanup for normal closure, agent replacement, and device revocation. |
 | macOS | No authorized runtime. Native desktop capability is unavailable. |
 
 ## Verification recorded in this checkpoint
@@ -38,8 +38,8 @@ During rollback, retain the database and switch the application image back to th
 
 ## Acceptance gaps and exact next steps
 
-1. Extend the supervised Linux PTY to Windows ConPTY with a Job Object after a disposable authorized Windows VM is available. Add cleanup on agent replacement and propagate device revocation immediately to already-open terminal processes.
-2. Obtain a disposable authorized Windows desktop for live Win32 and ConPTY tests. Add semantic accessibility, window capture, display selection, DPI handling, and explicit clipboard permissions. Linux X11 uses a disposable virtual display. Wayland and macOS adapters still need authorized test environments.
+1. Reconcile stale session records when an agent process crashes and add an acknowledged stop protocol for devices that disconnect immediately before revocation. Online replacements and revocations already signal the old agent to stop supervised sessions.
+2. Add semantic accessibility, window capture, display selection, DPI handling, and explicit clipboard permissions. Linux X11 uses a disposable virtual display. Wayland and macOS adapters still need authorized test environments.
 3. Extend the inspection job contract with priority, running cancellation, explicit retry rules, retention, structured progress, and artifact references. Add an integration test that interrupts the worker during an active lease and verifies no duplicate dispatch after restart.
 4. Extend verified resumable hub artifacts to direct agent-to-agent chunk sessions. Add scheduled retention policy controls and verify interruption on agent restart.
 5. Complete real browser acceptance for the new console, privilege and tenant isolation coverage, and actual ChatGPT and Claude connector verification on development.
@@ -52,8 +52,12 @@ For X11 QA, with a disposable PostgreSQL database and the web bundle and binarie
 
 ## Supervised terminal
 
-The Linux agent advertises `pty-systemd-v1` only with the explicit opt-in and cgroup v2 present. Opening also checks that the local systemd user manager is running. There is no unsupervised fallback. Each service caps runtime at 15 minutes, memory at 512 MiB, and tasks at 64. An account has at most eight recent open records and an agent has at most eight in-memory sessions. Closing signals the service control group. A lost input request is not replayed automatically.
+The Linux agent advertises `pty-systemd-v1` with explicit opt-in and cgroup v2. Windows advertises `pty-conpty-v1` with the same opt-in and refuses to release the shell helper if Job Object assignment fails. Opening also checks that the local systemd user manager is running. There is no unsupervised fallback. Each service caps runtime at 15 minutes, memory at 512 MiB, and tasks at 64. An account has at most eight recent open records and an agent has at most eight in-memory sessions. Closing signals the service control group. A lost input request is not replayed automatically.
 
 The console calls `GET|POST /api/pty/:device/sessions`. The per-session POST accepts `read` with an output cursor, `write` with up to 4 KiB of input, `resize`, and `close`. Reattach uses the same PostgreSQL record and live agent. Hub restart preserves the record, while agent restart loses the in-memory handle and buffered output. The untracked service remains bounded by its original deadline. The relay operation is intentionally excluded from generic MCP dispatch. The terminal stores up to 256 KiB of output in agent memory and sends up to 16 KiB per poll.
 
 Run `tests/pty_systemd_smoke.py` on a disposable Linux host with a running, delegated systemd user manager and disposable PostgreSQL, after building the hub and agent. The sandbox namespace rejects cgroup changes. The development VM passed the fixture using a private loopback hub, a dedicated throwaway PostgreSQL container, and a Full-mode disposable agent. The test verified input, bounded output retrieval, resize, cross-account denial, reattach after a hub restart, and cgroup process cleanup. The public development deployment was left on its prior image.
+
+## Native Windows verification
+
+With Python Tk and the `websockets` test package installed in an isolated QA environment, run `python tests/windows_native_smoke.py path/to/agent.exe` and repeat with `--revoke`. The fixture pairs a disposable agent with a loopback WebSocket relay and creates a titled test window. It verifies real Win32 focus, rejects a wrong process ID, and verifies ConPTY IO and cleanup of a background child via an OS process handle. This test does not require credentials for the existing Windows agent. Hub unit tests separately exercise the replacement and revocation notifications and reject a different account's request.

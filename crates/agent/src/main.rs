@@ -26,6 +26,20 @@ fn is_running_in_container() -> bool {
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
+    #[cfg(windows)]
+    {
+        let arguments: Vec<_> = std::env::args_os().collect();
+        if arguments
+            .get(1)
+            .is_some_and(|value| value == "--pluxa-pty-helper")
+        {
+            anyhow::ensure!(arguments.len() == 3, "Invalid PTY helper arguments");
+            let id = arguments[2]
+                .to_str()
+                .ok_or_else(|| anyhow::anyhow!("Invalid PTY helper ID"))?;
+            std::process::exit(modules::pty_windows::helper(id)?);
+        }
+    }
     tracing_subscriber::fmt()
         .with_env_filter(std::env::var("RUST_LOG").unwrap_or_else(|_| "agent=info".to_string()))
         .init();
@@ -100,7 +114,7 @@ async fn main() -> anyhow::Result<()> {
                 pair::clear_saved_token(&device_id);
                 tokio::time::sleep(std::time::Duration::from_secs(2)).await;
             }
-            tunnel::TunnelExit::Disconnected => break,
+            tunnel::TunnelExit::Disconnected | tunnel::TunnelExit::Replaced => break,
         }
     }
     Ok(())
