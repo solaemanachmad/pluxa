@@ -2439,11 +2439,45 @@
 
       <!-- 2.5 PLUGGABLE EXTENSIONS (CABUT-COLOK MCP MODULES) -->
       {#if activeTab === 'extensions'}
-        <div class="narrow-stack">
+        <div class="integrations-page">
+          <div class="integration-grid">
+            <section class="card integration-card">
+              <h2>RustDesk</h2>
+              <p>Open a remote desktop session in the RustDesk client.</p>
+              <a href="https://rustdesk.com/docs/en/client/" target="_blank" rel="noreferrer">Set up RustDesk</a>
+            </section>
+            <section class="card integration-card">
+              <h2>Hermes</h2>
+              <p>Add Pluxa as an MCP server in your Hermes client.</p>
+              <div class="integration-links">
+                <button class="btn btn-sm" disabled={!mcpEndpoint}
+                        onclick={() => copyText(mcpEndpoint, 'hermes-mcp')}>
+                  {copiedKey === 'hermes-mcp' ? 'Copied' : 'Copy MCP URL'}
+                </button>
+                <a href="https://hermes-agent.nousresearch.com/docs/user-guide/features/mcp"
+                   target="_blank" rel="noreferrer">Setup guide</a>
+              </div>
+            </section>
+            <section class="card integration-card">
+              <h2>Kaggle</h2>
+              <p>Read notebook run status and output metadata through the Kaggle extension.</p>
+              {#if currentUser?.role === 'admin' && !extensions.some(extension => extension.slug === 'kaggle')}
+                <button class="btn btn-sm" disabled={showAddExt} onclick={() => {
+                  newExtName = 'Kaggle Research';
+                  newExtSlug = 'kaggle';
+                  newExtEndpoint = '';
+                  newExtHealth = '';
+                  newExtToken = '';
+                  extNotice = '';
+                  showAddExt = true;
+                }}>Configure extension</button>
+              {/if}
+            </section>
+          </div>
           <div class="card">
             <div class="card-head">
               <div style="display:flex;align-items:center;gap:10px">
-                <h2>Pluggable Modules</h2>
+                <h2>MCP extensions</h2>
                 <span class="badge">{extensions.filter(e => e.enabled).length} active</span>
               </div>
               <div class="header-actions">
@@ -2455,7 +2489,7 @@
                     <span>Cancel</span>
                   {:else}
                     <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2.5"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
-                    <span>Add</span>
+                    <span>Add extension</span>
                   {/if}
                 </button>
               </div>
@@ -2476,18 +2510,18 @@
                 <div class="field-grid-2">
                   <div>
                     <label class="field-label" for="ext-ep">MCP Endpoint</label>
-                    <input id="ext-ep" class="input mono" type="url" required bind:value={newExtEndpoint} placeholder="http://pluxa-research:8000/mcp" />
+                    <input id="ext-ep" class="input mono" type="url" required bind:value={newExtEndpoint} placeholder="https://extension.example/mcp" />
                   </div>
                   <div>
                     <label class="field-label" for="ext-hp">Health URL</label>
-                    <input id="ext-hp" class="input mono" type="url" bind:value={newExtHealth} placeholder="http://pluxa-research:8000/health" />
+                    <input id="ext-hp" class="input mono" type="url" bind:value={newExtHealth} placeholder="https://extension.example/health" />
                   </div>
                 </div>
                 <div class="field">
                   <label class="field-label" for="ext-tok">Bearer Token</label>
                   <input id="ext-tok" class="input mono" type="password" bind:value={newExtToken} placeholder="Optional" />
                 </div>
-                <button class="hdr-ctrl hdr-primary" type="submit">Add Module</button>
+                <button class="hdr-ctrl hdr-primary" type="submit">Add extension</button>
                 {#if extNotice}<p style="margin:10px 0 0;font-size:12.5px;color:var(--emerald)">{extNotice}</p>{/if}
               </form>
             {/if}
@@ -2495,7 +2529,7 @@
             {#if extensions.length === 0}
               <div class="empty-state">
                 <svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="var(--text-muted)" stroke-width="1.6"><path d="M12 22v-5"/><path d="M9 8V2"/><path d="M15 8V2"/><path d="M18 8v5a4 4 0 0 1-4 4h-4a4 4 0 0 1-4-4V8Z"/></svg>
-                <span>No modules registered.</span>
+                <span>No MCP extensions configured. </span>
               </div>
             {:else}
               <div class="machine-table">
