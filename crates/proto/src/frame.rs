@@ -62,7 +62,31 @@ pub enum Frame {
     AgentStop {
         revoked: bool,
     },
+    /// Sent by Agent after stopping supervised sessions in response to `AgentStop`.
+    AgentStopAck {
+        revoked: bool,
+    },
     /// Heartbeat ping/pong.
     Ping,
     Pong,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Frame;
+
+    #[test]
+    fn agent_stop_and_ack_roundtrip() {
+        for revoked in [true, false] {
+            let stop = Frame::AgentStop { revoked };
+            let encoded = serde_json::to_string(&stop).unwrap();
+            let decoded: Frame = serde_json::from_str(&encoded).unwrap();
+            assert!(matches!(decoded, Frame::AgentStop { revoked: r } if r == revoked));
+
+            let ack = Frame::AgentStopAck { revoked };
+            let encoded = serde_json::to_string(&ack).unwrap();
+            let decoded: Frame = serde_json::from_str(&encoded).unwrap();
+            assert!(matches!(decoded, Frame::AgentStopAck { revoked: r } if r == revoked));
+        }
+    }
 }

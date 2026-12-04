@@ -98,7 +98,10 @@ pub struct DeviceJob {
     #[serde(skip)]
     pub user_id: String,
     pub device_id: String,
+    pub kind: String,
     pub status: String,
+    pub progress: i16,
+    pub stage: String,
     pub priority: i16,
     pub delay_seconds: i32,
     pub attempt: i16,
@@ -121,7 +124,10 @@ impl DeviceJob {
             id: row.get("id"),
             user_id: row.get("user_id"),
             device_id: row.get("device_id"),
+            kind: row.get("kind"),
             status,
+            progress: row.get("progress"),
+            stage: row.get("stage"),
             priority: row.get("priority"),
             delay_seconds: row.get("delay_seconds"),
             available_at: row.get("available_at"),
@@ -176,6 +182,7 @@ impl Db {
                 created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
                 last_seen TIMESTAMPTZ NOT NULL DEFAULT NOW()
             )"#,
+            r#"ALTER TABLE devices ADD COLUMN IF NOT EXISTS stop_acked_at TIMESTAMPTZ"#,
             r#"CREATE TABLE IF NOT EXISTS oauth_clients (
                 client_id TEXT PRIMARY KEY,
                 client_name TEXT NOT NULL,
@@ -210,6 +217,10 @@ impl Db {
             )"#,
             r#"CREATE INDEX IF NOT EXISTS artifacts_owner ON artifacts (user_id, created_at DESC)"#,
             r#"CREATE INDEX IF NOT EXISTS artifacts_expiry ON artifacts (expires_at)"#,
+            r#"ALTER TABLE artifacts ADD COLUMN IF NOT EXISTS state TEXT NOT NULL DEFAULT 'pending'"#,
+            r#"ALTER TABLE artifacts ADD COLUMN IF NOT EXISTS ttl INTEGER NOT NULL DEFAULT 168"#,
+            r#"ALTER TABLE artifacts ADD COLUMN IF NOT EXISTS source TEXT"#,
+            r#"ALTER TABLE artifacts ADD COLUMN IF NOT EXISTS instance TEXT"#,
             r#"CREATE TABLE IF NOT EXISTS device_jobs (
                 id TEXT PRIMARY KEY,
                 user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
@@ -230,6 +241,9 @@ impl Db {
             r#"ALTER TABLE device_jobs ADD COLUMN IF NOT EXISTS available_at TIMESTAMPTZ NOT NULL DEFAULT NOW()"#,
             r#"ALTER TABLE device_jobs ADD COLUMN IF NOT EXISTS attempt SMALLINT NOT NULL DEFAULT 0"#,
             r#"ALTER TABLE device_jobs ADD COLUMN IF NOT EXISTS cancel_requested BOOLEAN NOT NULL DEFAULT FALSE"#,
+            r#"ALTER TABLE device_jobs ADD COLUMN IF NOT EXISTS kind TEXT NOT NULL DEFAULT 'inspect'"#,
+            r#"ALTER TABLE device_jobs ADD COLUMN IF NOT EXISTS progress SMALLINT NOT NULL DEFAULT 0"#,
+            r#"ALTER TABLE device_jobs ADD COLUMN IF NOT EXISTS stage TEXT NOT NULL DEFAULT 'queued'"#,
             r#"CREATE INDEX IF NOT EXISTS device_jobs_available ON device_jobs (available_at, priority DESC, created_at)
                WHERE status = 'queued'"#,
             r#"CREATE INDEX IF NOT EXISTS device_jobs_queue ON device_jobs (created_at, id)
@@ -304,7 +318,16 @@ impl Db {
         Ok(())
     }
 
-    pub async fn submit_device_job(&self, id: &str, user: &str, device: &str, key: &str, priority: i16, delay_seconds: i32) -> Result<Option<DeviceJob>> {
+    pub async fn submit_device_job(
+        &self,
+        id: &str,
+        user: &str,
+        device: &str,
+        key: &str,
+        kind: &str,
+        priority: i16,
+        delay_seconds: i32,
+    ) -> Result<Option<DeviceJob>> {
         let mut tx = self.pool.begin().await?;
         query("SELECT pg_advisory_xact_lock(hashtextextended($1, 17943))")
             .bind(user).execute(&mut *tx).await?;
@@ -312,7 +335,11 @@ impl Db {
             .bind(user).bind(key).fetch_optional(&mut *tx).await?;
         if let Some(row) = previous {
             let job = DeviceJob::from_row(row);
-            return Ok((job.device_id == device && job.priority == priority && job.delay_seconds == delay_seconds).then_some(job));
+            return Ok((job.device_id == device
+                && job.kind == kind
+                && job.priority == priority
+                && job.delay_seconds == delay_seconds)
+                .then_some(job));
         }
         let active: i64 = query_scalar("SELECT COUNT(*) FROM device_jobs
             WHERE user_id = $1 AND status IN ('queued', 'running')")
@@ -320,9 +347,9 @@ impl Db {
         if active >= 16 {
             return Ok(None);
         }
-        let job = query("INSERT INTO device_jobs (id, user_id, device_id, idempotency_key, priority, delay_seconds, available_at)
-                         VALUES ($1, $2, $3, $4, $5, $6, NOW() + $6 * INTERVAL '1 second') RETURNING *")
-            .bind(id).bind(user).bind(device).bind(key).bind(priority).bind(delay_seconds)
+        let job = query("INSERT INTO device_jobs (id, user_id, device_id, idempotency_key, kind, priority, delay_seconds, available_at)
+                         VALUES ($1, $2, $3, $4, $5, $6, $7, NOW() + $7 * INTERVAL '1 second') RETURNING *")
+            .bind(id).bind(user).bind(device).bind(key).bind(kind).bind(priority).bind(delay_seconds)
             .fetch_one(&mut *tx).await?;
         tx.commit().await?;
         Ok(Some(DeviceJob::from_row(job)))
@@ -335,15 +362,32 @@ impl Db {
     }
 
     pub async fn claim_device_job(&self) -> Result<Option<DeviceJob>> {
-        query("UPDATE device_jobs SET status = 'interrupted', finished_at = NOW(), lease_until = NULL
+        query("UPDATE device_jobs SET status = 'interrupted', stage = 'interrupted', finished_at = NOW(), lease_until = NULL
                WHERE status = 'running' AND lease_until <= NOW()")
             .execute(&self.pool).await?;
-        let row = query("UPDATE device_jobs SET status = 'running', attempt = attempt + 1, lease_until = NOW() + INTERVAL '30 seconds'
+        let row = query("UPDATE device_jobs SET status = 'running', progress = 10, stage = 'inspecting', attempt = attempt + 1, lease_until = NOW() + INTERVAL '30 seconds'
                          WHERE id = (SELECT id FROM device_jobs WHERE status = 'queued' AND available_at <= NOW()
                                      ORDER BY priority DESC, available_at, created_at, id FOR UPDATE SKIP LOCKED LIMIT 1)
                          RETURNING *")
             .fetch_optional(&self.pool).await?;
         Ok(row.map(DeviceJob::from_row))
+    }
+
+    pub async fn renew_job(&self, id: &str, progress: i16, stage: &str) -> Result<bool> {
+        let active: Option<bool> = query_scalar(
+            "UPDATE device_jobs
+             SET progress = LEAST(100, GREATEST(progress, $2)),
+                 stage = $3,
+                 lease_until = NOW() + INTERVAL '30 seconds'
+             WHERE id = $1 AND status = 'running' AND lease_until > NOW()
+             RETURNING NOT cancel_requested",
+        )
+        .bind(id)
+        .bind(progress)
+        .bind(stage)
+        .fetch_optional(&self.pool)
+        .await?;
+        Ok(active.unwrap_or(false))
     }
 
     pub async fn finish_device_job(&self, id: &str, status: &str, result: Option<Value>) -> Result<()> {
@@ -353,6 +397,16 @@ impl Db {
                        WHEN $2 = 'retryable' AND attempt < 3 THEN 'queued'
                        WHEN $2 = 'retryable' THEN 'failed'
                        ELSE $2 END,
+                   stage = CASE
+                       WHEN cancel_requested THEN 'cancelled'
+                       WHEN $2 = 'retryable' AND attempt < 3 THEN 'retrying'
+                       WHEN $2 = 'retryable' THEN 'failed'
+                       ELSE $2 END,
+                   progress = CASE
+                       WHEN cancel_requested THEN progress
+                       WHEN $2 = 'retryable' AND attempt < 3 THEN 0
+                       WHEN $2 = 'completed' THEN 100
+                       ELSE progress END,
                    available_at = CASE WHEN $2 = 'retryable' AND NOT cancel_requested AND attempt < 3
                        THEN NOW() + (1 << attempt::integer) * INTERVAL '1 second'
                        ELSE available_at END,
@@ -369,6 +423,7 @@ impl Db {
     pub async fn cancel_device_job(&self, user: &str, id: &str) -> Result<Option<String>> {
         Ok(query_scalar("UPDATE device_jobs
             SET status = CASE WHEN status = 'queued' THEN 'cancelled' ELSE status END,
+                stage = CASE WHEN status = 'queued' THEN 'cancelled' ELSE stage END,
                 finished_at = CASE WHEN status = 'queued' THEN NOW() ELSE finished_at END,
                 cancel_requested = TRUE
             WHERE user_id = $1 AND id = $2 AND status IN ('queued', 'running', 'cancelled')
@@ -859,17 +914,57 @@ impl Db {
 
     pub async fn revoke_device(&self, user_id: &str, device_id: &str, is_admin: bool) -> Result<u64> {
         let res = if is_admin {
-            query("UPDATE devices SET revoked = TRUE WHERE device_id = $1")
+            query("UPDATE devices SET revoked = TRUE, stop_acked_at = NULL WHERE device_id = $1")
                 .bind(device_id)
                 .execute(&self.pool)
                 .await?
         } else {
-            query("UPDATE devices SET revoked = TRUE WHERE device_id = $1 AND user_id = $2")
+            query("UPDATE devices SET revoked = TRUE, stop_acked_at = NULL WHERE device_id = $1 AND user_id = $2")
                 .bind(device_id)
                 .bind(user_id)
                 .execute(&self.pool)
                 .await?
         };
+        Ok(res.rows_affected())
+    }
+
+    /// Returns `Some((user_id, device_id, mode, stop_acked))` if the token matches a revoked device.
+    pub async fn verify_revoked_device_token(
+        &self,
+        raw_token: &str,
+    ) -> Result<Option<(String, String, String, bool)>> {
+        let hashed = token_hash(raw_token);
+        let row = query(
+            "SELECT user_id, device_id, mode, (stop_acked_at IS NOT NULL) AS stop_acked
+             FROM devices
+             WHERE (token = $1 OR token = $2) AND revoked = TRUE
+             LIMIT 1",
+        )
+        .bind(&hashed)
+        .bind(raw_token)
+        .fetch_optional(&self.pool)
+        .await?;
+
+        Ok(row.map(|r| {
+            (
+                r.get("user_id"),
+                r.get("device_id"),
+                r.get("mode"),
+                r.get("stop_acked"),
+            )
+        }))
+    }
+
+    pub async fn acknowledge_device_stop(&self, user_id: &str, device_id: &str) -> Result<u64> {
+        let res = query(
+            "UPDATE devices
+             SET stop_acked_at = COALESCE(stop_acked_at, NOW())
+             WHERE device_id = $1 AND user_id = $2 AND revoked = TRUE",
+        )
+        .bind(device_id)
+        .bind(user_id)
+        .execute(&self.pool)
+        .await?;
         Ok(res.rows_affected())
     }
 

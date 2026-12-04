@@ -276,6 +276,22 @@ pub async fn verify_agent_token(
     None
 }
 
+pub async fn verify_revoked_agent_token(
+    token: &str,
+    device_id: &str,
+    mode: AccessMode,
+    db: &Db,
+) -> Option<(String, bool)> {
+    if let Ok(Some((user_id, bound_device, bound_mode, stop_acked))) =
+        db.verify_revoked_device_token(token).await
+    {
+        if bound_device == device_id && bound_mode == mode.as_str() {
+            return Some((user_id, stop_acked));
+        }
+    }
+    None
+}
+
 #[cfg(test)]
 mod pairing_tests {
     use super::*;

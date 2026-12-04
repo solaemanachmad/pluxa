@@ -282,10 +282,80 @@ with tempfile.TemporaryDirectory() as folder:
         assert any(job['id'] == terminal['id'] and job['status'] == 'succeeded' for job in history)
         jobs = {job['id']: job for job in request('/api/jobs', token=token)[0]['jobs']}
         assert jobs[device_job['id']]['status'] == 'completed'
+        assert jobs[device_job['id']]['progress'] == 100
+        assert jobs[device_job['id']]['stage'] == 'completed'
         assert jobs[cancelled_job['id']]['status'] == 'cancelled'
+        request('/api/jobs', {'device':'phase2-terminal-agent', 'idempotency_key':'bad-kind', 'kind':'unknown'}, token, status=400)
+        request('/api/jobs', dict(interrupted, kind='deep'), token, status=409)
+        deep_job = request('/api/jobs', {'device':'phase2-terminal-agent', 'idempotency_key':'deep-once', 'kind':'deep'}, token, status=202)[0]['job']
+        wait_for_status(lambda: any(job['id'] == deep_job['id'] and job['status'] == 'completed'
+            for job in request('/api/jobs', token=token)[0]['jobs']))
+        deep_done = next(job for job in request('/api/jobs', token=token)[0]['jobs'] if job['id'] == deep_job['id'])
+        assert deep_done['kind'] == 'deep' and deep_done['progress'] == 100 and deep_done['stage'] == 'completed'
+        assert deep_done['result']['entries'] >= 2
+        request(f'{upload_path}/retention', {'hours': 0}, token, status=400)
+        retained = request(f'{upload_path}/retention', {'hours': 48}, token)[0]['artifact']
+        assert retained['ttl'] == 48
+        chunked_src = workspace / 'chunk-src.bin'
+        chunked_dst = workspace / 'chunk-dst.bin'
+        chunked_data = b'pluxa-chunk-' * 200
+        chunked_src.write_bytes(chunked_data)
+        staged = request('/api/artifacts/transfer', {
+            'from': 'phase2-terminal-agent',
+            'source': 'chunk-src.bin',
+            'to': 'phase2-terminal-agent',
+            'target': 'chunk-dst.bin',
+            'chunk': 512,
+            'ttl': 24,
+        }, token, status=201)[0]['artifact']
+        assert staged['state'] == 'completed' and staged['ttl'] == 24
+        assert staged['sha256'] == hashlib.sha256(chunked_data).hexdigest()
+        assert chunked_dst.read_bytes() == chunked_data
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            inflight = pool.submit(request, '/api/artifacts/transfer', {
+                'from': 'phase2-terminal-agent',
+                'source': 'chunk-src.bin',
+                'to': 'phase2-terminal-agent',
+                'target': 'chunk-abort.bin',
+                'chunk': 64,
+            }, token, status=409)
+            time.sleep(0.05)
+            full_agent.terminate()
+            full_agent.wait(timeout=10)
+            aborted = inflight.result()[0]['artifact']
+            assert aborted['state'] == 'interrupted'
+        offline_home = Path(folder) / 'offline-home'
+        offline_home.mkdir()
+        offline_log = Path(folder) / 'offline-agent.log'
+        offline_env = dict(os.environ, HOME=str(offline_home))
+        offline_cmd = ['target/debug/agent', '--hub', 'ws://127.0.0.1:18439/ws/agent',
+                       '--name', 'offline-revoke-agent', '--workspace', str(workspace), '--mode', 'workspace']
+        with offline_log.open('w') as stream:
+            offline_agent = subprocess.Popen(offline_cmd, env=offline_env, stdout=stream, stderr=stream)
+        try:
+            wait_for_status(lambda: re.search(r'PLX-[A-F0-9]{12}', offline_log.read_text()))
+            offline_code = re.search(r'PLX-[A-F0-9]{12}', offline_log.read_text()).group()
+            request('/api/pair/approve', {'code': offline_code}, token)
+            wait_for_status(lambda: any(d['device_id'] == 'offline-revoke-agent'
+                for d in request('/api/status', token=token)[0]['online_devices']))
+            token_file = offline_home / '.pluxa' / 'offline-revoke-agent.token'
+            wait_for_status(lambda: token_file.exists())
+            offline_agent.terminate()
+            offline_agent.wait(timeout=10)
+            wait_for_status(lambda: all(d['device_id'] != 'offline-revoke-agent'
+                for d in request('/api/status', token=token)[0]['online_devices']))
+            request('/api/devices/revoke', {'device_id': 'offline-revoke-agent'}, token)
+            with offline_log.open('w') as stream:
+                offline_agent = subprocess.Popen(offline_cmd, env=offline_env, stdout=stream, stderr=stream)
+            wait_for_status(lambda: 'Clearing rejected device token' in offline_log.read_text())
+            wait_for_status(lambda: not token_file.exists())
+        finally:
+            if offline_agent and offline_agent.poll() is None:
+                offline_agent.terminate()
+                offline_agent.wait(timeout=10)
         print('PostgreSQL, pairing, Agent–Hub–MCP, OAuth PKCE, terminal jobs, device job recovery, resumable artifacts, and revocation passed')
     finally:
         for process in (full_agent, agent, hub):
-            if process:
+            if process and process.poll() is None:
                 process.terminate()
                 process.wait(timeout=10)

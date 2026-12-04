@@ -5,7 +5,7 @@ use async_trait::async_trait;
 use proto::ToolSpec;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
-use std::io::{Read, Write};
+use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::Path;
 
 pub struct FsModule;
@@ -102,12 +102,39 @@ impl Module for FsModule {
                 }
                 "read" | "fs_read" => {
                     const MAX_BYTES: usize = 25 * 1024 * 1024;
-                    let file = match &workspace {
+                    const MAX_CHUNK: usize = 1024 * 1024;
+                    let mut file = match &workspace {
                         Some(dir) => open_restricted(dir, &relative, false)?,
                         None if std::fs::metadata(&path)?.is_file() => std::fs::File::open(&path)?,
                         _ => return Err(anyhow!("Only regular files can be transferred")),
                     };
-                    anyhow::ensure!(file.metadata()?.is_file(), "Only regular files can be transferred");
+                    let meta = file.metadata()?;
+                    anyhow::ensure!(meta.is_file(), "Only regular files can be transferred");
+                    let total = meta.len();
+                    anyhow::ensure!(total <= MAX_BYTES as u64, "File exceeds 25 MB transfer limit");
+
+                    let offset = args.get("offset").and_then(Value::as_u64);
+                    let length = args.get("length").and_then(Value::as_u64);
+                    if offset.is_some() || length.is_some() {
+                        let start = offset.unwrap_or(0);
+                        anyhow::ensure!(start <= total, "Offset exceeds file size");
+                        let take = length.unwrap_or(MAX_CHUNK as u64).min(MAX_CHUNK as u64);
+                        anyhow::ensure!(take > 0, "Chunk length must be positive");
+                        file.seek(SeekFrom::Start(start))?;
+                        let mut bytes = Vec::with_capacity(take.min(total - start) as usize);
+                        file.take(take).read_to_end(&mut bytes)?;
+                        let end = start + bytes.len() as u64;
+                        return Ok(json!({
+                            "path": path.display().to_string(),
+                            "size": bytes.len(),
+                            "total": total,
+                            "offset": start,
+                            "eof": end >= total,
+                            "encoding": "base64",
+                            "content_base64": data_encoding::BASE64.encode(&bytes)
+                        }));
+                    }
+
                     let mut bytes = Vec::new();
                     file.take((MAX_BYTES + 1) as u64).read_to_end(&mut bytes)?;
                     anyhow::ensure!(bytes.len() <= MAX_BYTES, "File exceeds 25 MB transfer limit");

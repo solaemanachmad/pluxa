@@ -128,64 +128,6 @@ impl Module for DesktopModule {
     }
 }
 
-pub struct ClipboardModule {
-    read: bool,
-    write: bool,
-}
-
-impl ClipboardModule {
-    pub fn from_env() -> Option<Self> {
-        let read = std::env::var("PLUXA_CLIPBOARD_READ").as_deref() == Ok("1");
-        let write = std::env::var("PLUXA_CLIPBOARD_WRITE").as_deref() == Ok("1");
-        (read || write).then_some(Self { read, write })
-    }
-}
-
-#[async_trait]
-impl Module for ClipboardModule {
-    fn name(&self) -> &'static str {
-        proto::frame::CLIPBOARD_OPT_IN_MODULE
-    }
-
-    fn tools(&self) -> Vec<ToolSpec> {
-        let mut properties = json!({ "device": { "type": "string" } });
-        if self.write {
-            properties["text"] = json!({ "type": "string", "maxLength": win32::MAX_CLIPBOARD_UNITS });
-        }
-        let mut input_schema = json!({ "type": "object", "properties": properties });
-        if !self.read {
-            input_schema["required"] = json!(["text"]);
-        }
-        let description = match (self.read, self.write) {
-            (true, true) => "Read the Windows clipboard, or supply text to replace it.",
-            (true, false) => "Read the Windows clipboard.",
-            _ => "Replace the Windows clipboard with the supplied text.",
-        };
-        vec![ToolSpec {
-            name: "clip".into(),
-            description: description.into(),
-            input_schema,
-            annotations: None,
-        }]
-    }
-
-    async fn execute(&self, tool: &str, args: Value, guard: &Guard) -> Result<Value> {
-        guard.ensure_full_allowed()?;
-        anyhow::ensure!(tool == "clip" && args.is_object(), "Invalid clipboard request");
-        let text = match args.get("text") {
-            Some(value) => {
-                anyhow::ensure!(self.write, "Clipboard write is disabled on this agent");
-                Some(value.as_str().ok_or_else(|| anyhow!("Clipboard text must be a string"))?.to_owned())
-            }
-            None => {
-                anyhow::ensure!(self.read, "Clipboard read is disabled on this agent");
-                None
-            }
-        };
-        tokio::task::spawn_blocking(move || win32::clipboard_op(text.as_deref())).await?
-    }
-}
-
 #[cfg(windows)]
 mod win32 {
     use anyhow::{anyhow, Result};

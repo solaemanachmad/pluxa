@@ -9,10 +9,16 @@ use serde_json::{json, Value};
 use std::time::Duration;
 use uuid::Uuid;
 
+fn default_kind() -> String {
+    "inspect".to_string()
+}
+
 #[derive(Deserialize)]
 pub struct SubmitJob {
     device: String,
     idempotency_key: String,
+    #[serde(default = "default_kind")]
+    kind: String,
     #[serde(default)]
     priority: i16,
     #[serde(default)]
@@ -42,12 +48,13 @@ pub async fn submit(
         || request.device.len() > 128
         || request.idempotency_key.is_empty()
         || request.idempotency_key.len() > 128
+        || !matches!(request.kind.as_str(), "inspect" | "deep")
         || !(-2..=2).contains(&request.priority)
         || !(0..=300).contains(&request.delay_seconds)
     {
         return error(
             StatusCode::BAD_REQUEST,
-            "Provide a device ID, idempotency key, priority from -2 to 2, and delay from 0 to 300 seconds.",
+            "Provide a device ID, idempotency key, valid kind, priority from -2 to 2, and delay from 0 to 300 seconds.",
         );
     }
     let devices = state.registry.list_devices_for(&user.user_id, false).await;
@@ -65,6 +72,7 @@ pub async fn submit(
             &user.user_id,
             &request.device,
             &request.idempotency_key,
+            &request.kind,
             request.priority,
             request.delay_seconds,
         )
@@ -137,23 +145,71 @@ fn public_detail<'a>(value: &'a Value, key: &str) -> Option<&'a str> {
         .filter(|text| text.len() <= 64)
 }
 
+async fn invoke_leased(
+    state: &AppState,
+    job: &crate::db::DeviceJob,
+    tool: &str,
+    args: Value,
+    progress: i16,
+    stage: &str,
+) -> Option<anyhow::Result<(bool, Value)>> {
+    if !state.db.renew_job(&job.id, progress, stage).await.ok()? {
+        return None;
+    }
+    let mut call = std::pin::pin!(state.registry.invoke_on_device(
+        &job.user_id,
+        false,
+        &job.device_id,
+        tool,
+        args,
+        60,
+    ));
+    let mut heartbeat = tokio::time::interval(Duration::from_secs(10));
+    heartbeat.tick().await;
+    loop {
+        tokio::select! {
+            res = &mut call => return Some(res),
+            _ = heartbeat.tick() => {
+                match state.db.renew_job(&job.id, progress, stage).await {
+                    Ok(true) => {}
+                    _ => return None,
+                }
+            }
+        }
+    }
+}
+
 async fn run_next(state: &AppState) -> anyhow::Result<()> {
     let Some(job) = state.db.claim_device_job().await? else {
         return Ok(());
     };
-    let result = state
-        .registry
-        .invoke_on_device(&job.user_id, false, &job.device_id, "info", json!({}), 10)
-        .await;
-    let (status, output) = match result {
-        Ok((true, value)) => (
-            "completed",
-            Some(json!({
+    let Some(info_res) = invoke_leased(state, &job, "info", json!({}), 25, "system").await else {
+        return state.db.finish_device_job(&job.id, "cancelled", None).await;
+    };
+    let (status, output) = match info_res {
+        Ok((true, value)) => {
+            let mut summary = json!({
                 "os": public_detail(&value, "os"),
                 "arch": public_detail(&value, "arch"),
                 "mode": public_detail(&value, "mode"),
-            })),
-        ),
+            });
+            if job.kind == "deep" {
+                let Some(files_res) =
+                    invoke_leased(state, &job, "files", json!({ "path": "." }), 65, "workspace")
+                        .await
+                else {
+                    return state.db.finish_device_job(&job.id, "cancelled", None).await;
+                };
+                if let Ok((true, listed)) = files_res {
+                    let count = listed
+                        .get("entries")
+                        .and_then(Value::as_array)
+                        .map(|items| items.len());
+                    summary["entries"] = json!(count);
+                }
+            }
+            ("completed", Some(summary))
+        }
         Ok((false, _)) => ("retryable", None),
         Err(_) => ("interrupted", None),
     };

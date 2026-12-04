@@ -80,6 +80,11 @@ async fn connect_once(
                         }
                     }
                     Frame::AgentStop { revoked } => {
+                        host.stop_sessions().await;
+                        if let Ok(payload) = serde_json::to_string(&Frame::AgentStopAck { revoked }) {
+                            let _ = ws_tx.send(Message::Text(payload)).await;
+                        }
+                        let _ = ws_tx.send(Message::Close(None)).await;
                         return Ok(if revoked {
                             TunnelExit::AuthRejected
                         } else {
@@ -123,4 +128,74 @@ async fn connect_once(
     }
 
     Ok(TunnelExit::Disconnected)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use proto::AccessMode;
+    use tokio::net::TcpListener;
+    use tokio_tungstenite::accept_async;
+
+    fn test_device() -> DeviceInfo {
+        DeviceInfo {
+            device_id: "test-agent".into(),
+            agent_instance: None,
+            name: "test-agent".into(),
+            os: "linux".into(),
+            arch: "x86_64".into(),
+            hostname: "localhost".into(),
+            mode: AccessMode::Readonly,
+            workspace: "/tmp".into(),
+            container: true,
+            modules: vec![],
+            tools: vec![],
+        }
+    }
+
+    #[tokio::test]
+    async fn agent_stop_sends_ack_and_exits_with_expected_reason() {
+        for (revoked, expected_auth_rejected) in [(true, true), (false, false)] {
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let addr = listener.local_addr().unwrap();
+
+            let server = tokio::spawn(async move {
+                let (stream, _) = listener.accept().await.unwrap();
+                let mut ws = accept_async(stream).await.unwrap();
+                let reg = ws.next().await.unwrap().unwrap();
+                let Message::Text(reg_text) = reg else {
+                    panic!("expected Register text frame");
+                };
+                assert!(matches!(
+                    serde_json::from_str::<Frame>(&reg_text).unwrap(),
+                    Frame::Register { .. }
+                ));
+
+                let stop = serde_json::to_string(&Frame::AgentStop { revoked }).unwrap();
+                ws.send(Message::Text(stop)).await.unwrap();
+
+                let ack = ws.next().await.unwrap().unwrap();
+                let Message::Text(ack_text) = ack else {
+                    panic!("expected AgentStopAck text frame");
+                };
+                assert!(matches!(
+                    serde_json::from_str::<Frame>(&ack_text).unwrap(),
+                    Frame::AgentStopAck { revoked: r } if r == revoked
+                ));
+            });
+
+            let url = format!("ws://{}/ws/agent", addr);
+            let guard = Guard::new(AccessMode::Readonly, std::path::PathBuf::from("/tmp")).unwrap();
+            let host = Arc::new(ModuleHost::default_modules());
+            let exit = connect_once(&url, "tok", &test_device(), &guard, &host)
+                .await
+                .unwrap();
+
+            assert_eq!(
+                matches!(exit, TunnelExit::AuthRejected),
+                expected_auth_rejected
+            );
+            server.await.unwrap();
+        }
+    }
 }

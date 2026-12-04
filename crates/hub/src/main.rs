@@ -14,6 +14,7 @@ mod relay;
 mod shield;
 mod terminal;
 mod totp;
+mod trace;
 
 use auth::PairStore;
 use axum::{
@@ -38,11 +39,7 @@ pub struct AppState {
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
-    tracing_subscriber::fmt()
-        .with_env_filter(
-            std::env::var("RUST_LOG").unwrap_or_else(|_| "hub=info,axum=info".to_string()),
-        )
-        .init();
+    let _otel = trace::init();
 
     let config = Config::from_env()?;
     let bind = config.bind_addr.clone();
@@ -113,7 +110,9 @@ async fn main() -> anyhow::Result<()> {
             "/api/artifacts",
             get(artifacts::list).post(artifacts::create),
         )
+        .route("/api/artifacts/transfer", post(artifacts::transfer))
         .route("/api/artifacts/:id", delete(artifacts::remove))
+        .route("/api/artifacts/:id/retention", post(artifacts::retention))
         .route(
             "/api/artifacts/:id/chunks/:offset",
             get(artifacts::download).put(artifacts::append),
@@ -159,6 +158,7 @@ async fn main() -> anyhow::Result<()> {
             shield::throttle,
         ))
         .layer(middleware::from_fn(shield::headers))
+        .layer(trace::http_layer())
         .with_state(state);
 
     info!("Pluxa Hub v0.2.0 listening on http://{}", bind);
