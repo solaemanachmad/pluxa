@@ -114,18 +114,18 @@ fn list_windows() -> Result<Value> {
     let windows = Window::all().map_err(|e| anyhow!("Could not list windows: {e}"))?;
     let items: Vec<Value> = windows
         .into_iter()
-        .filter(|w| !w.is_minimized())
-        .map(|w| {
-            json!({
-                "window_id": w.id().to_string(),
-                "process_id": w.pid(),
-                "title": w.title(),
-                "app": w.app_name(),
-                "x": w.x(),
-                "y": w.y(),
-                "width": w.width(),
-                "height": w.height(),
-            })
+        .filter(|w| !w.is_minimized().unwrap_or(false))
+        .filter_map(|w| {
+            Some(json!({
+                "window_id": w.id().ok()?.to_string(),
+                "process_id": w.pid().ok()?,
+                "title": w.title().unwrap_or_default(),
+                "app": w.app_name().unwrap_or_default(),
+                "x": w.x().unwrap_or_default(),
+                "y": w.y().unwrap_or_default(),
+                "width": w.width().unwrap_or_default(),
+                "height": w.height().unwrap_or_default(),
+            }))
         })
         .collect();
     Ok(json!({ "windows": items }))
@@ -137,7 +137,7 @@ fn capture(args: &Value) -> Result<Value> {
         let win = Window::all()
             .map_err(|e| anyhow!("Could not list windows: {e}"))?
             .into_iter()
-            .find(|w| w.id() == wid)
+            .find(|w| w.id().ok() == Some(wid))
             .ok_or_else(|| anyhow!("Window not found"))?;
         win.capture_image()
             .map_err(|e| anyhow!("Window capture failed: {e}"))?
@@ -145,7 +145,7 @@ fn capture(args: &Value) -> Result<Value> {
         let monitors = Monitor::all().map_err(|e| anyhow!("No displays found: {e}"))?;
         let monitor = monitors
             .into_iter()
-            .find(|m| m.is_primary())
+            .find(|m| m.is_primary().unwrap_or(false))
             .or_else(|| Monitor::all().ok()?.into_iter().next())
             .ok_or_else(|| anyhow!("No primary display found"))?;
         monitor
