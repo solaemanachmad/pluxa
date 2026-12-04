@@ -47,6 +47,8 @@ Expose provider jobs through an additive API after inspecting current routes. Ke
 
 ## Frontend
 
+Use the [frontend UI/UX specification](phase3-frontend-ui-ux.md) for layout, iconography, responsive behavior, and acceptance checks.
+
 - **Homepage.** One primary sign-in action, one theme control, and one product screenshot or live preview drawn from the same Console design system.
 - **Machines.** Default post-login view. Show name, OS, mode, last seen, and status per device. Reserve global notices for actual service failures. Pairing shows OS instructions, pending device identity and an explicit approval tied to the existing challenge and expiry. Never auto-approve unsolicited requests.
 - **Machine detail.** Overview, Jobs and Files. Show a Run inspection action only when the user and device can execute it. Put remote desktop or terminal behind capability and permission checks. Place the RustDesk action here after the pilot.
