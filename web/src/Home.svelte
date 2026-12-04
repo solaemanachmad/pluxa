@@ -67,7 +67,7 @@
         </div>
         <div class="flow-line" aria-hidden="true"></div>
         <div class="flow-inputs">
-          <span>Windows PCs</span>
+          <span>Windows &amp; macOS</span>
           <span>Linux servers</span>
         </div>
         {#if hubOnline !== null}

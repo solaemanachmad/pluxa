@@ -7,7 +7,23 @@
   import RemoteClipboard from './RemoteClipboard.svelte';
   import { deviceCapabilities } from './deviceCapabilities.js';
   import DeviceJobs from './DeviceJobs.svelte';
+  import Jobs from './Jobs.svelte';
   import PluxaLogo from './PluxaLogo.svelte';
+  import {
+    Activity,
+    BookOpen,
+    Check,
+    Copy,
+    Link,
+    ListChecks,
+    Monitor,
+    Plug,
+    Plus,
+    QrCode,
+    RefreshCw,
+    Share2,
+    Shield,
+  } from '@lucide/svelte';
 
   let {
     theme,
@@ -208,10 +224,12 @@
   });
   let machineQuery = $state('');
   let machineFilter = $state('all');
+  let modeFilter = $state('all');
   let visibleMachines = $derived.by(() => {
     const query = machineQuery.trim().toLowerCase();
     return allMachines.filter(machine =>
       (machineFilter === 'all' || machineState(machine) === machineFilter) &&
+      (modeFilter === 'all' || (machine.mode || 'workspace') === modeFilter) &&
       (!query || [machine.name, machine.device_id, machine.hostname, machine.os]
         .some(value => value?.toLowerCase().includes(query)))
     );
@@ -281,6 +299,7 @@
 
   const tabTitles = {
     fleet: 'Machines',
+    jobs: 'Jobs',
     files: 'Files',
     enroll: 'Enroll Machine',
     extensions: 'Modules',
@@ -1583,23 +1602,29 @@
       <nav class="side-nav">
         <button class="side-item" class:active={activeTab === 'fleet'} onclick={() => { activeTab = 'fleet'; selectedDeviceId = null; screenAuto = false; }} title="Machines">
           <span class="side-item-left">
-            <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="3" width="20" height="14" rx="2"/><line x1="8" y1="21" x2="16" y2="21"/><line x1="12" y1="17" x2="12" y2="21"/></svg>
+            <Monitor size={16} strokeWidth={2} aria-hidden="true" />
             {#if !sidebarCollapsed}<span>Machines</span>{/if}
           </span>
           {#if !sidebarCollapsed}<span class="badge">{devices.length}</span>{/if}
         </button>
 
+        <button class="side-item" class:active={activeTab === 'jobs'} onclick={() => { activeTab = 'jobs'; selectedDeviceId = null; screenAuto = false; }} title="Jobs">
+          <span class="side-item-left">
+            <ListChecks size={16} strokeWidth={2} aria-hidden="true" />
+            {#if !sidebarCollapsed}<span>Jobs</span>{/if}
+          </span>
+        </button>
+
         <button class="side-item" class:active={activeTab === 'enroll'} onclick={() => { activeTab = 'enroll'; screenAuto = false; }} title="Enroll Machine">
           <span class="side-item-left">
-            <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><line x1="12" y1="8" x2="12" y2="16"/><line x1="8" y1="12" x2="16" y2="12"/></svg>
+            <Plus size={16} strokeWidth={2} aria-hidden="true" />
             {#if !sidebarCollapsed}<span>Enroll</span>{/if}
           </span>
         </button>
 
-
         <button class="side-item" class:active={activeTab === 'audit'} onclick={() => { activeTab = 'audit'; fetchAuditLogs(); }} title="Activity">
           <span class="side-item-left">
-            <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/></svg>
+            <Activity size={16} strokeWidth={2} aria-hidden="true" />
             {#if !sidebarCollapsed}<span>Activity</span>{/if}
           </span>
         </button>
@@ -1611,7 +1636,7 @@
         {/if}
         <button class="side-item" class:active={activeTab === 'extensions'} onclick={() => { activeTab = 'extensions'; fetchExtensions(); }} title="Pluggable Modules">
           <span class="side-item-left">
-            <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 22v-5"/><path d="M9 8V2"/><path d="M15 8V2"/><path d="M18 8v5a4 4 0 0 1-4 4h-4a4 4 0 0 1-4-4V8Z"/></svg>
+            <Plug size={15} strokeWidth={2} aria-hidden="true" />
             {#if !sidebarCollapsed}<span>Modules</span>{/if}
           </span>
           {#if !sidebarCollapsed && extensions.filter(e => e.enabled).length > 0}
@@ -1620,14 +1645,14 @@
         </button>
         <a class="sidebar-ext" href={routerUrl.replace(/\/v1$/, '')} target="_blank" rel="noopener noreferrer" title="LLM Router">
           <span class="side-item-left">
-            <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2"><circle cx="18" cy="5" r="3"/><circle cx="6" cy="12" r="3"/><circle cx="18" cy="19" r="3"/><line x1="8.59" y1="13.51" x2="15.42" y2="17.49"/><line x1="15.41" y1="6.51" x2="8.59" y2="10.49"/></svg>
+            <Share2 size={15} strokeWidth={2} aria-hidden="true" />
             {#if !sidebarCollapsed}<span>LLM Router</span>{/if}
           </span>
           {#if !sidebarCollapsed}<span>↗</span>{/if}
         </a>
         <a class="sidebar-ext" href={researchUrl} target="_blank" rel="noopener noreferrer" title="Research Hub">
           <span class="side-item-left">
-            <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/></svg>
+            <BookOpen size={15} strokeWidth={2} aria-hidden="true" />
             {#if !sidebarCollapsed}<span>Research Hub</span>{/if}
           </span>
           {#if !sidebarCollapsed}<span>↗</span>{/if}
@@ -1651,7 +1676,7 @@
       {:else}
         <div class="sidebar-collapsed-actions">
           <button class="icon-btn" class:active-btn={activeTab === 'account'} onclick={() => { activeTab = 'account'; fetchSessions(); }} title="Account">
-            <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>
+            <Shield size={15} strokeWidth={2} aria-hidden="true" />
           </button>
         </div>
       {/if}
@@ -1667,22 +1692,22 @@
         <button class="hdr-ctrl mcp-pill" onclick={() => copyText(mcpEndpoint, 'hdr-mcp')} title="Copy MCP Endpoint">
           <span class="mono">{mcpEndpoint.replace(/^https?:\/\//, '')}</span>
           {#if copiedKey === 'hdr-mcp'}
-            <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="var(--emerald)" stroke-width="2.5"><polyline points="20 6 9 17 4 12"/></svg>
+            <Check size={13} strokeWidth={2.5} color="var(--emerald)" aria-hidden="true" />
           {:else}
-            <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
+            <Copy size={13} strokeWidth={2} aria-hidden="true" />
           {/if}
         </button>
 
         <button class="hdr-ctrl hdr-icon console-secondary-action" onclick={() => openQrModal('Mobile Console', `${baseUrl}/console`)} title="Open on Phone (QR)">
-          <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="7" height="7"/><rect x="14" y="3" width="7" height="7"/><rect x="3" y="14" width="7" height="7"/><path d="M14 14h3v3h-3zM18 18h3v3h-3zM14 20h1M20 14h1"/></svg>
+          <QrCode size={14} strokeWidth={2} aria-hidden="true" />
         </button>
 
         <button class="hdr-ctrl hdr-icon" onclick={() => (showConnectModal = true)} title="Connect AI Client (mcp.json)">
-          <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/></svg>
+          <Link size={14} strokeWidth={2} aria-hidden="true" />
         </button>
 
-        <button class="hdr-ctrl hdr-primary console-secondary-action" onclick={() => (activeTab = 'enroll')} aria-label="Add device" title="Add device">
-          <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2.5"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
+        <button class="hdr-ctrl hdr-primary console-secondary-action" onclick={() => (activeTab = 'enroll')} aria-label="Add machine" title="Add machine">
+          <Plus size={14} strokeWidth={2.5} aria-hidden="true" />
         </button>
         <ThemeToggle {theme} onclick={toggleTheme} />
         <AccountMenu user={currentUser}
@@ -1706,21 +1731,32 @@
                 <option value="pending">Waiting for agent</option>
                 <option value="offline">Offline</option>
               </select>
+              <select class="select fleet-status" bind:value={modeFilter} aria-label="Filter devices by mode">
+                <option value="all">Any mode</option>
+                <option value="readonly">Read Only</option>
+                <option value="workspace">Workspace</option>
+                <option value="full">Full</option>
+              </select>
+              {#if machineQuery || machineFilter !== 'all' || modeFilter !== 'all'}
+                <button class="btn btn-sm" onclick={() => { machineQuery = ''; machineFilter = 'all'; modeFilter = 'all'; }}>
+                  Clear filters
+                </button>
+              {/if}
               <button class="btn btn-sm fleet-refresh" onclick={() => refreshStatus()} aria-label="Refresh devices" title="Refresh devices">
-                <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg>
+                <RefreshCw size={15} strokeWidth={2} aria-hidden="true" />
               </button>
             </div>
           </div>
           {#if allMachines.length === 0}
             <div class="empty-state">
-              <svg viewBox="0 0 24 24" width="28" height="28" fill="none" stroke="var(--text-muted)" stroke-width="1.6"><rect x="2" y="3" width="20" height="14" rx="2"/><line x1="8" y1="21" x2="16" y2="21"/><line x1="12" y1="17" x2="12" y2="21"/></svg>
+              <Monitor size={28} strokeWidth={1.6} color="var(--text-muted)" aria-hidden="true" />
               <strong>No machines connected</strong>
               <button class="btn btn-sm btn-primary" onclick={() => (activeTab = 'enroll')}>Add your first machine</button>
             </div>
           {:else if visibleMachines.length === 0}
             <div class="empty-state">
               <strong>No devices match your filters</strong>
-              <button class="btn btn-sm" onclick={() => { machineQuery = ''; machineFilter = 'all'; }}>Clear filters</button>
+              <button class="btn btn-sm" onclick={() => { machineQuery = ''; machineFilter = 'all'; modeFilter = 'all'; }}>Clear filters</button>
             </div>
           {:else}
             <div class="machine-table">
@@ -2716,6 +2752,10 @@
       {/if}
 
       <!-- 4. ACTIVITY LOG -->
+      {#if activeTab === 'jobs'}
+        <Jobs token={sessionToken} machines={allMachines} />
+      {/if}
+
       {#if activeTab === 'audit'}
         <div class="card">
           <div class="card-head">
@@ -2982,20 +3022,24 @@
 
 <!-- Clean Monochrome Mobile Bottom Navigation -->
 <nav class="mobile-bar">
-  <button class:active={activeTab === 'fleet'} onclick={() => (activeTab = 'fleet')}>
-    <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="3" width="20" height="14" rx="2"/><line x1="8" y1="21" x2="16" y2="21"/><line x1="12" y1="17" x2="12" y2="21"/></svg>
+  <button class:active={activeTab === 'fleet'} onclick={() => { activeTab = 'fleet'; selectedDeviceId = null; }}>
+    <Monitor size={18} strokeWidth={2} aria-hidden="true" />
     <span>Machines</span>
   </button>
+  <button class:active={activeTab === 'jobs'} onclick={() => { activeTab = 'jobs'; selectedDeviceId = null; }}>
+    <ListChecks size={18} strokeWidth={2} aria-hidden="true" />
+    <span>Jobs</span>
+  </button>
   <button class:active={activeTab === 'enroll'} onclick={() => (activeTab = 'enroll')}>
-    <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><line x1="12" y1="8" x2="12" y2="16"/><line x1="8" y1="12" x2="16" y2="12"/></svg>
+    <Plus size={18} strokeWidth={2} aria-hidden="true" />
     <span>Enroll</span>
   </button>
   <button class:active={activeTab === 'audit'} onclick={() => { activeTab = 'audit'; fetchAuditLogs(); }}>
-    <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/></svg>
+    <Activity size={18} strokeWidth={2} aria-hidden="true" />
     <span>Activity</span>
   </button>
   <button class:active={activeTab === 'extensions'} onclick={() => { activeTab = 'extensions'; fetchExtensions(); }}>
-    <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M12 22v-5M9 8V2m6 6V2m3 6v5a4 4 0 0 1-4 4h-4a4 4 0 0 1-4-4V8Z" /></svg>
-    <span>Extensions</span>
+    <Plug size={18} strokeWidth={2} aria-hidden="true" />
+    <span>Modules</span>
   </button>
 </nav>
