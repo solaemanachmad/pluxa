@@ -1,7 +1,7 @@
 <script>
-  import { LogOut, User } from '@lucide/svelte';
+  import { Activity, House, LogOut, Moon, Plug, Settings, Sun, User } from '@lucide/svelte';
 
-  let { user, onAccount, onHome, onSignOut } = $props();
+  let { user, theme, onTheme, onActivity, onModules, onAccount, onHome, onSignOut } = $props();
   let disclosure = $state();
   let trigger = $state();
 
@@ -38,8 +38,16 @@
         <span>{user.email}</span>
       </div>
     {/if}
-    {#if onAccount}<button type="button" onclick={() => select(onAccount)}>Account settings</button>{/if}
-    {#if onHome}<button type="button" onclick={() => select(onHome)}>Home</button>{/if}
+    {#if onAccount}<button type="button" onclick={() => select(onAccount)}><Settings size={16} aria-hidden="true" /> Account settings</button>{/if}
+    {#if onTheme}
+      <button type="button" onclick={() => select(onTheme)}>
+        {#if theme === 'dark'}<Sun size={16} aria-hidden="true" /> Light appearance
+        {:else}<Moon size={16} aria-hidden="true" /> Dark appearance{/if}
+      </button>
+    {/if}
+    {#if onActivity}<button type="button" onclick={() => select(onActivity)}><Activity size={16} aria-hidden="true" /> Activity</button>{/if}
+    {#if onModules}<button type="button" onclick={() => select(onModules)}><Plug size={16} aria-hidden="true" /> Modules</button>{/if}
+    {#if onHome}<button type="button" onclick={() => select(onHome)}><House size={16} aria-hidden="true" /> Home</button>{/if}
     <button type="button" class="account-sign-out" onclick={() => select(onSignOut)}>
       <LogOut size={16} strokeWidth={1.8} aria-hidden="true" />
       Sign out

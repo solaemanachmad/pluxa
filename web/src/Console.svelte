@@ -1,5 +1,4 @@
 <script>
-  import ThemeToggle from './ThemeToggle.svelte';
   import AccountMenu from './AccountMenu.svelte';
   import { onMount, tick } from 'svelte';
   import InteractiveTerminal from './InteractiveTerminal.svelte';
@@ -10,19 +9,15 @@
   import Jobs from './Jobs.svelte';
   import PluxaLogo from './PluxaLogo.svelte';
   import {
-    Activity,
-    BookOpen,
     Check,
+    ChevronRight,
+    Search,
     Copy,
     Link,
     ListChecks,
     Monitor,
-    Plug,
     Plus,
-    QrCode,
     RefreshCw,
-    Share2,
-    Shield,
   } from '@lucide/svelte';
 
   let {
@@ -31,8 +26,6 @@
     sessionToken,
     currentUser,
     mcpEndpoint,
-    routerUrl,
-    researchUrl,
     devices,
     pairedDevices,
     refreshStatus,
@@ -223,22 +216,13 @@
     return Array.from(map.values()).sort((a, b) => Number(b.online) - Number(a.online));
   });
   let machineQuery = $state('');
-  let machineFilter = $state('all');
-  let modeFilter = $state('all');
   let visibleMachines = $derived.by(() => {
     const query = machineQuery.trim().toLowerCase();
-    return allMachines.filter(machine =>
-      (machineFilter === 'all' || machineState(machine) === machineFilter) &&
-      (modeFilter === 'all' || (machine.mode || 'workspace') === modeFilter) &&
-      (!query || [machine.name, machine.device_id, machine.hostname, machine.os]
-        .some(value => value?.toLowerCase().includes(query)))
-    );
+    return query
+      ? allMachines.filter(machine => [machine.name, machine.device_id, machine.hostname, machine.os]
+          .some(value => value?.toLowerCase().includes(query)))
+      : allMachines;
   });
-
-  function machineState(machine) {
-    if (machine.online) return 'online';
-    return machine.awaitingConnection ? 'pending' : 'offline';
-  }
 
   let selectedMachine = $derived(allMachines.find(machine => machine.device_id === selectedDeviceId));
   let selectedDevice = $derived(selectedMachine?.raw ?? selectedMachine);
@@ -301,7 +285,7 @@
     fleet: 'Machines',
     jobs: 'Jobs',
     files: 'Files',
-    enroll: 'Enroll Machine',
+    enroll: 'Add machine',
     extensions: 'Modules',
     console: 'MCP diagnostics',
     audit: 'Activity',
@@ -1600,117 +1584,42 @@
       </div>
 
       <nav class="side-nav">
-        <button class="side-item" class:active={activeTab === 'fleet'} onclick={() => { activeTab = 'fleet'; selectedDeviceId = null; screenAuto = false; }} title="Machines">
+        <button class="side-item" class:active={activeTab === 'fleet'} aria-current={activeTab === 'fleet' ? 'page' : undefined} onclick={() => { activeTab = 'fleet'; selectedDeviceId = null; screenAuto = false; }} title="Machines">
           <span class="side-item-left">
             <Monitor size={16} strokeWidth={2} aria-hidden="true" />
             {#if !sidebarCollapsed}<span>Machines</span>{/if}
           </span>
-          {#if !sidebarCollapsed}<span class="badge">{devices.length}</span>{/if}
         </button>
 
-        <button class="side-item" class:active={activeTab === 'jobs'} onclick={() => { activeTab = 'jobs'; selectedDeviceId = null; screenAuto = false; }} title="Jobs">
+        <button class="side-item" class:active={activeTab === 'jobs'} aria-current={activeTab === 'jobs' ? 'page' : undefined} onclick={() => { activeTab = 'jobs'; selectedDeviceId = null; screenAuto = false; }} title="Jobs">
           <span class="side-item-left">
             <ListChecks size={16} strokeWidth={2} aria-hidden="true" />
             {#if !sidebarCollapsed}<span>Jobs</span>{/if}
           </span>
         </button>
 
-        <button class="side-item" class:active={activeTab === 'enroll'} onclick={() => { activeTab = 'enroll'; screenAuto = false; }} title="Enroll Machine">
-          <span class="side-item-left">
-            <Plus size={16} strokeWidth={2} aria-hidden="true" />
-            {#if !sidebarCollapsed}<span>Enroll</span>{/if}
-          </span>
-        </button>
-
-        <button class="side-item" class:active={activeTab === 'audit'} onclick={() => { activeTab = 'audit'; fetchAuditLogs(); }} title="Activity">
-          <span class="side-item-left">
-            <Activity size={16} strokeWidth={2} aria-hidden="true" />
-            {#if !sidebarCollapsed}<span>Activity</span>{/if}
-          </span>
-        </button>
       </nav>
-
-      <div class="sidebar-section">
-        {#if !sidebarCollapsed}
-          <div class="sidebar-label">Integrations</div>
-        {/if}
-        <button class="side-item" class:active={activeTab === 'extensions'} onclick={() => { activeTab = 'extensions'; fetchExtensions(); }} title="Pluggable Modules">
-          <span class="side-item-left">
-            <Plug size={15} strokeWidth={2} aria-hidden="true" />
-            {#if !sidebarCollapsed}<span>Modules</span>{/if}
-          </span>
-          {#if !sidebarCollapsed && extensions.filter(e => e.enabled).length > 0}
-            <span class="badge emerald">{extensions.filter(e => e.enabled).length}</span>
-          {/if}
-        </button>
-        <a class="sidebar-ext" href={routerUrl.replace(/\/v1$/, '')} target="_blank" rel="noopener noreferrer" title="LLM Router">
-          <span class="side-item-left">
-            <Share2 size={15} strokeWidth={2} aria-hidden="true" />
-            {#if !sidebarCollapsed}<span>LLM Router</span>{/if}
-          </span>
-          {#if !sidebarCollapsed}<span>↗</span>{/if}
-        </a>
-        <a class="sidebar-ext" href={researchUrl} target="_blank" rel="noopener noreferrer" title="Research Hub">
-          <span class="side-item-left">
-            <BookOpen size={15} strokeWidth={2} aria-hidden="true" />
-            {#if !sidebarCollapsed}<span>Research Hub</span>{/if}
-          </span>
-          {#if !sidebarCollapsed}<span>↗</span>{/if}
-        </a>
-      </div>
-    </div>
-
-    <div class="sidebar-bottom">
-      {#if !sidebarCollapsed && currentUser}
-        <div class="user-chip">
-          <button
-            class="user-chip-btn"
-            class:active={activeTab === 'account'}
-            onclick={() => { activeTab = 'account'; fetchSessions(); }}
-            title="Account & Security"
-          >
-            <div class="user-chip-name">@{currentUser.username || 'admin'}</div>
-            <div class="user-chip-email">{currentUser.email}</div>
-          </button>
-        </div>
-      {:else}
-        <div class="sidebar-collapsed-actions">
-          <button class="icon-btn" class:active-btn={activeTab === 'account'} onclick={() => { activeTab = 'account'; fetchSessions(); }} title="Account">
-            <Shield size={15} strokeWidth={2} aria-hidden="true" />
-          </button>
-        </div>
-      {/if}
     </div>
   </aside>
 
   <!-- Main Workspace Area -->
   <div class="console-content">
     <header class="console-header">
-      <h1>{tabTitles[activeTab]}</h1>
+      <div class="console-heading">
+        <button class="console-mobile-brand" onclick={() => navigate('/')} aria-label="Pluxa home">
+          <PluxaLogo size={23} />
+        </button>
+        <h1>{tabTitles[activeTab]}</h1>
+      </div>
 
       <div class="header-actions console-header-actions">
-        <button class="hdr-ctrl mcp-pill" onclick={() => copyText(mcpEndpoint, 'hdr-mcp')} title="Copy MCP Endpoint">
-          <span class="mono">{mcpEndpoint.replace(/^https?:\/\//, '')}</span>
-          {#if copiedKey === 'hdr-mcp'}
-            <Check size={13} strokeWidth={2.5} color="var(--emerald)" aria-hidden="true" />
-          {:else}
-            <Copy size={13} strokeWidth={2} aria-hidden="true" />
-          {/if}
+        <button class="hdr-ctrl hdr-icon" onclick={() => (showConnectModal = true)}
+                aria-label="Connect AI client" title="Connect AI client">
+          <Link size={16} aria-hidden="true" />
         </button>
-
-        <button class="hdr-ctrl hdr-icon console-secondary-action" onclick={() => openQrModal('Mobile Console', `${baseUrl}/console`)} title="Open on Phone (QR)">
-          <QrCode size={14} strokeWidth={2} aria-hidden="true" />
-        </button>
-
-        <button class="hdr-ctrl hdr-icon" onclick={() => (showConnectModal = true)} title="Connect AI Client (mcp.json)">
-          <Link size={14} strokeWidth={2} aria-hidden="true" />
-        </button>
-
-        <button class="hdr-ctrl hdr-primary console-secondary-action" onclick={() => (activeTab = 'enroll')} aria-label="Add machine" title="Add machine">
-          <Plus size={14} strokeWidth={2.5} aria-hidden="true" />
-        </button>
-        <ThemeToggle {theme} onclick={toggleTheme} />
-        <AccountMenu user={currentUser}
+        <AccountMenu user={currentUser} {theme} onTheme={toggleTheme}
+                     onActivity={() => { activeTab = 'audit'; fetchAuditLogs(); }}
+                     onModules={() => { activeTab = 'extensions'; fetchExtensions(); }}
                      onAccount={() => { activeTab = 'account'; fetchSessions(); }}
                      onHome={() => navigate('/')} {onSignOut} />
       </div>
@@ -1719,50 +1628,23 @@
     <main class="console-body">
       <!-- 1. UNIFIED MACHINES TABLE -->
       {#if activeTab === 'fleet' && !selectedDevice}
-        {#if allMachines.length > 0}
-          <div class="fleet-stats" aria-label="Fleet summary">
-            <div class="stat-tile">
-              <span>Online machines</span>
-              <strong>{allMachines.filter(m => m.online).length}</strong>
-            </div>
-            <div class="stat-tile">
-              <span>Offline / pending</span>
-              <strong>{allMachines.filter(m => !m.online).length}</strong>
-            </div>
-            <div class="stat-tile">
-              <span>Full access</span>
-              <strong>{allMachines.filter(m => (m.mode || 'workspace') === 'full').length}</strong>
-            </div>
-          </div>
-        {/if}
-        <section class="card fleet-card" aria-labelledby="fleet-devices">
-          <div class="fleet-toolbar">
-            <h2 id="fleet-devices">Devices</h2>
-            <div class="fleet-tools">
-              <input class="input fleet-search" type="search" bind:value={machineQuery}
-                     aria-label="Search machines" placeholder="Search devices…" />
-              <select class="select fleet-status" bind:value={machineFilter} aria-label="Filter devices by status">
-                <option value="all">Any status</option>
-                <option value="online">Online</option>
-                <option value="pending">Waiting for agent</option>
-                <option value="offline">Offline</option>
-              </select>
-              <select class="select fleet-status" bind:value={modeFilter} aria-label="Filter devices by mode">
-                <option value="all">Any mode</option>
-                <option value="readonly">Read Only</option>
-                <option value="workspace">Workspace</option>
-                <option value="full">Full</option>
-              </select>
-              {#if machineQuery || machineFilter !== 'all' || modeFilter !== 'all'}
-                <button class="btn btn-sm" onclick={() => { machineQuery = ''; machineFilter = 'all'; modeFilter = 'all'; }}>
-                  Clear filters
-                </button>
-              {/if}
-              <button class="btn btn-sm fleet-refresh" onclick={() => refreshStatus()} aria-label="Refresh devices" title="Refresh devices">
-                <RefreshCw size={15} strokeWidth={2} aria-hidden="true" />
+        <section class="card fleet-card" aria-label="Machines">
+          {#if allMachines.length > 0}
+            <div class="fleet-toolbar">
+              <label class="fleet-search-field">
+                <Search size={16} aria-hidden="true" />
+                <input type="search" bind:value={machineQuery}
+                       aria-label="Search machines" placeholder="Search machines" />
+              </label>
+              <button class="icon-btn fleet-refresh" onclick={() => refreshStatus()}
+                      aria-label="Refresh machines" title="Refresh machines">
+                <RefreshCw size={16} aria-hidden="true" />
+              </button>
+              <button class="btn btn-sm btn-primary fleet-enroll" onclick={() => (activeTab = 'enroll')}>
+                <Plus size={16} aria-hidden="true" /> Add machine
               </button>
             </div>
-          </div>
+          {/if}
           {#if allMachines.length === 0}
             <div class="empty-state">
               <Monitor size={28} strokeWidth={1.6} color="var(--text-muted)" aria-hidden="true" />
@@ -1771,30 +1653,15 @@
             </div>
           {:else if visibleMachines.length === 0}
             <div class="empty-state">
-              <strong>No devices match your filters</strong>
-              <button class="btn btn-sm" onclick={() => { machineQuery = ''; machineFilter = 'all'; modeFilter = 'all'; }}>Clear filters</button>
+              <strong>No machines found</strong>
+              <button class="btn btn-sm" onclick={() => (machineQuery = '')}>Clear search</button>
             </div>
           {:else}
             <div class="machine-table">
               {#each visibleMachines as m (m.device_id)}
-                {@const capabilities = deviceCapabilities(m.raw)}
-                <div
-                  class="machine-item"
-                  class:offline={!m.online}
-                  class:selected={selectedDevice?.device_id === m.device_id}
-                  aria-label={`Open ${m.name}`}
-                  role="button"
-                  tabindex="0"
-                  onclick={() => renamingId !== m.device_id && openInspector(m, 'files')}
-                  onkeydown={(e) => {
-                    if (e.target !== e.currentTarget || !['Enter', ' '].includes(e.key)) return;
-                    e.preventDefault();
-                    if (renamingId !== m.device_id) openInspector(m, 'files');
-                  }}
-                >
+                {@const stateLabel = m.online ? 'Online' : m.awaitingConnection ? 'Waiting for agent' : 'Offline'}
+                <div class="machine-item" class:offline={!m.online}>
                   <div class="m-col-id">
-                    <span class={m.online ? 'dot-live' : 'dot-off'} title={m.online ? 'Online' : m.awaitingConnection ? 'Waiting for agent' : 'Offline'}></span>
-
                     <!-- Monochrome OS / Container Icon -->
                     <span class="os-chip" title={m.container ? `Docker (${m.os}/${m.arch})` : `${m.os}${m.arch ? '/' + m.arch : ''}`}>
                       {#if m.container}
@@ -1826,8 +1693,8 @@
                           </button>
                         </form>
                       {:else}
-                        <div class="m-name">{m.name}</div>
-                        <div class="m-host">{m.hostname}{#if m.workspace} · {m.workspace}{/if}</div>
+                        <button class="m-name machine-open" onclick={() => openInspector(m, 'files')}>{m.name}</button>
+                        <div class="m-host">{m.os || 'Unknown OS'}{#if m.hostname && m.hostname !== m.name} · {m.hostname}{/if}</div>
                       {/if}
                     </div>
                   </div>
@@ -1844,32 +1711,18 @@
                       <span>{modeLabel(m.mode)}</span>
                     </span>
 
-                    <span class="m-status-text" class:online={m.online} class:pending={m.awaitingConnection}>
-                      {m.online ? 'Online' : m.awaitingConnection ? 'Waiting for agent' : 'Offline'}
+                    <span class="machine-state">
+                      <span class="status-dot" class:status-online={m.online} class:status-pending={m.awaitingConnection}
+                            role="img" aria-label={stateLabel} title={stateLabel}></span>
                       {#if !m.online && !m.awaitingConnection && m.last_seen}
                         <time datetime={m.last_seen} title={new Date(m.last_seen).toLocaleString()}>
-                          Last seen {formatRelative(m.last_seen)}
+                          {formatRelative(m.last_seen)}
                         </time>
                       {/if}
                     </span>
                   </div>
 
                   <div class="m-actions">
-                    {#if m.online}
-                      <button class="icon-btn" onclick={(e) => openInspector(m, 'files', e)} title="Browse Files">
-                        <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg>
-                      </button>
-                      {#if capabilities.terminal}
-                        <button class="icon-btn" onclick={(e) => openInspector(m, 'shell', e)} title="Open Terminal">
-                          <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2"><polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/></svg>
-                        </button>
-                      {/if}
-                      {#if capabilities.screen}
-                        <button class="icon-btn" onclick={(e) => openInspector(m, 'screen', e)} title="Live Screen">
-                          <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="3" width="20" height="14" rx="2"/><line x1="8" y1="21" x2="16" y2="21"/><line x1="12" y1="17" x2="12" y2="21"/></svg>
-                        </button>
-                      {/if}
-                    {/if}
                     <button class="icon-btn" onclick={(e) => startRename(m, e)} title="Rename Machine">
                       <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2"><path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"/><path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z"/></svg>
                     </button>
@@ -1878,6 +1731,10 @@
                         <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6M14 11v6"/><path d="M9 6V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2"/></svg>
                       </button>
                     {/if}
+                    <button class="icon-btn machine-next" onclick={() => openInspector(m, 'files')}
+                            aria-label={`Open ${m.name}`} title="Open machine">
+                      <ChevronRight size={17} aria-hidden="true" />
+                    </button>
                   </div>
                 </div>
               {/each}
@@ -2997,6 +2854,10 @@
             </button>
           </div>
           <pre class="terminal-box" style="min-height:140px">{mcpConfigSnippet}</pre>
+          <button class="btn btn-sm" onclick={() => {
+            showConnectModal = false;
+            openQrModal('Mobile Console', `${baseUrl}/console`);
+          }}>Open on phone</button>
         </div>
       </div>
     </div>
@@ -3037,25 +2898,13 @@
 {/if}
 
 <!-- Clean Monochrome Mobile Bottom Navigation -->
-<nav class="mobile-bar">
-  <button class:active={activeTab === 'fleet'} onclick={() => { activeTab = 'fleet'; selectedDeviceId = null; }}>
+<nav class="mobile-bar" aria-label="Console navigation">
+  <button class:active={activeTab === 'fleet'} aria-current={activeTab === 'fleet' ? 'page' : undefined} onclick={() => { activeTab = 'fleet'; selectedDeviceId = null; }}>
     <Monitor size={18} strokeWidth={2} aria-hidden="true" />
     <span>Machines</span>
   </button>
-  <button class:active={activeTab === 'jobs'} onclick={() => { activeTab = 'jobs'; selectedDeviceId = null; }}>
+  <button class:active={activeTab === 'jobs'} aria-current={activeTab === 'jobs' ? 'page' : undefined} onclick={() => { activeTab = 'jobs'; selectedDeviceId = null; }}>
     <ListChecks size={18} strokeWidth={2} aria-hidden="true" />
     <span>Jobs</span>
-  </button>
-  <button class:active={activeTab === 'enroll'} onclick={() => (activeTab = 'enroll')}>
-    <Plus size={18} strokeWidth={2} aria-hidden="true" />
-    <span>Enroll</span>
-  </button>
-  <button class:active={activeTab === 'audit'} onclick={() => { activeTab = 'audit'; fetchAuditLogs(); }}>
-    <Activity size={18} strokeWidth={2} aria-hidden="true" />
-    <span>Activity</span>
-  </button>
-  <button class:active={activeTab === 'extensions'} onclick={() => { activeTab = 'extensions'; fetchExtensions(); }}>
-    <Plug size={18} strokeWidth={2} aria-hidden="true" />
-    <span>Modules</span>
   </button>
 </nav>

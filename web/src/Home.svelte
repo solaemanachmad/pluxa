@@ -109,23 +109,18 @@
           {#each previewMachines as item (item.name)}
             <div class="preview-row">
               <div class="preview-id">
-                <span class={item.online ? 'dot-live' : 'dot-off'}></span>
                 <div>
                   <strong>{item.name}</strong>
                   <small>{item.os}</small>
                 </div>
               </div>
               <span class="preview-mode">{item.mode}</span>
-              <span class="preview-status" class:online={item.online}>{item.status}</span>
+              <span class="status-dot" class:status-online={item.online} role="img"
+                    aria-label={item.status} title={item.status}></span>
             </div>
           {/each}
         </div>
-        {#if hubOnline !== null}
-          <div class="preview-foot">
-            <span class={hubOnline ? 'dot-live' : 'dot-off'}></span>
-            <span>{hubOnline ? 'Hub reachable' : 'Hub unavailable'}</span>
-          </div>
-        {/if}
+
       </div>
     </section>
 
@@ -157,6 +152,23 @@
       </div>
     </section>
   </main>
+  <footer class="landing-footer">
+    <div class="landing-width footer-inner">
+      <a href="/" class="landing-brand"><PluxaLogo size={20} /> <span>Pluxa</span></a>
+      <nav aria-label="Footer navigation">
+        <a href="#how-it-works">How it works</a>
+        <a href="#access">Device access</a>
+      </nav>
+      {#if hubOnline !== null}
+        <span class="footer-status">
+          <span class="status-dot" class:status-online={hubOnline} role="img"
+                aria-label={hubOnline ? 'Hub reachable' : 'Hub unavailable'}
+                title={hubOnline ? 'Hub reachable' : 'Hub unavailable'}></span>
+          Service
+        </span>
+      {/if}
+    </div>
+  </footer>
 </div>
 
 <style>
@@ -214,13 +226,6 @@
     font-size: 0.76rem; color: var(--text-secondary); background: var(--surface-raised);
     border: 1px solid var(--border); padding: 3px 9px; border-radius: 999px;
   }
-  .preview-status { font-size: 0.8rem; color: var(--text-muted); font-weight: 500; }
-  .preview-status.online { color: var(--emerald); }
-  .preview-foot {
-    display: flex; align-items: center; gap: 8px; padding: 11px 18px;
-    border-top: 1px solid var(--border); background: var(--bg-subtle);
-    color: var(--text-secondary); font-size: 0.8rem;
-  }
   .landing-section { margin-bottom: 56px; scroll-margin-top: 20px; }
   .landing-section h2 { margin: 0 0 18px; font-size: clamp(1.35rem, 2.8vw, 1.95rem); letter-spacing: -.03em; }
   .landing-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 14px; margin: 0; padding: 0; list-style: none; }
@@ -245,4 +250,12 @@
     .landing-actions { gap: 8px; }
     .landing-grid { grid-template-columns: 1fr; }
   }
+  .landing-footer { border-top: 1px solid var(--border); background: var(--surface); }
+  .footer-inner { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 16px 24px; padding-block: 22px; }
+  .footer-inner nav { display: flex; flex-wrap: wrap; gap: 16px; }
+  .footer-inner nav a, .footer-status { color: var(--text-secondary); font-size: 13px; }
+  .footer-inner nav a { text-decoration: none; }
+  .footer-inner nav a:hover { text-decoration: underline; }
+  .footer-status { display: inline-flex; align-items: center; gap: 8px; }
+  @media (max-width: 480px) { .footer-inner nav { flex: 1 0 100%; order: 1; } }
 </style>

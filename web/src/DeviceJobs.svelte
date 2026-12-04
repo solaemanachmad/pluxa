@@ -112,7 +112,8 @@
         {#each jobs.filter(job => job.device_id === device) as job (job.id)}
           <li>
             <time datetime={job.created_at}>{new Date(job.created_at).toLocaleString()}</time>
-            <span> · {job.status} · {job.stage} ({job.progress}%){job.attempt ? ` · Attempt ${job.attempt}` : ''}</span>
+            <span class="status-dot" data-state={job.status} role="img" aria-label={job.status} title={job.status}></span>
+            <span> · {job.stage} ({job.progress}%){job.attempt ? ` · Attempt ${job.attempt}` : ''}</span>
             {#if job.status === 'retrying' || (job.status === 'queued' && job.delay_seconds)}
               <span> · Eligible <time datetime={job.available_at}>{new Date(job.available_at).toLocaleString()}</time></span>
             {/if}

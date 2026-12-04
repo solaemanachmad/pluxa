@@ -1,9 +1,5 @@
 <script>
   import {
-    CircleAlert,
-    CircleCheck,
-    CircleX,
-    Clock,
     File,
     ListChecks,
     LoaderCircle,
@@ -237,7 +233,7 @@
               <td class="job-title-cell">
                 <strong>{item.title}</strong>
                 <span class="job-mobile-meta">
-                  {item.provider} · {item.targetLabel} · {item.status}
+                  {item.provider} · {item.targetLabel}
                 </span>
               </td>
               <td class="job-target-cell">
@@ -246,18 +242,8 @@
               </td>
               <td>
                 <span class="job-status job-status-{item.status}">
-                  {#if item.status === 'completed'}
-                    <CircleCheck size={14} strokeWidth={2} aria-hidden="true" />
-                  {:else if item.status === 'failed' || item.status === 'cancelled'}
-                    <CircleX size={14} strokeWidth={2} aria-hidden="true" />
-                  {:else if item.status === 'interrupted' || item.status === 'unknown'}
-                    <CircleAlert size={14} strokeWidth={2} aria-hidden="true" />
-                  {:else if item.status === 'running' || item.status === 'dispatching' || item.status === 'cancelling'}
-                    <LoaderCircle size={14} strokeWidth={2} class="spin" aria-hidden="true" />
-                  {:else}
-                    <Clock size={14} strokeWidth={2} aria-hidden="true" />
-                  {/if}
-                  <span>{item.status}</span>
+                  <span class="status-dot" data-state={item.status} role="img"
+                        aria-label={item.status} title={item.status}></span>
                   {#if item.stage && item.stage !== item.status}
                     <span>
                       · {item.stage}{item.progress !== null ? ` (${item.progress}%)` : ''}
