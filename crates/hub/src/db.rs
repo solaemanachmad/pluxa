@@ -308,6 +308,14 @@ impl Db {
                 created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
             )"#,
             r#"CREATE INDEX IF NOT EXISTS run_events_run ON run_events (run_id, id)"#,
+            r#"ALTER TABLE runs DROP CONSTRAINT IF EXISTS runs_status_check"#,
+            r#"ALTER TABLE runs ADD CONSTRAINT runs_status_check
+               CHECK (status IN ('queued', 'dispatching', 'reconciling', 'running', 'cancelling', 'completed', 'failed', 'cancelled', 'unknown'))"#,
+            r#"ALTER TABLE runs ADD COLUMN IF NOT EXISTS next_poll_at TIMESTAMPTZ NOT NULL DEFAULT NOW()"#,
+            r#"ALTER TABLE runs ADD COLUMN IF NOT EXISTS poll_count SMALLINT NOT NULL DEFAULT 0"#,
+            r#"CREATE INDEX IF NOT EXISTS runs_poll ON runs (next_poll_at, created_at)
+               WHERE status IN ('queued', 'reconciling', 'running', 'cancelling')"#,
+            r#"ALTER TABLE artifacts ADD COLUMN IF NOT EXISTS run_id TEXT REFERENCES runs(id) ON DELETE SET NULL"#,
             r#"CREATE TABLE IF NOT EXISTS audit_logs (
                 id BIGSERIAL PRIMARY KEY,
                 user_id TEXT NOT NULL,

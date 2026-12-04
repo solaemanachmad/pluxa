@@ -11,6 +11,8 @@ pub(crate) struct Artifact {
     pub id: String,
     pub name: String,
     pub job_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub run_id: Option<String>,
     pub size: i64,
     pub received: i64,
     pub sha256: String,
@@ -26,6 +28,7 @@ impl Artifact {
             id: row.get("id"),
             name: row.get("name"),
             job_id: row.get("job_id"),
+            run_id: row.try_get("run_id").ok().flatten(),
             size: row.get("size"),
             received: row.get("received"),
             sha256: row.get("sha256"),
@@ -412,6 +415,74 @@ impl Db {
             .execute(&self.pool)
             .await?;
         Ok(result.rows_affected() == 1)
+    }
+
+    pub(crate) async fn list_run_artifacts(&self, user: &str, run_id: &str) -> Result<Vec<Artifact>> {
+        let rows = query(
+            "SELECT * FROM artifacts WHERE user_id = $1 AND run_id = $2 AND expires_at > NOW()
+             ORDER BY created_at DESC",
+        )
+        .bind(user)
+        .bind(run_id)
+        .fetch_all(&self.pool)
+        .await?;
+        Ok(rows.into_iter().map(Artifact::from_row).collect())
+    }
+
+    pub(crate) async fn import_run_artifact(
+        &self,
+        id: &str,
+        user: &str,
+        run_id: &str,
+        name: &str,
+        bytes: &[u8],
+    ) -> Result<Option<Artifact>> {
+        let size = bytes.len() as i64;
+        if size > 25 * 1024 * 1024 {
+            return Ok(None);
+        }
+        let mut tx = self.pool.begin().await?;
+        query("SELECT pg_advisory_xact_lock(hashtextextended($1, 622193))")
+            .bind(user)
+            .execute(&mut *tx)
+            .await?;
+        let (count, reserved): (i64, i64) = {
+            let row = query(
+                "SELECT COUNT(*) AS count, COALESCE(SUM(size), 0)::bigint AS reserved
+                 FROM artifacts WHERE user_id = $1 AND expires_at > NOW()",
+            )
+            .bind(user)
+            .fetch_one(&mut *tx)
+            .await?;
+            (row.get("count"), row.get("reserved"))
+        };
+        if count >= 32 || reserved + size > MAX_ACCOUNT_BYTES {
+            return Ok(None);
+        }
+        let digest = format!("{:x}", Sha256::digest(bytes));
+        let row = query(
+            "INSERT INTO artifacts (id, user_id, name, size, received, sha256, run_id, completed, state, ttl, expires_at)
+             VALUES ($1, $2, $3, $4, $4, $5, $6, TRUE, 'completed', 168, NOW() + INTERVAL '7 days') RETURNING *",
+        )
+        .bind(id)
+        .bind(user)
+        .bind(name)
+        .bind(size)
+        .bind(&digest)
+        .bind(run_id)
+        .fetch_one(&mut *tx)
+        .await?;
+        for (idx, chunk) in bytes.chunks(1048576).enumerate() {
+            let offset = (idx * 1048576) as i64;
+            query("INSERT INTO artifact_chunks (artifact_id, byte_offset, data) VALUES ($1, $2, $3)")
+                .bind(id)
+                .bind(offset)
+                .bind(chunk)
+                .execute(&mut *tx)
+                .await?;
+        }
+        tx.commit().await?;
+        Ok(Some(Artifact::from_row(row)))
     }
 
     pub(crate) async fn purge_artifacts(&self) -> Result<()> {

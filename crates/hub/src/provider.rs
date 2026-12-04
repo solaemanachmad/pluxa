@@ -55,12 +55,15 @@ pub trait Provider: Send + Sync {
     async fn status(&self, target: &str, external_id: &str) -> Result<RunState>;
     async fn cancel(&self, target: &str, external_id: &str) -> Result<bool>;
     async fn artifacts(&self, target: &str, external_id: &str) -> Result<Vec<RemoteArtifact>>;
+    async fn download(&self, url: &str, max_bytes: usize) -> Result<Vec<u8>>;
 }
 
 pub struct GitHub {
     api_base: String,
     token: String,
     allowed_repos: Vec<String>,
+    allowed_workflows: Vec<String>,
+    allowed_refs: Vec<String>,
     http: Client,
 }
 
@@ -70,18 +73,38 @@ impl GitHub {
             .ok()
             .map(|s| s.trim().to_string())
             .filter(|s| !s.is_empty())?;
-        let repos = std::env::var("PLUXA_GITHUB_REPOS")
-            .unwrap_or_default()
-            .split(',')
-            .map(|s| s.trim().to_string())
-            .filter(|s| !s.is_empty())
-            .collect();
+        let repos = csv_env("PLUXA_GITHUB_REPOS");
+        let workflows = {
+            let list = csv_env("PLUXA_GITHUB_WORKFLOWS");
+            if list.is_empty() {
+                vec!["pluxa-smoke.yml".to_string()]
+            } else {
+                list
+            }
+        };
+        let refs = csv_env("PLUXA_GITHUB_REFS");
         let base = std::env::var("PLUXA_GITHUB_API")
             .unwrap_or_else(|_| "https://api.github.com".to_string());
-        Some(Self::new(base, token, repos))
+        Some(Self::with_policy(base, token, repos, workflows, refs))
     }
 
     pub fn new(api_base: String, token: String, allowed_repos: Vec<String>) -> Self {
+        Self::with_policy(
+            api_base,
+            token,
+            allowed_repos,
+            vec!["pluxa-smoke.yml".to_string()],
+            Vec::new(),
+        )
+    }
+
+    pub fn with_policy(
+        api_base: String,
+        token: String,
+        allowed_repos: Vec<String>,
+        allowed_workflows: Vec<String>,
+        allowed_refs: Vec<String>,
+    ) -> Self {
         let http = Client::builder()
             .timeout(Duration::from_secs(10))
             .user_agent("pluxa-hub/0.2")
@@ -91,13 +114,32 @@ impl GitHub {
             api_base: api_base.trim_end_matches('/').to_string(),
             token,
             allowed_repos,
+            allowed_workflows,
+            allowed_refs,
             http,
         }
     }
 
-    fn allowed(&self, repo: &str) -> bool {
+    fn allowed_repo(&self, repo: &str) -> bool {
         !self.allowed_repos.is_empty() && self.allowed_repos.iter().any(|r| r == repo)
     }
+
+    fn allowed_workflow(&self, workflow: &str) -> bool {
+        !self.allowed_workflows.is_empty() && self.allowed_workflows.iter().any(|w| w == workflow)
+    }
+
+    fn allowed_ref(&self, rev: &str) -> bool {
+        self.allowed_refs.is_empty() || self.allowed_refs.iter().any(|r| r == rev)
+    }
+}
+
+fn csv_env(name: &str) -> Vec<String> {
+    std::env::var(name)
+        .unwrap_or_default()
+        .split(',')
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .collect()
 }
 
 pub fn valid_repo(repo: &str) -> bool {
@@ -148,12 +190,14 @@ impl Provider for GitHub {
 
     fn validate(&self, req: &SubmitRequest) -> Result<()> {
         ensure!(valid_repo(&req.target), "Invalid repository target");
-        ensure!(self.allowed(&req.target), "Repository target is not allowed");
+        ensure!(self.allowed_repo(&req.target), "Repository target is not allowed");
         ensure!(valid_workflow(&req.workflow), "Invalid workflow file");
+        ensure!(self.allowed_workflow(&req.workflow), "Workflow is not allowed");
         ensure!(
             valid_sha(&req.revision),
             "Revision must be a pinned 40-character lowercase commit SHA"
         );
+        ensure!(self.allowed_ref(&req.revision), "Revision is not allowed");
         Ok(())
     }
 
@@ -332,6 +376,37 @@ impl Provider for GitHub {
         }
         Ok(out)
     }
+
+    async fn download(&self, url: &str, max_bytes: usize) -> Result<Vec<u8>> {
+        ensure!(
+            url.starts_with(&self.api_base),
+            "Artifact URL must stay on the configured GitHub API host"
+        );
+        let resp = self
+            .http
+            .get(url)
+            .bearer_auth(&self.token)
+            .header("accept", "application/vnd.github+json")
+            .send()
+            .await?;
+        ensure!(
+            resp.status().is_success(),
+            "GitHub artifact download returned HTTP {}",
+            resp.status()
+        );
+        if let Some(len) = resp.content_length() {
+            ensure!(
+                len <= max_bytes as u64,
+                "Remote artifact exceeds maximum allowed size"
+            );
+        }
+        let bytes = resp.bytes().await?;
+        ensure!(
+            bytes.len() <= max_bytes,
+            "Remote artifact exceeds maximum allowed size"
+        );
+        Ok(bytes.to_vec())
+    }
 }
 
 fn map_run(run: &Value) -> RunState {
@@ -395,11 +470,12 @@ mod tests {
         let mock = Arc::new(MockGitHub::default());
         let app = Router::new()
             .route(
-                "/repos/acme/app/actions/workflows/ci.yml/dispatches",
+                "/repos/acme/app/actions/workflows/pluxa-smoke.yml/dispatches",
                 post(dispatch_handler),
             )
             .route("/repos/acme/app/actions/runs", get(runs_handler))
             .route("/repos/acme/app/actions/runs/101/cancel", post(cancel_handler))
+            .route("/repos/acme/app/actions/artifacts/55/zip", get(|| async { "artifact-bytes" }))
             .with_state(mock.clone());
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
@@ -414,17 +490,25 @@ mod tests {
         );
         let sha = "a".repeat(40);
 
-        let forbidden = SubmitRequest {
+        let forbidden_repo = SubmitRequest {
             target: "evil/repo".into(),
+            workflow: "pluxa-smoke.yml".into(),
+            revision: sha.clone(),
+            correlation: "pluxa-corr-1".into(),
+        };
+        assert!(gh.validate(&forbidden_repo).is_err());
+
+        let forbidden_wf = SubmitRequest {
+            target: "acme/app".into(),
             workflow: "ci.yml".into(),
             revision: sha.clone(),
             correlation: "pluxa-corr-1".into(),
         };
-        assert!(gh.validate(&forbidden).is_err());
+        assert!(gh.validate(&forbidden_wf).is_err());
 
         let unpinned = SubmitRequest {
             target: "acme/app".into(),
-            workflow: "ci.yml".into(),
+            workflow: "pluxa-smoke.yml".into(),
             revision: "main".into(),
             correlation: "pluxa-corr-1".into(),
         };
@@ -432,7 +516,7 @@ mod tests {
 
         let req = SubmitRequest {
             target: "acme/app".into(),
-            workflow: "ci.yml".into(),
+            workflow: "pluxa-smoke.yml".into(),
             revision: sha,
             correlation: "pluxa-corr-1".into(),
         };
@@ -446,5 +530,16 @@ mod tests {
             Some(("101".into(), RunState::Running))
         );
         assert!(gh.cancel("acme/app", "101").await.unwrap());
+        assert!(gh.download("https://evil.example/zip", 1024).await.is_err());
+        assert!(gh
+            .download(&format!("http://{addr}/repos/acme/app/actions/artifacts/55/zip"), 4)
+            .await
+            .is_err());
+        assert_eq!(
+            gh.download(&format!("http://{addr}/repos/acme/app/actions/artifacts/55/zip"), 64)
+                .await
+                .unwrap(),
+            b"artifact-bytes"
+        );
     }
 }
