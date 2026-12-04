@@ -1461,6 +1461,75 @@ html, body {
   border-color: color-mix(in srgb, var(--red) 45%, var(--border));
 }
 
+.fleet-card {
+  overflow: hidden;
+}
+
+.fleet-toolbar,
+.fleet-tools,
+.fleet-refresh {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.fleet-toolbar {
+  justify-content: space-between;
+  flex-wrap: wrap;
+  padding: 20px 20px 14px;
+}
+
+.fleet-toolbar h2 {
+  margin: 0;
+  font-size: 19px;
+  letter-spacing: -0.025em;
+}
+
+.fleet-search {
+  width: min(280px, 52vw);
+}
+
+.fleet-filters {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 8px;
+  padding: 0 20px 16px;
+  border-bottom: 1px solid var(--border);
+}
+
+.fleet-filter {
+  display: grid;
+  justify-items: start;
+  gap: 5px;
+  padding: 10px 12px;
+  color: var(--text-secondary);
+  background: var(--bg-subtle);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  text-align: start;
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.fleet-filter strong {
+  color: var(--text);
+  font-size: 21px;
+  line-height: 1.1;
+  font-variant-numeric: tabular-nums;
+}
+
+.fleet-filter:hover,
+.fleet-filter.active {
+  border-color: color-mix(in srgb, var(--logo-accent) 58%, var(--border));
+  background: color-mix(in srgb, var(--logo-accent) 9%, var(--surface));
+}
+
+.fleet-card :is(.fleet-filter, .machine-item):focus-visible {
+  outline: 2px solid var(--logo-accent);
+  outline-offset: -2px;
+}
+
 /* Unified Machine Table */
 .machine-table {
   display: flex;
@@ -1488,10 +1557,6 @@ html, body {
 
 .machine-item.selected {
   background: var(--surface-raised);
-}
-
-.machine-item.offline {
-  opacity: 0.72;
 }
 
 .m-col-id {
@@ -1591,8 +1656,17 @@ html, body {
 .m-status-text {
   font-size: 12px;
   color: var(--text-muted);
-  min-width: 60px;
-  text-align: right;
+  min-width: 76px;
+  text-align: start;
+}
+
+.m-status-text.online { color: var(--emerald); }
+.m-status-text.pending { color: var(--amber); }
+
+.m-status-text time {
+  display: block;
+  color: var(--text-secondary);
+  font-size: 11px;
 }
 
 .m-actions {
@@ -1926,8 +2000,14 @@ html, body {
   .machine-item {
     grid-template-columns: 1fr auto;
   }
+  .fleet-filters {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
   .m-col-meta {
-    display: none;
+    grid-row: 2;
+    grid-column: 1 / -1;
+    justify-content: start;
+    padding-left: 20px;
   }
   .mobile-bar {
     display: flex;

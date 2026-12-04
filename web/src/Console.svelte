@@ -199,6 +199,34 @@
     }
     return Array.from(map.values()).sort((a, b) => Number(b.online) - Number(a.online));
   });
+  let machineQuery = $state('');
+  let machineFilter = $state('all');
+  const machineStates = [
+    { id: 'all', label: 'All machines' },
+    { id: 'online', label: 'Online' },
+    { id: 'pending', label: 'Waiting for agent' },
+    { id: 'offline', label: 'Offline' }
+  ];
+
+  function machineState(machine) {
+    if (machine.online) return 'online';
+    return machine.awaitingConnection ? 'pending' : 'offline';
+  }
+
+  let machineCounts = $derived.by(() => {
+    const counts = { all: allMachines.length, online: 0, pending: 0, offline: 0 };
+    for (const machine of allMachines) counts[machineState(machine)] += 1;
+    return counts;
+  });
+  let visibleMachines = $derived.by(() => {
+    const query = machineQuery.trim().toLowerCase();
+    return allMachines.filter(machine =>
+      (machineFilter === 'all' || machineState(machine) === machineFilter) &&
+      (!query || [machine.name, machine.device_id, machine.hostname, machine.os]
+        .some(value => value?.toLowerCase().includes(query)))
+    );
+  });
+
   let selectedMachine = $derived(allMachines.find(machine => machine.device_id === selectedDeviceId));
   let selectedDevice = $derived(selectedMachine?.raw ?? selectedMachine);
 
@@ -1660,18 +1688,26 @@
     <main class="console-body">
       <!-- 1. UNIFIED MACHINES TABLE -->
       {#if activeTab === 'fleet' && !selectedDevice}
-        <div class="card">
-          <div class="card-head">
-            <div style="display:flex;align-items:center;gap:10px">
-              <h2>Fleet</h2>
-              <span class="badge emerald">{devices.length} online</span>
-              {#if allMachines.length > devices.length}
-                <span class="badge">{allMachines.length - devices.length} offline</span>
-              {/if}
+        <section class="card fleet-card" aria-labelledby="fleet-devices">
+          <div class="fleet-toolbar">
+            <h2 id="fleet-devices">Devices</h2>
+            <div class="fleet-tools">
+              <input class="input fleet-search" type="search" bind:value={machineQuery}
+                     aria-label="Search machines" placeholder="Search devices…" />
+              <button class="btn btn-sm fleet-refresh" onclick={() => refreshStatus()} aria-label="Refresh devices">
+                <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg>
+                Refresh
+              </button>
             </div>
-            <button class="icon-btn" onclick={() => refreshStatus()} title="Refresh">
-              <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg>
-            </button>
+          </div>
+          <div class="fleet-filters" role="group" aria-label="Filter devices by status">
+            {#each machineStates as state (state.id)}
+              <button class="fleet-filter" class:active={machineFilter === state.id}
+                      aria-pressed={machineFilter === state.id} onclick={() => machineFilter = state.id}>
+                <span>{state.label}</span>
+                <strong>{machineCounts[state.id]}</strong>
+              </button>
+            {/each}
           </div>
 
           {#if allMachines.length === 0}
@@ -1680,13 +1716,19 @@
               <strong>No machines connected</strong>
               <button class="btn btn-sm btn-primary" onclick={() => (activeTab = 'enroll')}>Add your first machine</button>
             </div>
+          {:else if visibleMachines.length === 0}
+            <div class="empty-state">
+              <strong>No devices match your filters</strong>
+              <button class="btn btn-sm" onclick={() => { machineQuery = ''; machineFilter = 'all'; }}>Clear filters</button>
+            </div>
           {:else}
             <div class="machine-table">
-              {#each allMachines as m (m.device_id)}
+              {#each visibleMachines as m (m.device_id)}
                 <div
                   class="machine-item"
                   class:offline={!m.online}
                   class:selected={selectedDevice?.device_id === m.device_id}
+                  aria-label={`Open ${m.name}`}
                   role="button"
                   tabindex="0"
                   onclick={() => renamingId !== m.device_id && openInspector(m, 'files')}
@@ -1748,7 +1790,14 @@
                       <span>{modeLabel(m.mode)}</span>
                     </span>
 
-                    <span class="m-status-text">{m.online ? 'Online' : m.awaitingConnection ? 'Waiting for agent' : `Offline · Last seen ${formatRelative(m.last_seen)}`}</span>
+                    <span class="m-status-text" class:online={m.online} class:pending={m.awaitingConnection}>
+                      {m.online ? 'Online' : m.awaitingConnection ? 'Waiting for agent' : 'Offline'}
+                      {#if !m.online && !m.awaitingConnection && m.last_seen}
+                        <time datetime={m.last_seen} title={new Date(m.last_seen).toLocaleString()}>
+                          Last seen {formatRelative(m.last_seen)}
+                        </time>
+                      {/if}
+                    </span>
                   </div>
 
                   <div class="m-actions">
@@ -1778,7 +1827,7 @@
               {/each}
             </div>
           {/if}
-        </div>
+        </section>
       {/if}
 
       <!-- 1.5 FULL-CANVAS MACHINE WORKSPACE (FILES / TERMINAL / SCREEN) -->
