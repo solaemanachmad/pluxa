@@ -40,7 +40,7 @@ During rollback, retain the database and switch the application image back to th
 
 1. ~~Add an acknowledged stop protocol for devices that disconnect immediately before revocation.~~ Implemented: both online replacements/revocations and offline-reconnecting revoked devices exchange `AgentStop` / `AgentStopAck` and persist `stop_acked_at` in PostgreSQL.
 2. Add semantic accessibility, window capture, display selection, DPI handling, and additional native platform adapters. Linux X11 uses a disposable virtual display. Wayland and macOS adapters still need authorized test environments.
-3. Extend the inspection job contract with structured progress and long-running execution. The existing integration test interrupts the hub during an active lease and verifies that the job reaches the interrupted state without a new dispatch.
+3. ~~Extend the inspection job contract with structured progress and long-running execution.~~ Implemented: `device_jobs` tracks `kind` (`inspect` / `deep`), `progress` (0–100), and `stage`, renews the 30-second lease via a 10-second heartbeat during long-running calls, and honours mid-flight cancellation. The existing integration test interrupts the hub during an active lease and verifies that the job reaches the interrupted state without a new dispatch.
 4. Extend verified resumable hub artifacts to direct agent-to-agent chunk sessions. Add scheduled retention policy controls and verify interruption on agent restart.
 5. Complete real browser acceptance for the new console, privilege and tenant isolation coverage, and actual ChatGPT and Claude connector verification on development.
 

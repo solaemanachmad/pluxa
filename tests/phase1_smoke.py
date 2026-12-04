@@ -239,7 +239,17 @@ with tempfile.TemporaryDirectory() as folder:
         assert any(job['id'] == terminal['id'] and job['status'] == 'succeeded' for job in history)
         jobs = {job['id']: job for job in request('/api/jobs', token=token)[0]['jobs']}
         assert jobs[device_job['id']]['status'] == 'completed'
+        assert jobs[device_job['id']]['progress'] == 100
+        assert jobs[device_job['id']]['stage'] == 'completed'
         assert jobs[cancelled_job['id']]['status'] == 'cancelled'
+        request('/api/jobs', {'device':'phase2-terminal-agent', 'idempotency_key':'bad-kind', 'kind':'unknown'}, token, status=400)
+        request('/api/jobs', dict(interrupted, kind='deep'), token, status=409)
+        deep_job = request('/api/jobs', {'device':'phase2-terminal-agent', 'idempotency_key':'deep-once', 'kind':'deep'}, token, status=202)[0]['job']
+        wait_for_status(lambda: any(job['id'] == deep_job['id'] and job['status'] == 'completed'
+            for job in request('/api/jobs', token=token)[0]['jobs']))
+        deep_done = next(job for job in request('/api/jobs', token=token)[0]['jobs'] if job['id'] == deep_job['id'])
+        assert deep_done['kind'] == 'deep' and deep_done['progress'] == 100 and deep_done['stage'] == 'completed'
+        assert deep_done['result']['entries'] >= 2
         offline_home = Path(folder) / 'offline-home'
         offline_home.mkdir()
         offline_log = Path(folder) / 'offline-agent.log'

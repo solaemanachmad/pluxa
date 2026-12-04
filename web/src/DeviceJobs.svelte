@@ -9,6 +9,7 @@
   let cancelling = $state('');
   let artifactJob = $state('');
   let requestKey = $state('');
+  let kind = $state('inspect');
   let priority = $state(0);
   let delay = $state(0);
 
@@ -43,7 +44,7 @@
     error = '';
     requestKey ||= crypto.randomUUID();
     try {
-      await change('/api/jobs', { device, idempotency_key: requestKey, priority, delay_seconds: delay ?? 0 });
+      await change('/api/jobs', { device, idempotency_key: requestKey, kind, priority, delay_seconds: delay ?? 0 });
       requestKey = '';
       await load();
     } catch (exception) {
@@ -80,6 +81,12 @@
 <section class="card">
   <div class="card-body">
     <label>
+      Inspection
+      <select class="input" bind:value={kind} disabled={submitting} onchange={() => requestKey = ''}>
+        <option value="inspect">Standard</option><option value="deep">Deep</option>
+      </select>
+    </label>
+    <label>
       Priority
       <select class="input" bind:value={priority} disabled={submitting} onchange={() => requestKey = ''}>
         <option value={-1}>Low</option><option value={0}>Normal</option><option value={1}>High</option>
@@ -103,7 +110,7 @@
         {#each jobs.filter(job => job.device_id === device) as job (job.id)}
           <li>
             <time datetime={job.created_at}>{new Date(job.created_at).toLocaleString()}</time>
-            <span> · {job.status}{job.attempt ? ` · Attempt ${job.attempt}` : ''}</span>
+            <span> · {job.status} · {job.stage} ({job.progress}%){job.attempt ? ` · Attempt ${job.attempt}` : ''}</span>
             {#if job.status === 'retrying' || (job.status === 'queued' && job.delay_seconds)}
               <span> · Eligible <time datetime={job.available_at}>{new Date(job.available_at).toLocaleString()}</time></span>
             {/if}
@@ -111,7 +118,7 @@
               <span> · Finished <time datetime={job.finished_at}>{new Date(job.finished_at).toLocaleString()}</time></span>
             {/if}
             {#if job.result?.os}
-              <span> · {job.result.os} / {job.result.arch}</span>
+              <span> · {job.result.os} / {job.result.arch}{job.result.entries !== undefined && job.result.entries !== null ? ` · ${job.result.entries} entries` : ''}</span>
             {/if}
             {#if ['queued', 'retrying', 'running'].includes(job.status)}
               <button class="btn btn-sm" onclick={() => cancel(job.id)} disabled={cancelling !== ''}>Cancel</button>
