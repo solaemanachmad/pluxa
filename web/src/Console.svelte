@@ -72,6 +72,7 @@
   // Cloud Files Drive state
   let driveDevice = $state('');
   let drivePath = $state('.');
+  let driveDirectoryRequest = 0;
   let driveEntries = $state([]);
   let driveLoading = $state(false);
   let driveView = $state('grid');
@@ -524,6 +525,9 @@
       screenError = '';
       screenAuto = false;
       drivePath = '.';
+      driveEntries = [];
+      driveLoading = false;
+      driveNotice = '';
       driveOpenFile = null;
       driveEditing = false;
     }
@@ -1252,7 +1256,7 @@
 
   let driveBreadcrumbs = $derived.by(() => {
     if (!drivePath || drivePath === '.') return [];
-    const parts = drivePath.replace(/\\/g, '/').split('/').filter(Boolean);
+    const parts = drivePath.split('/');
     return parts.map((label, i) => ({
       label,
       path: parts.slice(0, i + 1).join('/')
@@ -1268,51 +1272,61 @@
     });
   });
 
+  function driveAgentPath(path, device = driveDevice) {
+    return devices.find(item => item.device_id === device)?.os === 'windows'
+      ? path.replaceAll('/', '\\')
+      : path;
+  }
+
   function driveEntryPath(name) {
-    if (!drivePath || drivePath === '.') return name;
-    const sep = drivePath.includes('\\') ? '\\' : '/';
-    const trimmed = drivePath.endsWith('/') || drivePath.endsWith('\\') ? drivePath.slice(0, -1) : drivePath;
-    return `${trimmed}${sep}${name}`;
+    return drivePath === '.' ? name : `${drivePath}/${name}`;
   }
 
   async function loadDriveDir(path = '.', deviceOverride) {
     const dev = deviceOverride || driveDevice;
     if (!dev) return;
+    const request = ++driveDirectoryRequest;
     driveDevice = dev;
     driveLoading = true;
-    driveOpenFile = null;
-    driveEditing = false;
     try {
-      const j = await callMcpTool('files', { device: dev, path });
-      if (j.result?.content?.[0]) {
-        const parsed = JSON.parse(j.result.content[0].text);
-        drivePath = parsed.path || path;
-        driveEntries = parsed.entries || [];
+      const j = await callMcpTool('files', { device: dev, path: driveAgentPath(path, dev) });
+      const item = j.result?.content?.[0];
+      if (j.error || j.result?.isError || !item) {
+        throw new Error(j.error?.message || item?.text || 'Folder is unavailable.');
       }
-    } catch {
-      driveEntries = [];
+      const parsed = JSON.parse(item.text);
+      if (!Array.isArray(parsed.entries)) throw new Error('Unexpected folder response.');
+      if (request !== driveDirectoryRequest || driveDevice !== dev) return;
+      // The agent returns a native absolute path. Keep navigation relative to its workspace.
+      drivePath = path;
+      driveEntries = parsed.entries;
+      driveOpenFile = null;
+      driveEditing = false;
+    } catch (error) {
+      if (request === driveDirectoryRequest && driveDevice === dev) {
+        driveNotice = `Could not open folder: ${error.message}`;
+      }
     } finally {
-      driveLoading = false;
+      if (request === driveDirectoryRequest && driveDevice === dev) driveLoading = false;
     }
   }
 
   function driveParent() {
-    if (!drivePath || drivePath === '.' || drivePath === '/') {
-      loadDriveDir('.');
-      return;
-    }
-    const parts = drivePath.replace(/\\/g, '/').split('/').filter(Boolean);
-    parts.pop();
-    loadDriveDir(parts.length ? parts.join('/') : '.');
+    if (drivePath === '.' || driveLoading) return;
+    driveNotice = '';
+    const separator = drivePath.lastIndexOf('/');
+    loadDriveDir(separator < 0 ? '.' : drivePath.slice(0, separator));
   }
 
   async function openDriveEntry(entry) {
     if (!driveDevice) return;
-    const fullPath = driveEntryPath(entry.name);
+    const entryPath = driveEntryPath(entry.name);
     if (entry.type === 'dir') {
-      await loadDriveDir(fullPath);
+      driveNotice = '';
+      await loadDriveDir(entryPath);
       return;
     }
+    const fullPath = driveAgentPath(entryPath);
     driveLoading = true;
     driveEditing = false;
     driveNotice = '';
@@ -1374,7 +1388,7 @@
     fileClipboard = {
       deviceId: driveDevice,
       deviceName: devObj?.name || driveDevice,
-      path: driveEntryPath(entry.name),
+      path: driveAgentPath(driveEntryPath(entry.name)),
       fileName: entry.name
     };
     driveNotice = `Copied ${entry.name} — switch machine/folder and click Paste.`;
@@ -1385,7 +1399,7 @@
     pasteBusy = true;
     driveNotice = '';
     try {
-      const targetPath = driveEntryPath(fileClipboard.fileName);
+      const targetPath = driveAgentPath(driveEntryPath(fileClipboard.fileName));
       const j = await callMcpTool('transfer', {
         from: fileClipboard.deviceId,
         source: fileClipboard.path,
@@ -1410,7 +1424,7 @@
     try {
       const j = await callMcpTool('read', {
         device: driveDevice,
-        path: driveEntryPath(entry.name),
+        path: driveAgentPath(driveEntryPath(entry.name)),
         binary: true
       });
       if (j.result?.content?.[0]) {
@@ -1455,7 +1469,7 @@
         const b64 = btoa(binary);
         const j = await callMcpTool('write', {
           device: driveDevice,
-          path: driveEntryPath(file.name),
+          path: driveAgentPath(driveEntryPath(file.name)),
           content_base64: b64
         });
         if (!j.result?.isError) okCount += 1;
@@ -1850,7 +1864,7 @@
           {:else if inspectorTab === 'files'}
           <div class="cloud-bar">
             <div class="cloud-bar-left">
-              <button class="icon-btn" onclick={driveParent} title="Parent folder">
+              <button class="icon-btn" onclick={driveParent} disabled={drivePath === '.' || driveLoading} title="Parent folder" aria-label="Parent folder">
                 <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2"><polyline points="18 15 12 9 6 15"/></svg>
               </button>
               <button class="icon-btn" onclick={() => loadDriveDir(drivePath || '.')} disabled={driveLoading} title="Refresh">
@@ -1858,10 +1872,10 @@
               </button>
 
               <div class="breadcrumbs">
-                <button class="crumb" onclick={() => loadDriveDir('.')}>Root</button>
+                <button class="crumb" onclick={() => { driveNotice = ''; loadDriveDir('.'); }}>Root</button>
                 {#each driveBreadcrumbs as c}
                   <span class="crumb-sep">/</span>
-                  <button class="crumb" onclick={() => loadDriveDir(c.path)}>{c.label}</button>
+                  <button class="crumb" onclick={() => { driveNotice = ''; loadDriveDir(c.path); }}>{c.label}</button>
                 {/each}
               </div>
             </div>
