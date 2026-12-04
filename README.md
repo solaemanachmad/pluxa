@@ -2,6 +2,14 @@
 
 A lightweight, high-performance **Cloud Relay MCP Hub (`hub`) + Multi-Device Agent (`agent`)** written in **Rust** with an embedded **Svelte 5** dashboard. Designed for self-hosting on **Oracle Cloud** under **`pluxa.tech`** (`mcp.pluxa.tech` & `router.pluxa.tech`) to securely connect workstations, lab machines, and Docker containers to any AI assistant.
 
+### Platform scope
+
+Pluxa manages paired devices, access policy, job history, and artifacts. The Hub exposes those capabilities through MCP for AI clients and through the Console for operators. Agent-advertised capabilities determine whether the Console offers live terminal or desktop actions.
+
+Use an established remote desktop client such as RustDesk for operator-driven remote sessions. Use an AI computer-use client such as Hermes when a model needs to operate a desktop. Keep these sessions under the chosen client's connection and consent controls. Pluxa's built-in Screen feature remains available on agents that advertise it.
+
+Research services can extend the Hub through MCP. The [Kaggle extension](extensions/kaggle/README.md) is an example for administrator-scoped notebook status and output metadata.
+
 ### Supported AI Clients & LLMs
 - **WorkBuddy (Tencent WorkBuddy / CodeBuddy)**
 - **Claude (Claude.ai Web, Claude Desktop, Claude Code CLI)**

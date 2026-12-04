@@ -3,6 +3,7 @@
   import InteractiveTerminal from './InteractiveTerminal.svelte';
   import Artifacts from './Artifacts.svelte';
   import RemoteClipboard from './RemoteClipboard.svelte';
+  import { deviceCapabilities } from './deviceCapabilities.js';
   import DeviceJobs from './DeviceJobs.svelte';
   import PluxaLogo from './PluxaLogo.svelte';
 
@@ -744,13 +745,14 @@
 
   let desktopWindows = $state([]);
   let capturedWindow = $state(null);
-  const canSendScreenInput = $derived(selectedDevice?.tools?.some(tool => tool.name === 'click') ?? selectedDevice?.os === 'windows');
+  const activeCapabilities = $derived(deviceCapabilities(selectedMachine?.raw));
+  const canSendScreenInput = $derived(activeCapabilities.screenInput);
   let desktopWindowError = $state('');
   let desktopWindowDevice = $state('');
 
   async function readDesktopWindows() {
     const device = selectedDevice?.device_id;
-    if (!device || selectedDevice.mode !== 'full') return;
+    if (!device || !activeCapabilities.windows) return;
     desktopWindowError = '';
     desktopWindows = [];
     desktopWindowDevice = device;
@@ -790,8 +792,8 @@
 
   async function captureScreenFrame() {
     if (!selectedMachine?.online || screenLoading) return;
-    if (selectedDevice.mode !== 'full') {
-      screenError = 'Screen control requires Full access mode on this machine.';
+    if (!activeCapabilities.screen) {
+      screenError = 'This agent does not offer live screen capture.';
       screenAuto = false;
       return;
     }
@@ -1724,6 +1726,7 @@
           {:else}
             <div class="machine-table">
               {#each visibleMachines as m (m.device_id)}
+                {@const capabilities = deviceCapabilities(m.raw)}
                 <div
                   class="machine-item"
                   class:offline={!m.online}
@@ -1805,10 +1808,12 @@
                       <button class="icon-btn" onclick={(e) => openInspector(m, 'files', e)} title="Browse Files">
                         <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg>
                       </button>
-                      <button class="icon-btn" onclick={(e) => openInspector(m, 'shell', e)} title="Open Terminal">
-                        <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2"><polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/></svg>
-                      </button>
-                      {#if m.mode === 'full'}
+                      {#if capabilities.terminal}
+                        <button class="icon-btn" onclick={(e) => openInspector(m, 'shell', e)} title="Open Terminal">
+                          <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2"><polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/></svg>
+                        </button>
+                      {/if}
+                      {#if capabilities.screen}
                         <button class="icon-btn" onclick={(e) => openInspector(m, 'screen', e)} title="Live Screen">
                           <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="3" width="20" height="14" rx="2"/><line x1="8" y1="21" x2="16" y2="21"/><line x1="12" y1="17" x2="12" y2="21"/></svg>
                         </button>
@@ -1868,15 +1873,6 @@
               </button>
               <button
                 class="ws-tab"
-                class:active={inspectorTab === 'shell'}
-                disabled={!selectedMachine.online}
-                onclick={() => { screenAuto = false; inspectorTab = 'shell'; setTimeout(() => termInputEl?.focus(), 30); }}
-              >
-                <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2"><polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/></svg>
-                <span>Terminal</span>
-              </button>
-              <button
-                class="ws-tab"
                 class:active={inspectorTab === 'artifacts'}
                 onclick={() => { screenAuto = false; inspectorTab = 'artifacts'; }}
               >Artifacts</button>
@@ -1887,8 +1883,19 @@
               >Jobs</button>
               <button
                 class="ws-tab"
+                class:active={inspectorTab === 'shell'}
+                disabled={!activeCapabilities.terminal}
+                title={activeCapabilities.terminal ? 'Open Terminal' : 'Terminal is unavailable for this agent'}
+                onclick={() => { screenAuto = false; inspectorTab = 'shell'; setTimeout(() => termInputEl?.focus(), 30); }}
+              >
+                <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2"><polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/></svg>
+                <span>Terminal</span>
+              </button>
+              <button
+                class="ws-tab"
                 class:active={inspectorTab === 'screen'}
-                disabled={!selectedMachine.online}
+                disabled={!activeCapabilities.screen}
+                title={activeCapabilities.screen ? 'Open Screen' : 'Screen capture is unavailable for this agent'}
                 onclick={() => { inspectorTab = 'screen'; captureScreenFrame(); setTimeout(() => screenStageEl?.focus(), 60); }}
               >
                 <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="3" width="20" height="14" rx="2"/><line x1="8" y1="21" x2="16" y2="21"/><line x1="12" y1="17" x2="12" y2="21"/></svg>
@@ -2116,9 +2123,11 @@
             {#key selectedDevice.device_id}
               <DeviceJobs token={sessionToken} device={selectedDevice.device_id} online={selectedMachine.online} />
             {/key}
-          {:else if inspectorTab === 'shell' && selectedDevice.mode !== 'full'}
-            <div class="term-welcome">Terminal access requires Full mode.</div>
-          {:else if inspectorTab === 'shell' && selectedDevice.modules?.some(module => module === 'pty-systemd-v1' || module === 'pty-conpty-v1')}
+          {:else if inspectorTab === 'shell' && !activeCapabilities.terminal}
+            <div class="term-welcome">This agent does not offer terminal access.</div>
+          {:else if inspectorTab === 'screen' && !activeCapabilities.screen}
+            <div class="term-welcome">This agent does not offer screen capture.</div>
+          {:else if inspectorTab === 'shell' && activeCapabilities.interactiveTerminal}
             {#key selectedDevice.device_id}
               <InteractiveTerminal token={sessionToken} device={selectedDevice.device_id} />
             {/key}
@@ -2174,16 +2183,13 @@
             </div>
           {:else if inspectorTab === 'screen'}
             <div class="ws-screen-wrap">
-              {#if selectedDevice.mode === 'full' && selectedDevice.modules?.includes('clipboard-opt-in-v1')}
-                {@const clipboardTool = selectedDevice.tools?.find(tool => tool.name === 'clip')}
-                {#if clipboardTool}
-                  {#key selectedDevice.device_id}
-                    <RemoteClipboard device={selectedDevice.device_id} schema={clipboardTool.inputSchema}
-                                     callTool={callMcpTool} />
-                  {/key}
-                {/if}
+              {#if activeCapabilities.clipboard}
+                {#key selectedDevice.device_id}
+                  <RemoteClipboard device={selectedDevice.device_id} schema={activeCapabilities.clipboard.inputSchema}
+                                   callTool={callMcpTool} />
+                {/key}
               {/if}
-              {#if selectedDevice.mode === 'full' && selectedDevice.tools?.some(tool => tool.name === 'desktop_windows')}
+              {#if activeCapabilities.windows}
                 <div class="screen-toolbar">
                   <button class="btn btn-sm" onclick={readDesktopWindows}>List windows</button>
                   {#if desktopWindowDevice === selectedDevice.device_id && desktopWindows.length}
