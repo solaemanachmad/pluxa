@@ -1192,3 +1192,27 @@ pub async fn download_linux_agent() -> impl IntoResponse {
         Err(_) => (StatusCode::NOT_FOUND, "Linux agent binary not found").into_response(),
     }
 }
+
+pub async fn download_macos_arm64_agent() -> impl IntoResponse {
+    match tokio::fs::read("/usr/local/share/pluxa/agent-macos-arm64").await {
+        Ok(bytes) => (
+            StatusCode::OK,
+            [(header::CONTENT_TYPE, "application/octet-stream")],
+            bytes,
+        )
+            .into_response(),
+        Err(_) => (StatusCode::NOT_FOUND, "macOS arm64 agent binary not bundled").into_response(),
+    }
+}
+
+pub async fn download_macos_amd64_agent() -> impl IntoResponse {
+    match tokio::fs::read("/usr/local/share/pluxa/agent-macos-amd64").await {
+        Ok(bytes) => (
+            StatusCode::OK,
+            [(header::CONTENT_TYPE, "application/octet-stream")],
+            bytes,
+        )
+            .into_response(),
+        Err(_) => (StatusCode::NOT_FOUND, "macOS amd64 agent binary not bundled").into_response(),
+    }
+}

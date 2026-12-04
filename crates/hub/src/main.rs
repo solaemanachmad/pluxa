@@ -71,6 +71,8 @@ async fn main() -> anyhow::Result<()> {
         .route("/sh", get(portal::install_sh))
         .route("/bin/agent.exe", get(portal::download_win_agent))
         .route("/bin/agent-linux", get(portal::download_linux_agent))
+        .route("/bin/agent-macos-arm64", get(portal::download_macos_arm64_agent))
+        .route("/bin/agent-macos-amd64", get(portal::download_macos_amd64_agent))
         .route("/install.ps1", get(portal::install_ps1))
         .route("/install.sh", get(portal::install_sh))
         // Email Auth, Account, 2FA, Pairing & Control Plane API
