@@ -67,6 +67,7 @@ jobs:
       - run: cargo build --workspace --locked
       - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends xvfb xauth x11-utils
       - run: xvfb-run -a -s "-screen 0 800x600x24 -nolisten tcp" sh tests/with_x11.sh
+      - run: python3 tests/runs_smoke.py
       - run: docker compose -f compose.dev.yml config --quiet
         env:
           DEV_DB_PASSWORD: phase1_ci_only

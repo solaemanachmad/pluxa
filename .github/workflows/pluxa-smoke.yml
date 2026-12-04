@@ -7,6 +7,10 @@ on:
         description: Correlation ID from Pluxa Hub
         required: false
         default: manual
+      pluxa_revision:
+        description: Expected pinned commit SHA
+        required: false
+        default: ""
 
 run-name: "Pluxa Smoke (${{ inputs.pluxa_correlation || 'manual' }})"
 
@@ -14,10 +18,16 @@ jobs:
   fixture:
     runs-on: ubuntu-latest
     steps:
+      - name: Verify pinned revision if provided
+        run: |
+          if [ -n "${{ inputs.pluxa_revision }}" ] && [ "${{ inputs.pluxa_revision }}" != "${{ github.sha }}" ]; then
+            echo "Pinned revision mismatch: expected ${{ inputs.pluxa_revision }}, got ${{ github.sha }}" >&2
+            exit 1
+          fi
       - name: Emit fixture output
         run: |
           mkdir -p fixture
-          printf 'pluxa-smoke:%s\n' "${{ inputs.pluxa_correlation || 'manual' }}" > fixture/result.txt
+          printf 'pluxa-smoke:%s:%s\n' "${{ inputs.pluxa_correlation || 'manual' }}" "${{ github.sha }}" > fixture/result.txt
       - uses: actions/upload-artifact@v4
         with:
           name: pluxa-smoke-fixture

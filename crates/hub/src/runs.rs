@@ -29,6 +29,7 @@ pub struct Run {
     pub provider: String,
     pub target: String,
     pub workflow: String,
+    pub git_ref: String,
     pub revision: String,
     pub correlation_id: String,
     pub external_id: Option<String>,
@@ -50,6 +51,7 @@ impl Run {
             provider: row.get("provider"),
             target: row.get("target"),
             workflow: row.get("workflow"),
+            git_ref: row.try_get("git_ref").unwrap_or_else(|_| "main".to_string()),
             revision: row.get("revision"),
             correlation_id: row.get("correlation_id"),
             external_id: row.get("external_id"),
@@ -73,11 +75,17 @@ pub struct RunEvent {
     pub created_at: DateTime<Utc>,
 }
 
+fn default_ref() -> String {
+    std::env::var("PLUXA_GITHUB_REF").unwrap_or_else(|_| "main".to_string())
+}
+
 #[derive(Deserialize)]
 pub struct SubmitRun {
     provider: String,
     target: String,
     workflow: String,
+    #[serde(default = "default_ref", rename = "ref")]
+    git_ref: String,
     revision: String,
     idempotency_key: String,
 }
@@ -116,6 +124,8 @@ fn request_hash(req: &SubmitRun) -> String {
     h.update(b"\0");
     h.update(req.workflow.as_bytes());
     h.update(b"\0");
+    h.update(req.git_ref.as_bytes());
+    h.update(b"\0");
     h.update(req.revision.as_bytes());
     format!("{:x}", h.finalize())
 }
@@ -149,6 +159,7 @@ pub async fn submit(
     let check = SubmitRequest {
         target: req.target.clone(),
         workflow: req.workflow.clone(),
+        git_ref: req.git_ref.clone(),
         revision: req.revision.clone(),
         correlation: String::new(),
     };
@@ -206,13 +217,14 @@ pub async fn submit(
     }
 
     let Ok(row) = query(
-        "INSERT INTO runs (id, user_id, provider, target, workflow, revision, idempotency_key, request_hash, correlation_id)
-         VALUES ($1, $2, 'github', $3, $4, $5, $6, $7, $8) RETURNING *",
+        "INSERT INTO runs (id, user_id, provider, target, workflow, git_ref, revision, idempotency_key, request_hash, correlation_id)
+         VALUES ($1, $2, 'github', $3, $4, $5, $6, $7, $8, $9) RETURNING *",
     )
     .bind(&id)
     .bind(&user.user_id)
     .bind(&req.target)
     .bind(&req.workflow)
+    .bind(&req.git_ref)
     .bind(&req.revision)
     .bind(&req.idempotency_key)
     .bind(&hash)
@@ -320,6 +332,7 @@ pub async fn cancel(
                            ELSE status END,
              finished_at = CASE WHEN status = 'queued' THEN NOW() ELSE finished_at END,
              next_poll_at = NOW(),
+             poll_count = 0,
              cancel_requested = TRUE
          WHERE id = $1 AND user_id = $2 AND status IN ('queued', 'dispatching', 'reconciling', 'running', 'cancelling')
          RETURNING status",
@@ -538,7 +551,7 @@ async fn step(state: &AppState) -> anyhow::Result<()> {
              SELECT id FROM runs
              WHERE status IN ('queued', 'reconciling', 'running', 'cancelling')
                AND lease_until IS NULL
-               AND (next_poll_at <= NOW() OR cancel_requested)
+               AND next_poll_at <= NOW()
              ORDER BY next_poll_at ASC, created_at ASC
              LIMIT 1 FOR UPDATE SKIP LOCKED
          )
@@ -555,6 +568,7 @@ async fn step(state: &AppState) -> anyhow::Result<()> {
     let req = SubmitRequest {
         target: run.target.clone(),
         workflow: run.workflow.clone(),
+        git_ref: run.git_ref.clone(),
         revision: run.revision.clone(),
         correlation: run.correlation_id.clone(),
     };
@@ -563,22 +577,22 @@ async fn step(state: &AppState) -> anyhow::Result<()> {
         match gh.submit(&req).await {
             Ok(SubmitOutcome::Accepted { external_id }) => {
                 if let Some(ext) = external_id {
-                    update_leased(state, &run.id, &lease, "running", Some(&ext), None, false, 3, false, "Dispatched").await?;
+                    update_leased(state, &run.id, &lease, "running", Some(&ext), None, false, 3, false, Some("Dispatched")).await?;
                 } else {
-                    update_leased(state, &run.id, &lease, "reconciling", None, None, false, 2, true, "Accepted; awaiting run ID").await?;
+                    update_leased(state, &run.id, &lease, "reconciling", None, None, false, 2, true, Some("Accepted; awaiting run ID")).await?;
                 }
             }
             Ok(SubmitOutcome::Ambiguous) => {
-                update_leased(state, &run.id, &lease, "reconciling", None, None, false, 2, true, "Ambiguous dispatch; reconciling").await?;
+                update_leased(state, &run.id, &lease, "reconciling", None, None, false, 2, true, Some("Ambiguous dispatch; reconciling")).await?;
             }
             Ok(SubmitOutcome::Throttled) => {
-                update_leased(state, &run.id, &lease, "queued", None, None, false, 10, false, "Provider throttled; retrying").await?;
+                update_leased(state, &run.id, &lease, "queued", None, None, false, 10, false, Some("Provider throttled; retrying")).await?;
             }
             Ok(SubmitOutcome::Rejected(msg)) => {
-                update_leased(state, &run.id, &lease, "failed", None, Some(&msg), true, 0, false, "Rejected by provider").await?;
+                update_leased(state, &run.id, &lease, "failed", None, Some(&msg), true, 0, false, Some("Rejected by provider")).await?;
             }
             Err(err) => {
-                update_leased(state, &run.id, &lease, "reconciling", None, Some(&err.to_string()), false, 4, true, "Dispatch error; reconciling").await?;
+                update_leased(state, &run.id, &lease, "reconciling", None, Some(&err.to_string()), false, 4, true, Some("Dispatch error; reconciling")).await?;
             }
         }
         return Ok(());
@@ -587,24 +601,24 @@ async fn step(state: &AppState) -> anyhow::Result<()> {
     if run.status == "reconciling" {
         match gh.reconcile(&req).await {
             Ok(Some((ext, RunState::Completed))) => {
-                update_leased(state, &run.id, &lease, "completed", Some(&ext), None, true, 0, false, "Reconciled completed").await?;
+                update_leased(state, &run.id, &lease, "completed", Some(&ext), None, true, 0, false, Some("Reconciled completed")).await?;
             }
             Ok(Some((ext, RunState::Failed))) => {
-                update_leased(state, &run.id, &lease, "failed", Some(&ext), Some("Workflow failed"), true, 0, false, "Reconciled failed").await?;
+                update_leased(state, &run.id, &lease, "failed", Some(&ext), Some("Workflow failed"), true, 0, false, Some("Reconciled failed")).await?;
             }
             Ok(Some((ext, RunState::Cancelled))) => {
-                update_leased(state, &run.id, &lease, "cancelled", Some(&ext), None, true, 0, false, "Reconciled cancelled").await?;
+                update_leased(state, &run.id, &lease, "cancelled", Some(&ext), None, true, 0, false, Some("Reconciled cancelled")).await?;
             }
             Ok(Some((ext, RunState::Queued | RunState::Running))) => {
                 let next = if run.cancel_requested { "cancelling" } else { "running" };
-                update_leased(state, &run.id, &lease, next, Some(&ext), None, false, 3, false, "Reconciled external run").await?;
+                update_leased(state, &run.id, &lease, next, Some(&ext), None, false, 3, false, Some("Reconciled external run")).await?;
             }
             Ok(None) | Err(_) => {
                 if run.poll_count >= 6 {
-                    update_leased(state, &run.id, &lease, "unknown", None, Some("Run ID not found within reconcile window"), true, 0, false, "Unresolved after reconcile").await?;
+                    update_leased(state, &run.id, &lease, "unknown", None, Some("Run ID not found within reconcile window"), true, 0, false, Some("Unresolved after reconcile")).await?;
                 } else {
                     let delay = 2_i32 << (run.poll_count.clamp(0, 4) as u32);
-                    update_leased(state, &run.id, &lease, "reconciling", None, None, false, delay, true, "Waiting for run ID").await?;
+                    update_leased(state, &run.id, &lease, "reconciling", None, None, false, delay, true, None).await?;
                 }
             }
         }
@@ -612,36 +626,41 @@ async fn step(state: &AppState) -> anyhow::Result<()> {
     }
 
     let Some(ext_id) = run.external_id.as_deref() else {
-        update_leased(state, &run.id, &lease, "reconciling", None, None, false, 2, true, "Missing external ID; reconciling").await?;
+        update_leased(state, &run.id, &lease, "reconciling", None, None, false, 2, true, Some("Missing external ID; reconciling")).await?;
         return Ok(());
     };
 
-    if run.cancel_requested {
+    if run.cancel_requested && run.poll_count == 0 {
         let _ = gh.cancel(&run.target, ext_id).await;
     }
 
-    match gh.status(&run.target, ext_id).await {
+    match gh.status(&run.target, ext_id, &run.revision).await {
         Ok(RunState::Completed) => {
-            update_leased(state, &run.id, &lease, "completed", Some(ext_id), None, true, 0, false, "Completed").await?;
+            update_leased(state, &run.id, &lease, "completed", Some(ext_id), None, true, 0, false, Some("Completed")).await?;
         }
         Ok(RunState::Failed) => {
-            update_leased(state, &run.id, &lease, "failed", Some(ext_id), Some("Workflow failed"), true, 0, false, "Failed").await?;
+            update_leased(state, &run.id, &lease, "failed", Some(ext_id), Some("Workflow failed"), true, 0, false, Some("Failed")).await?;
         }
         Ok(RunState::Cancelled) => {
-            update_leased(state, &run.id, &lease, "cancelled", Some(ext_id), None, true, 0, false, "Confirmed cancelled").await?;
+            update_leased(state, &run.id, &lease, "cancelled", Some(ext_id), None, true, 0, false, Some("Confirmed cancelled")).await?;
         }
         Ok(RunState::Queued | RunState::Running) => {
             let next = if run.cancel_requested { "cancelling" } else { "running" };
             let delay = if run.cancel_requested {
-                3
+                3 * (1 + i32::from(run.poll_count.clamp(0, 3)))
             } else {
                 3 * (1 + i32::from(run.poll_count.clamp(0, 4)))
             };
-            update_leased(state, &run.id, &lease, next, Some(ext_id), None, false, delay, true, "Polling").await?;
+            update_leased(state, &run.id, &lease, next, Some(ext_id), None, false, delay, true, None).await?;
         }
-        Err(_) => {
-            let delay = 5 * (1 + i32::from(run.poll_count.clamp(0, 4)));
-            update_leased(state, &run.id, &lease, &run.status, Some(ext_id), None, false, delay, true, "Transient status error").await?;
+        Err(err) => {
+            let msg = err.to_string();
+            if msg.contains("does not match pinned revision") {
+                update_leased(state, &run.id, &lease, "unknown", Some(ext_id), Some(&msg), true, 0, false, Some("Revision mismatch")).await?;
+            } else {
+                let delay = 5 * (1 + i32::from(run.poll_count.clamp(0, 4)));
+                update_leased(state, &run.id, &lease, &run.status, Some(ext_id), None, false, delay, true, None).await?;
+            }
         }
     }
     Ok(())
@@ -658,7 +677,7 @@ async fn update_leased(
     done: bool,
     delay_secs: i32,
     bump_poll: bool,
-    detail: &str,
+    event_detail: Option<&str>,
 ) -> anyhow::Result<()> {
     let rows = query(
         "UPDATE runs
@@ -684,12 +703,14 @@ async fn update_leased(
     .await?
     .rows_affected();
     if rows == 1 {
-        let _ = query("INSERT INTO run_events (run_id, status, detail) VALUES ($1, $2, $3)")
-            .bind(id)
-            .bind(status)
-            .bind(detail)
-            .execute(state.db.pool())
-            .await;
+        if let Some(detail) = event_detail {
+            let _ = query("INSERT INTO run_events (run_id, status, detail) VALUES ($1, $2, $3)")
+                .bind(id)
+                .bind(status)
+                .bind(detail)
+                .execute(state.db.pool())
+                .await;
+        }
     }
     Ok(())
 }

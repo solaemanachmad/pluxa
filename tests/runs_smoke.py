@@ -33,14 +33,17 @@ class MockGitHub(http.server.BaseHTTPRequestHandler):
         raw = self.rfile.read(length)
         if self.path == '/repos/acme/app/actions/workflows/pluxa-smoke.yml/dispatches':
             body = json.loads(raw)
+            assert body['ref'] == 'main', body
+            assert body['inputs']['pluxa_revision'] == SHA, body
             corr = body['inputs']['pluxa_correlation']
             with STATE.lock:
                 STATE.dispatches.append(corr)
                 run_id = 500 + len(STATE.dispatches)
                 STATE.runs[str(run_id)] = {
                     'id': run_id,
-                    'head_sha': body['ref'],
-                    'display_title': corr,
+                    'path': '.github/workflows/pluxa-smoke.yml',
+                    'head_sha': body['inputs']['pluxa_revision'],
+                    'display_title': f'Pluxa Smoke ({corr})',
                     'status': 'in_progress',
                     'conclusion': None,
                 }
@@ -60,7 +63,7 @@ class MockGitHub(http.server.BaseHTTPRequestHandler):
             self.end_headers()
 
     def do_GET(self):
-        if self.path.startswith('/repos/acme/app/actions/runs?'):
+        if self.path.startswith('/repos/acme/app/actions/workflows/pluxa-smoke.yml/runs'):
             with STATE.lock:
                 STATE.reconcile_polls += 1
                 # Delay visibility on first poll to exercise reconciling backoff
@@ -132,8 +135,10 @@ env = dict(
     PLUXA_TOKEN='test-master-for-local-qa-only',
     PLUXA_SIGNUP='true',
     PLUXA_GITHUB_TOKEN='ghp_smoke_test',
+    PLUXA_GITHUB_USERS='admin@runs.test',
     PLUXA_GITHUB_REPOS='acme/app',
     PLUXA_GITHUB_WORKFLOWS='pluxa-smoke.yml',
+    PLUXA_GITHUB_REFS='main',
     PLUXA_GITHUB_API=f'http://127.0.0.1:{gh_port}',
 )
 
@@ -144,10 +149,12 @@ try:
     outsider = req('/api/auth/register', {'email': 'user@runs.test', 'password': 'runs-password-2'}, status=201)['token']
 
     # 1. Policy checks
-    base_run = {'provider': 'github', 'target': 'acme/app', 'workflow': 'pluxa-smoke.yml', 'revision': SHA, 'idempotency_key': 'run-1'}
+    base_run = {'provider': 'github', 'target': 'acme/app', 'workflow': 'pluxa-smoke.yml', 'ref': 'main', 'revision': SHA, 'idempotency_key': 'run-1'}
     req('/api/runs', base_run, outsider, status=403)
     req('/api/runs', dict(base_run, target='evil/repo', idempotency_key='bad-repo'), admin, status=403)
     req('/api/runs', dict(base_run, workflow='ci.yml', idempotency_key='bad-wf'), admin, status=403)
+    req('/api/runs', dict(base_run, ref=SHA, idempotency_key='bad-ref-sha'), admin, status=400)
+    req('/api/runs', dict(base_run, ref='other', idempotency_key='bad-ref-allow'), admin, status=403)
     req('/api/runs', dict(base_run, revision='main', idempotency_key='bad-rev'), admin, status=400)
 
     # 2. Admission & idempotency

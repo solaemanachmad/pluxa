@@ -313,6 +313,7 @@ impl Db {
                CHECK (status IN ('queued', 'dispatching', 'reconciling', 'running', 'cancelling', 'completed', 'failed', 'cancelled', 'unknown'))"#,
             r#"ALTER TABLE runs ADD COLUMN IF NOT EXISTS next_poll_at TIMESTAMPTZ NOT NULL DEFAULT NOW()"#,
             r#"ALTER TABLE runs ADD COLUMN IF NOT EXISTS poll_count SMALLINT NOT NULL DEFAULT 0"#,
+            r#"ALTER TABLE runs ADD COLUMN IF NOT EXISTS git_ref TEXT NOT NULL DEFAULT 'main'"#,
             r#"CREATE INDEX IF NOT EXISTS runs_poll ON runs (next_poll_at, created_at)
                WHERE status IN ('queued', 'reconciling', 'running', 'cancelling')"#,
             r#"ALTER TABLE artifacts ADD COLUMN IF NOT EXISTS run_id TEXT REFERENCES runs(id) ON DELETE SET NULL"#,
