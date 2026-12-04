@@ -65,7 +65,8 @@ jobs:
       - run: npm run build
         working-directory: web
       - run: cargo build --workspace --locked
-      - run: python3 tests/phase1_smoke.py
+      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends xvfb xauth x11-utils
+      - run: xvfb-run -a -s "-screen 0 800x600x24 -nolisten tcp" sh tests/with_x11.sh
       - run: docker compose -f compose.dev.yml config --quiet
         env:
           DEV_DB_PASSWORD: phase1_ci_only

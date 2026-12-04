@@ -1,5 +1,9 @@
 <script>
   import { onMount } from 'svelte';
+  import InteractiveTerminal from './InteractiveTerminal.svelte';
+  import Artifacts from './Artifacts.svelte';
+  import RemoteClipboard from './RemoteClipboard.svelte';
+  import DeviceJobs from './DeviceJobs.svelte';
   import PluxaLogo from './PluxaLogo.svelte';
 
   let {
@@ -62,6 +66,8 @@
   let termInputEl = $state(null);
   let termBodyEl = $state(null);
   let quickShellLoading = $state(false);
+  let terminalJobs = $state([]);
+  let terminalHistoryError = $state("");
 
   // Cloud Files Drive state
   let driveDevice = $state('');
@@ -703,6 +709,52 @@
     }
   }
 
+  let desktopWindows = $state([]);
+  let capturedWindow = $state(null);
+  const canSendScreenInput = $derived(selectedDevice?.tools?.some(tool => tool.name === 'click') ?? selectedDevice?.os === 'windows');
+  let desktopWindowError = $state('');
+  let desktopWindowDevice = $state('');
+
+  async function readDesktopWindows() {
+    const device = selectedDevice?.device_id;
+    if (!device || selectedDevice.mode !== 'full') return;
+    desktopWindowError = '';
+    desktopWindows = [];
+    desktopWindowDevice = device;
+    try {
+      const response = await callMcpTool('desktop_windows', { device });
+      const content = response.result?.content?.[0]?.text;
+      if (response.result?.isError) throw new Error(content || 'Window list unavailable.');
+      if (selectedDevice?.device_id === device) desktopWindows = JSON.parse(content).windows;
+    } catch (error) {
+      if (selectedDevice?.device_id === device) desktopWindowError = error.message;
+    }
+  }
+
+  async function focusDesktopWindow(event) {
+    const device = selectedDevice?.device_id;
+    const target = desktopWindows.find(item => item.window_id === event.currentTarget.value);
+    if (!device || desktopWindowDevice !== device) return;
+    if (!target) {
+      capturedWindow = null;
+      await captureScreenFrame();
+      return;
+    }
+    desktopWindowError = '';
+    try {
+      const response = await callMcpTool('desktop_focus', {
+        device, window_id: target.window_id, process_id: target.process_id
+      });
+      if (response.result?.isError) throw new Error(response.result.content?.[0]?.text || 'Could not focus window.');
+      if (selectedDevice?.device_id === device) {
+        if (selectedDevice.os === 'linux') capturedWindow = { device, id: target.window_id };
+        await captureScreenFrame();
+      }
+    } catch (error) {
+      if (selectedDevice?.device_id === device) desktopWindowError = error.message;
+    }
+  }
+
   async function captureScreenFrame() {
     if (!selectedDevice || screenLoading) return;
     if (selectedDevice.mode !== 'full') {
@@ -715,7 +767,8 @@
     try {
       const j = await callMcpTool('screen', {
         device: selectedDevice.device_id,
-        width: 1280
+        width: 1280,
+        ...(capturedWindow?.device === selectedDevice.device_id ? { window_id: capturedWindow.id } : {})
       });
       if (j.result?.isError) {
         screenError = j.result.content?.[0]?.text || 'Screen capture failed.';
@@ -761,7 +814,7 @@
   });
 
   async function sendScreenClickAt(e, buttonOverride) {
-    if (!selectedDevice || !screenImg || screenBusy) return;
+    if (!canSendScreenInput || !selectedDevice || !screenImg || screenBusy) return;
     const rect = e.currentTarget.getBoundingClientRect();
     if (!rect.width || !rect.height) return;
     const x = Math.round(((e.clientX - rect.left) / rect.width) * screenMeta.width);
@@ -813,7 +866,7 @@
   }
 
   async function handleScreenKeydown(e) {
-    if (screenInputMode !== 'desktop' || !selectedDevice || !screenImg) return;
+    if (!canSendScreenInput || screenInputMode !== 'desktop' || !selectedDevice || !screenImg) return;
     if (e.target && (e.target.tagName === 'INPUT' || e.target.tagName === 'TEXTAREA')) return;
 
     const k = e.key;
@@ -855,7 +908,7 @@
   }
 
   async function sendScreenScroll(delta) {
-    if (!selectedDevice || !screenImg || screenBusy) return;
+    if (!canSendScreenInput || !selectedDevice || !screenImg || screenBusy) return;
     screenBusy = true;
     try {
       await callMcpTool('scroll', { device: selectedDevice.device_id, delta });
@@ -866,7 +919,7 @@
   }
 
   async function handleScreenWheel(e) {
-    if (!selectedDevice || !screenImg || screenBusy) return;
+    if (!canSendScreenInput || !selectedDevice || !screenImg || screenBusy) return;
     e.preventDefault();
     await sendScreenScroll(e.deltaY > 0 ? -3 : 3);
   }
@@ -874,7 +927,7 @@
   async function sendScreenText(e) {
     if (e) e.preventDefault();
     const txt = screenTypeText;
-    if (!selectedDevice || !txt || screenBusy) return;
+    if (!canSendScreenInput || !selectedDevice || !txt || screenBusy) return;
     screenBusy = true;
     try {
       await callMcpTool('type', { device: selectedDevice.device_id, text: txt });
@@ -916,6 +969,43 @@
     }
   }
 
+  function terminalJobsUrl(device) {
+    return `/api/terminal/${encodeURIComponent(device)}/jobs`;
+  }
+
+  async function refreshTerminalJobs(device, signal) {
+    try {
+      const response = await fetch(terminalJobsUrl(device), {
+        headers: { Authorization: `Bearer ${sessionToken}` },
+        signal
+      });
+      if (!response.ok) throw new Error('Could not load terminal history.');
+      const { jobs } = await response.json();
+      if (selectedDevice?.device_id === device && !signal?.aborted) {
+        terminalJobs = jobs;
+        terminalHistoryError = '';
+      }
+    } catch (error) {
+      if (!signal?.aborted && selectedDevice?.device_id === device) {
+        terminalHistoryError = error.message;
+      }
+    }
+  }
+
+  $effect(() => {
+    const device = selectedDevice?.device_id;
+    if (!device || inspectorTab !== 'shell') return;
+    const controller = new AbortController();
+    terminalJobs = [];
+    terminalHistoryError = '';
+    refreshTerminalJobs(device, controller.signal);
+    const interval = setInterval(() => refreshTerminalJobs(device, controller.signal), 5000);
+    return () => {
+      clearInterval(interval);
+      controller.abort();
+    };
+  });
+
   async function runQuickShell(e) {
     if (e) e.preventDefault();
     const cmd = quickCmd.trim();
@@ -933,31 +1023,29 @@
     quickCmd = '';
     quickShellLoading = true;
 
+    const device = selectedDevice.device_id;
     try {
-      const j = await callMcpTool('run', {
-        device: selectedDevice.device_id,
-        command: cmd
+      const response = await fetch(terminalJobsUrl(device), {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${sessionToken}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ command: cmd })
       });
-      if (j.result?.content?.[0]) {
-        const text = j.result.content[0].text;
-        try {
-          const parsed = JSON.parse(text);
-          termLines = [
-            ...termLines,
-            {
-              prompt,
-              cmd,
-              out: (parsed.stdout || '').trimEnd(),
-              err: (parsed.stderr || '').trimEnd(),
-              code: parsed.exit_code ?? 0
-            }
-          ];
-        } catch {
-          termLines = [...termLines, { prompt, cmd, out: text, err: '', code: 0 }];
-        }
+      const job = await response.json();
+      if (!response.ok) throw new Error(job.error || 'Could not run the command.');
+      if (selectedDevice?.device_id === device) {
+        const output = job.output || {};
+        termLines = [...termLines, {
+          prompt, cmd,
+          out: (output.stdout || '').trimEnd() + (output.stdout_truncated ? '\n[Output truncated]' : ''),
+          err: (output.stderr || '').trimEnd() + (output.stderr_truncated ? '\n[Output truncated]' : ''),
+          code: output.exit_code ?? 1
+        }];
       }
+      await refreshTerminalJobs(device);
     } catch (err) {
-      termLines = [...termLines, { prompt, cmd, out: '', err: err.message, code: 1 }];
+      if (selectedDevice?.device_id === device) {
+        termLines = [...termLines, { prompt, cmd, out: '', err: err.message, code: 1 }];
+      }
     } finally {
       quickShellLoading = false;
       setTimeout(() => {
@@ -1715,6 +1803,16 @@
               </button>
               <button
                 class="ws-tab"
+                class:active={inspectorTab === 'artifacts'}
+                onclick={() => { screenAuto = false; inspectorTab = 'artifacts'; }}
+              >Artifacts</button>
+              <button
+                class="ws-tab"
+                class:active={inspectorTab === 'jobs'}
+                onclick={() => { screenAuto = false; inspectorTab = 'jobs'; }}
+              >Jobs</button>
+              <button
+                class="ws-tab"
                 class:active={inspectorTab === 'screen'}
                 onclick={() => { inspectorTab = 'screen'; captureScreenFrame(); setTimeout(() => screenStageEl?.focus(), 60); }}
               >
@@ -1924,9 +2022,33 @@
               </table>
             </div>
           {/if}
+          {:else if inspectorTab === 'artifacts'}
+            <Artifacts token={sessionToken} />
+          {:else if inspectorTab === 'jobs'}
+            {#key selectedDevice.device_id}
+              <DeviceJobs token={sessionToken} device={selectedDevice.device_id} />
+            {/key}
           {:else if inspectorTab === 'shell' && selectedDevice.mode !== 'full'}
             <div class="term-welcome">Terminal access requires Full mode.</div>
+          {:else if inspectorTab === 'shell' && selectedDevice.modules?.some(module => module === 'pty-systemd-v1' || module === 'pty-conpty-v1')}
+            {#key selectedDevice.device_id}
+              <InteractiveTerminal token={sessionToken} device={selectedDevice.device_id} />
+            {/key}
           {:else if inspectorTab === 'shell'}
+            <details class="term-welcome">
+              <summary>Recent terminal jobs</summary>
+              {#if terminalHistoryError}
+                <p role="status">{terminalHistoryError}</p>
+              {:else if terminalJobs.length === 0}
+                <p>No terminal jobs yet.</p>
+              {:else}
+                <ul>
+                  {#each terminalJobs as job (job.id)}
+                    <li>{new Date(job.started_at).toLocaleString()} · {job.status}{job.exit_code !== null ? ` · Exit ${job.exit_code}` : ''}</li>
+                  {/each}
+                </ul>
+              {/if}
+            </details>
             <div class="ws-term-wrap">
               <div class="term-live ws-term" bind:this={termBodyEl} role="presentation" onclick={() => termInputEl?.focus()}>
                 {#if termLines.length === 0}
@@ -1964,6 +2086,31 @@
             </div>
           {:else if inspectorTab === 'screen'}
             <div class="ws-screen-wrap">
+              {#if selectedDevice.mode === 'full' && selectedDevice.modules?.includes('clipboard-opt-in-v1')}
+                {@const clipboardTool = selectedDevice.tools?.find(tool => tool.name === 'clip')}
+                {#if clipboardTool}
+                  {#key selectedDevice.device_id}
+                    <RemoteClipboard device={selectedDevice.device_id} schema={clipboardTool.inputSchema}
+                                     callTool={callMcpTool} />
+                  {/key}
+                {/if}
+              {/if}
+              {#if selectedDevice.mode === 'full' && selectedDevice.tools?.some(tool => tool.name === 'desktop_windows')}
+                <div class="screen-toolbar">
+                  <button class="btn btn-sm" onclick={readDesktopWindows}>List windows</button>
+                  {#if desktopWindowDevice === selectedDevice.device_id && desktopWindows.length}
+                    <select class="input" aria-label="Focus desktop window" onchange={focusDesktopWindow}>
+                      <option value="">Entire screen</option>
+                      {#each desktopWindows as window (window.window_id)}
+                        <option value={window.window_id}>{window.title}</option>
+                      {/each}
+                    </select>
+                  {/if}
+                  {#if desktopWindowDevice === selectedDevice.device_id && desktopWindowError}
+                    <span role="status">{desktopWindowError}</span>
+                  {/if}
+                </div>
+              {/if}
               <div class="screen-toolbar">
                 <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
                   <button class="btn btn-sm" class:btn-emerald={screenAuto} onclick={() => { screenAuto = !screenAuto; if (screenAuto) captureScreenFrame(); }}>
@@ -1982,6 +2129,7 @@
                 </div>
 
                 <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+                  {#if canSendScreenInput}
                   <div class="mode-segment" style="width:auto" role="radiogroup" aria-label="Control Mode">
                     <button
                       type="button"
@@ -2012,6 +2160,7 @@
                     <button class="btn btn-sm" type="button" onclick={() => sendScreenKey('alt+tab')} disabled={screenBusy} title="Send Alt+Tab">Alt+Tab</button>
                   {/if}
 
+                  {/if}
                   <button class="icon-btn" onclick={toggleScreenFullscreen} title={screenFullscreen ? 'Exit Fullscreen' : 'Fullscreen'}>
                     {#if screenFullscreen}
                       <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2"><polyline points="4 14 10 14 10 20"/><polyline points="20 10 14 10 14 4"/><line x1="14" y1="10" x2="21" y2="3"/><line x1="3" y1="21" x2="10" y2="14"/></svg>
@@ -2051,7 +2200,9 @@
                   />
                 </div>
 
-                {#if screenInputMode === 'desktop'}
+                {#if !canSendScreenInput}
+                  <div class="screen-hint">View-only screen capture</div>
+                {:else if screenInputMode === 'desktop'}
                   <div class="screen-hint">
                     <span>Click screen to focus · Left/Right/Double click · Scroll wheel · Type directly on your keyboard</span>
                   </div>

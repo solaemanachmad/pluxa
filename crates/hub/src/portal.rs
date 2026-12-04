@@ -744,6 +744,9 @@ pub async fn revoke_device(
             if updated == 0 && !disconnected {
                 return (StatusCode::NOT_FOUND, Json(json!({ "ok": false, "error": "Device not found or access denied." })));
             }
+            if let Err(err) = state.db.reconcile_pty(&principal.user_id, &req.device_id, None).await {
+                tracing::warn!(%err, "Could not expire revoked terminal records");
+            }
             (
                 StatusCode::OK,
                 Json(json!({ "ok": true, "revoked": req.device_id })),
@@ -1028,23 +1031,29 @@ pub async fn status_api(
     )
 }
 
-pub async fn index_page() -> Html<&'static str> {
-    Html(include_str!("../../../web/dist/index.html"))
+pub async fn index_page() -> impl IntoResponse {
+    (
+        [(header::CACHE_CONTROL, "no-cache")],
+        Html(include_str!("../../../web/dist/index.html")),
+    )
 }
 
 pub async fn style_css() -> impl IntoResponse {
     (
-        [(header::CONTENT_TYPE, "text/css; charset=utf-8")],
+        [
+            (header::CONTENT_TYPE, "text/css; charset=utf-8"),
+            (header::CACHE_CONTROL, "no-cache"),
+        ],
         include_str!("../../../web/dist/style.css"),
     )
 }
 
 pub async fn app_js() -> impl IntoResponse {
     (
-        [(
-            header::CONTENT_TYPE,
-            "application/javascript; charset=utf-8",
-        )],
+        [
+            (header::CONTENT_TYPE, "application/javascript; charset=utf-8"),
+            (header::CACHE_CONTROL, "no-cache"),
+        ],
         include_str!("../../../web/dist/app.js"),
     )
 }

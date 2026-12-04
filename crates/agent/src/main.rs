@@ -26,6 +26,39 @@ fn is_running_in_container() -> bool {
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
+    #[cfg(windows)]
+    {
+        let arguments: Vec<_> = std::env::args_os().collect();
+        if arguments
+            .get(1)
+            .is_some_and(|value| value == "--pluxa-pty-helper")
+        {
+            anyhow::ensure!(arguments.len() == 3, "Invalid PTY helper arguments");
+            let id = arguments[2]
+                .to_str()
+                .ok_or_else(|| anyhow::anyhow!("Invalid PTY helper ID"))?;
+            std::process::exit(modules::pty_windows::helper(id)?);
+        }
+    }
+    #[cfg(target_os = "linux")]
+    {
+        let arguments: Vec<_> = std::env::args_os().collect();
+        if arguments
+            .get(1)
+            .is_some_and(|value| value == "--pluxa-pty-monitor")
+        {
+            anyhow::ensure!(arguments.len() == 4, "Invalid PTY monitor arguments");
+            let pid = arguments[2]
+                .to_str()
+                .ok_or_else(|| anyhow::anyhow!("Invalid PTY parent ID"))?
+                .parse()?;
+            let start = arguments[3]
+                .to_str()
+                .ok_or_else(|| anyhow::anyhow!("Invalid PTY parent timestamp"))?
+                .parse()?;
+            std::process::exit(modules::pty_linux::monitor_helper(pid, start)?);
+        }
+    }
     tracing_subscriber::fmt()
         .with_env_filter(std::env::var("RUST_LOG").unwrap_or_else(|_| "agent=info".to_string()))
         .init();
@@ -58,6 +91,7 @@ async fn main() -> anyhow::Result<()> {
     );
 
     let info = DeviceInfo {
+        agent_instance: Some(uuid::Uuid::new_v4().to_string()),
         name: device_id.clone(),
         device_id: device_id.clone(),
         os: os.clone(),
@@ -67,7 +101,11 @@ async fn main() -> anyhow::Result<()> {
         workspace: guard.workspace.display().to_string(),
         container: is_running_in_container(),
         modules: host.module_names(),
-        tools: host.all_tools(),
+        tools: host
+            .all_tools()
+            .into_iter()
+            .filter(|tool| guard.mode.allows_tool(&tool.name))
+            .collect(),
     };
 
     let mut explicit_token = args.token.clone();
@@ -96,7 +134,7 @@ async fn main() -> anyhow::Result<()> {
                 pair::clear_saved_token(&device_id);
                 tokio::time::sleep(std::time::Duration::from_secs(2)).await;
             }
-            tunnel::TunnelExit::Disconnected => break,
+            tunnel::TunnelExit::Disconnected | tunnel::TunnelExit::Replaced => break,
         }
     }
     Ok(())

@@ -1,21 +1,26 @@
+mod artifacts;
 mod auth;
 mod config;
 mod db;
 mod ext;
+mod jobs;
 mod mail;
 mod mcp;
 mod oauth;
 mod portal;
+mod pty;
 mod registry;
 mod relay;
 mod shield;
+mod terminal;
 mod totp;
+mod trace;
 
 use auth::PairStore;
 use axum::{
     extract::DefaultBodyLimit,
     middleware,
-    routing::{get, post},
+    routing::{delete, get, post},
     Router,
 };
 use config::Config;
@@ -34,11 +39,7 @@ pub struct AppState {
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
-    tracing_subscriber::fmt()
-        .with_env_filter(
-            std::env::var("RUST_LOG").unwrap_or_else(|_| "hub=info,axum=info".to_string()),
-        )
-        .init();
+    let _otel = trace::init();
 
     let config = Config::from_env()?;
     let bind = config.bind_addr.clone();
@@ -53,6 +54,9 @@ async fn main() -> anyhow::Result<()> {
         pairs: PairStore::new(),
         registry: Registry::new(),
     };
+
+    tokio::spawn(jobs::worker(state.clone()));
+    tokio::spawn(artifacts::cleanup(state.clone()));
 
     let app = Router::new()
         // Portal SPA Routes & Zero-Config Bootstrap Endpoints
@@ -90,11 +94,40 @@ async fn main() -> anyhow::Result<()> {
         .route("/api/qr", get(portal::qr_code_api))
         .route("/api/devices/rename", post(portal::rename_device))
         .route("/api/devices/revoke", post(portal::revoke_device))
-        .route("/api/extensions", get(portal::list_extensions).post(portal::create_extension))
+        .route(
+            "/api/extensions",
+            get(portal::list_extensions).post(portal::create_extension),
+        )
         .route("/api/extensions/toggle", post(portal::toggle_extension))
-        .route("/api/extensions/token", post(portal::update_extension_token))
+        .route(
+            "/api/extensions/token",
+            post(portal::update_extension_token),
+        )
         .route("/api/extensions/delete", post(portal::delete_extension))
         .route("/api/audit", get(portal::audit_logs))
+        .route(
+            "/api/artifacts",
+            get(artifacts::list).post(artifacts::create),
+        )
+        .route("/api/artifacts/transfer", post(artifacts::transfer))
+        .route("/api/artifacts/:id", delete(artifacts::remove))
+        .route("/api/artifacts/:id/retention", post(artifacts::retention))
+        .route(
+            "/api/artifacts/:id/chunks/:offset",
+            get(artifacts::download).put(artifacts::append),
+        )
+        .route("/api/artifacts/:id/finalize", post(artifacts::finish))
+        .route(
+            "/api/pty/:device/sessions",
+            get(pty::list).post(pty::create),
+        )
+        .route("/api/pty/:device/sessions/:id", post(pty::control))
+        .route("/api/jobs", get(jobs::list).post(jobs::submit))
+        .route("/api/jobs/:id/cancel", post(jobs::cancel))
+        .route(
+            "/api/terminal/:device/jobs",
+            get(terminal::history).post(terminal::execute),
+        )
         // MCP OAuth 2.0 + PKCE + Dynamic Client Registration (ChatGPT & Claude.ai Web)
         .route(
             "/.well-known/oauth-protected-resource",
@@ -124,10 +157,15 @@ async fn main() -> anyhow::Result<()> {
             shield::throttle,
         ))
         .layer(middleware::from_fn(shield::headers))
+        .layer(trace::http_layer())
         .with_state(state);
 
     info!("Pluxa Hub v0.2.0 listening on http://{}", bind);
     let listener = tokio::net::TcpListener::bind(&bind).await?;
-    axum::serve(listener, app.into_make_service_with_connect_info::<std::net::SocketAddr>()).await?;
+    axum::serve(
+        listener,
+        app.into_make_service_with_connect_info::<std::net::SocketAddr>(),
+    )
+    .await?;
     Ok(())
 }
