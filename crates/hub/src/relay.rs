@@ -21,13 +21,16 @@ async fn handle_agent_socket(socket: WebSocket, state: AppState) {
     let (mut ws_tx, mut ws_rx) = socket.split();
     let (tx, mut rx) = mpsc::channel::<Frame>(64);
 
-    let mut registered_device = None;
+    let mut registered_device: Option<(String, String, uuid::Uuid)> = None;
 
     let (signal, mut stopped) = oneshot::channel::<bool>();
     let mut signal = Some(signal);
+    let (ack_tx, ack_rx) = oneshot::channel::<()>();
+    let mut ack_tx = Some(ack_tx);
 
     let send_task = tokio::spawn(async move {
         let mut watch_shutdown = true;
+        let mut ack_rx = Some(ack_rx);
         loop {
             let frame = tokio::select! {
                 biased;
@@ -36,6 +39,9 @@ async fn handle_agent_socket(socket: WebSocket, state: AppState) {
                         if let Ok(payload) = serde_json::to_string(&Frame::AgentStop { revoked }) {
                             let _ = tokio::time::timeout(std::time::Duration::from_secs(3),
                                 ws_tx.send(Message::Text(payload))).await;
+                        }
+                        if let Some(rx) = ack_rx.take() {
+                            let _ = tokio::time::timeout(std::time::Duration::from_secs(3), rx).await;
                         }
                         let _ = tokio::time::timeout(std::time::Duration::from_secs(3),
                             ws_tx.send(Message::Close(None))).await;
@@ -88,6 +94,49 @@ async fn handle_agent_socket(socket: WebSocket, state: AppState) {
                 )
                 .await
                 else {
+                    if let Some((revoked_owner, stop_acked)) =
+                        auth::verify_revoked_agent_token(&token, &info.device_id, info.mode, &state.db)
+                            .await
+                    {
+                        warn!(
+                            "Revoked device '{}' reconnected (stop_acked={}); sending AgentStop",
+                            info.device_id, stop_acked
+                        );
+                        let _ = tx.try_send(Frame::AgentStop { revoked: true });
+                        let deadline =
+                            tokio::time::Instant::now() + std::time::Duration::from_secs(3);
+                        while let Ok(Some(Ok(msg))) =
+                            tokio::time::timeout_at(deadline, ws_rx.next()).await
+                        {
+                            let text = match msg {
+                                Message::Text(t) => t,
+                                Message::Close(_) => break,
+                                _ => continue,
+                            };
+                            if let Ok(Frame::AgentStopAck { .. }) =
+                                serde_json::from_str::<Frame>(&text)
+                            {
+                                if let Err(err) = state
+                                    .db
+                                    .acknowledge_device_stop(&revoked_owner, &info.device_id)
+                                    .await
+                                {
+                                    warn!(
+                                        %err,
+                                        "Failed to record revoked device stop acknowledgement"
+                                    );
+                                }
+                                break;
+                            }
+                        }
+                        let _ = tx.try_send(Frame::Registered {
+                            ok: false,
+                            message: "Unauthorized or revoked device token. Pair device again."
+                                .to_string(),
+                        });
+                        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+                        break;
+                    }
                     warn!(
                         "Rejected unauthorized/revoked token for device '{}'",
                         info.device_id
@@ -119,7 +168,7 @@ async fn handle_agent_socket(socket: WebSocket, state: AppState) {
                 let shutdown = if supports_stop { signal.take() } else { None };
                 let session = match state
                     .registry
-                    .register_connection(owner_id, info, tx.clone(), shutdown)
+                    .register_connection(owner_id.clone(), info, tx.clone(), shutdown)
                     .await
                 {
                     Ok(session) => session,
@@ -128,15 +177,28 @@ async fn handle_agent_socket(socket: WebSocket, state: AppState) {
                         break;
                     }
                 };
-                registered_device = Some((dev_id.clone(), session));
+                registered_device = Some((dev_id.clone(), owner_id, session));
 
                 let _ = tx.try_send(Frame::Registered {
                     ok: true,
                     message: format!("Connected to Pluxa Hub as '{}'", dev_id),
                 });
             }
+            Frame::AgentStopAck { revoked } => {
+                if revoked {
+                    if let Some((dev_id, owner_id, _)) = &registered_device {
+                        if let Err(err) = state.db.acknowledge_device_stop(owner_id, dev_id).await {
+                            warn!(%err, "Failed to record online device stop acknowledgement");
+                        }
+                    }
+                }
+                if let Some(done) = ack_tx.take() {
+                    let _ = done.send(());
+                }
+                break;
+            }
             Frame::Output { call_id, ok, data } => {
-                if let Some((_, session)) = &registered_device {
+                if let Some((_, _, session)) = &registered_device {
                     state
                         .registry
                         .complete_call(*session, &call_id, ok, data)
@@ -150,7 +212,7 @@ async fn handle_agent_socket(socket: WebSocket, state: AppState) {
         }
     }
 
-    if let Some((dev_id, session)) = registered_device {
+    if let Some((dev_id, _, session)) = registered_device {
         info!("Device disconnected: '{}'", dev_id);
         state.registry.unregister_session(&dev_id, session).await;
     }

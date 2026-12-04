@@ -175,6 +175,7 @@ impl Db {
                 created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
                 last_seen TIMESTAMPTZ NOT NULL DEFAULT NOW()
             )"#,
+            r#"ALTER TABLE devices ADD COLUMN IF NOT EXISTS stop_acked_at TIMESTAMPTZ"#,
             r#"CREATE TABLE IF NOT EXISTS oauth_clients (
                 client_id TEXT PRIMARY KEY,
                 client_name TEXT NOT NULL,
@@ -856,17 +857,57 @@ impl Db {
 
     pub async fn revoke_device(&self, user_id: &str, device_id: &str, is_admin: bool) -> Result<u64> {
         let res = if is_admin {
-            query("UPDATE devices SET revoked = TRUE WHERE device_id = $1")
+            query("UPDATE devices SET revoked = TRUE, stop_acked_at = NULL WHERE device_id = $1")
                 .bind(device_id)
                 .execute(&self.pool)
                 .await?
         } else {
-            query("UPDATE devices SET revoked = TRUE WHERE device_id = $1 AND user_id = $2")
+            query("UPDATE devices SET revoked = TRUE, stop_acked_at = NULL WHERE device_id = $1 AND user_id = $2")
                 .bind(device_id)
                 .bind(user_id)
                 .execute(&self.pool)
                 .await?
         };
+        Ok(res.rows_affected())
+    }
+
+    /// Returns `Some((user_id, device_id, mode, stop_acked))` if the token matches a revoked device.
+    pub async fn verify_revoked_device_token(
+        &self,
+        raw_token: &str,
+    ) -> Result<Option<(String, String, String, bool)>> {
+        let hashed = token_hash(raw_token);
+        let row = query(
+            "SELECT user_id, device_id, mode, (stop_acked_at IS NOT NULL) AS stop_acked
+             FROM devices
+             WHERE (token = $1 OR token = $2) AND revoked = TRUE
+             LIMIT 1",
+        )
+        .bind(&hashed)
+        .bind(raw_token)
+        .fetch_optional(&self.pool)
+        .await?;
+
+        Ok(row.map(|r| {
+            (
+                r.get("user_id"),
+                r.get("device_id"),
+                r.get("mode"),
+                r.get("stop_acked"),
+            )
+        }))
+    }
+
+    pub async fn acknowledge_device_stop(&self, user_id: &str, device_id: &str) -> Result<u64> {
+        let res = query(
+            "UPDATE devices
+             SET stop_acked_at = COALESCE(stop_acked_at, NOW())
+             WHERE device_id = $1 AND user_id = $2 AND revoked = TRUE",
+        )
+        .bind(device_id)
+        .bind(user_id)
+        .execute(&self.pool)
+        .await?;
         Ok(res.rows_affected())
     }
 

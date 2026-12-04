@@ -240,9 +240,38 @@ with tempfile.TemporaryDirectory() as folder:
         jobs = {job['id']: job for job in request('/api/jobs', token=token)[0]['jobs']}
         assert jobs[device_job['id']]['status'] == 'completed'
         assert jobs[cancelled_job['id']]['status'] == 'cancelled'
+        offline_home = Path(folder) / 'offline-home'
+        offline_home.mkdir()
+        offline_log = Path(folder) / 'offline-agent.log'
+        offline_env = dict(os.environ, HOME=str(offline_home))
+        offline_cmd = ['target/debug/agent', '--hub', 'ws://127.0.0.1:18439/ws/agent',
+                       '--name', 'offline-revoke-agent', '--workspace', str(workspace), '--mode', 'workspace']
+        with offline_log.open('w') as stream:
+            offline_agent = subprocess.Popen(offline_cmd, env=offline_env, stdout=stream, stderr=stream)
+        try:
+            wait_for_status(lambda: re.search(r'PLX-[A-F0-9]{12}', offline_log.read_text()))
+            offline_code = re.search(r'PLX-[A-F0-9]{12}', offline_log.read_text()).group()
+            request('/api/pair/approve', {'code': offline_code}, token)
+            wait_for_status(lambda: any(d['device_id'] == 'offline-revoke-agent'
+                for d in request('/api/status', token=token)[0]['online_devices']))
+            token_file = offline_home / '.pluxa' / 'offline-revoke-agent.token'
+            wait_for_status(lambda: token_file.exists())
+            offline_agent.terminate()
+            offline_agent.wait(timeout=10)
+            wait_for_status(lambda: all(d['device_id'] != 'offline-revoke-agent'
+                for d in request('/api/status', token=token)[0]['online_devices']))
+            request('/api/devices/revoke', {'device_id': 'offline-revoke-agent'}, token)
+            with offline_log.open('w') as stream:
+                offline_agent = subprocess.Popen(offline_cmd, env=offline_env, stdout=stream, stderr=stream)
+            wait_for_status(lambda: 'Clearing rejected device token' in offline_log.read_text())
+            wait_for_status(lambda: not token_file.exists())
+        finally:
+            if offline_agent and offline_agent.poll() is None:
+                offline_agent.terminate()
+                offline_agent.wait(timeout=10)
         print('PostgreSQL, pairing, Agent–Hub–MCP, OAuth PKCE, terminal jobs, device job recovery, resumable artifacts, and revocation passed')
     finally:
         for process in (full_agent, agent, hub):
-            if process:
+            if process and process.poll() is None:
                 process.terminate()
                 process.wait(timeout=10)
