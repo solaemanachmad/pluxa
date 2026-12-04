@@ -1719,6 +1719,22 @@
     <main class="console-body">
       <!-- 1. UNIFIED MACHINES TABLE -->
       {#if activeTab === 'fleet' && !selectedDevice}
+        {#if allMachines.length > 0}
+          <div class="fleet-stats" aria-label="Fleet summary">
+            <div class="stat-tile">
+              <span>Online machines</span>
+              <strong>{allMachines.filter(m => m.online).length}</strong>
+            </div>
+            <div class="stat-tile">
+              <span>Offline / pending</span>
+              <strong>{allMachines.filter(m => !m.online).length}</strong>
+            </div>
+            <div class="stat-tile">
+              <span>Full access</span>
+              <strong>{allMachines.filter(m => (m.mode || 'workspace') === 'full').length}</strong>
+            </div>
+          </div>
+        {/if}
         <section class="card fleet-card" aria-labelledby="fleet-devices">
           <div class="fleet-toolbar">
             <h2 id="fleet-devices">Devices</h2>
