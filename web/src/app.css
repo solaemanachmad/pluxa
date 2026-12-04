@@ -2381,3 +2381,58 @@ html, body {
   gap: 8px;
   flex-wrap: wrap;
 }
+
+.toolbar-control {
+  display: inline-grid;
+  place-items: center;
+  flex: 0 0 44px;
+  inline-size: 44px;
+  block-size: 44px;
+  padding: 0;
+  color: var(--text);
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  cursor: pointer;
+  list-style: none;
+}
+.toolbar-control::-webkit-details-marker { display: none; }
+.toolbar-control:hover,
+.account-disclosure[open] > summary { background: var(--surface-hover); }
+.toolbar-control:focus-visible { outline: 2px solid var(--logo-accent); outline-offset: 2px; }
+.account-disclosure { position: relative; }
+.account-panel {
+  position: absolute;
+  z-index: 75;
+  inset-block-start: calc(100% + 8px);
+  inset-inline-end: 0;
+  inline-size: min(240px, 76vw);
+  display: grid;
+  padding: 6px;
+  border: 1px solid var(--border-strong);
+  border-radius: 12px;
+  background: var(--surface);
+  box-shadow: var(--shadow);
+}
+.account-identity { display: grid; gap: 3px; padding: 9px 10px; border-bottom: 1px solid var(--border); overflow-wrap: anywhere; }
+.account-identity span { color: var(--text-secondary); font-size: 12px; }
+.account-panel button {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 42px;
+  padding: 8px 10px;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--text);
+  cursor: pointer;
+  text-align: start;
+}
+.account-panel button:hover, .account-panel button:focus-visible { background: var(--surface-hover); }
+.account-panel .account-sign-out { color: var(--red); }
+@media (max-width: 600px) {
+  .console-header-actions > .console-secondary-action { display: none; }
+  .console-header-actions { gap: 8px; }
+  .mobile-bar button { flex: 1; min-width: 0; padding-inline: 2px; }
+}

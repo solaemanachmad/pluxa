@@ -1,4 +1,6 @@
 <script>
+  import ThemeToggle from './ThemeToggle.svelte';
+  import AccountMenu from './AccountMenu.svelte';
   import { onMount } from 'svelte';
   import InteractiveTerminal from './InteractiveTerminal.svelte';
   import Artifacts from './Artifacts.svelte';
@@ -1627,33 +1629,11 @@
             <div class="user-chip-name">@{currentUser.username || 'admin'}</div>
             <div class="user-chip-email">{currentUser.email}</div>
           </button>
-          <div style="display:flex;gap:4px">
-            <button class="icon-btn" onclick={toggleTheme} title="Toggle Theme">
-              {#if theme === 'dark'}
-                <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M4.93 4.93l1.41 1.41m11.32 11.32l1.41 1.41M2 12h2m16 0h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>
-              {:else}
-                <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>
-              {/if}
-            </button>
-            <button class="icon-btn" onclick={onSignOut} title="Sign Out">
-              <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><polyline points="16 17 21 12 16 7"/><line x1="21" y1="12" x2="9" y2="12"/></svg>
-            </button>
-          </div>
         </div>
       {:else}
         <div class="sidebar-collapsed-actions">
           <button class="icon-btn" class:active-btn={activeTab === 'account'} onclick={() => { activeTab = 'account'; fetchSessions(); }} title="Account">
             <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>
-          </button>
-          <button class="icon-btn" onclick={toggleTheme} title="Toggle Theme">
-            {#if theme === 'dark'}
-              <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M4.93 4.93l1.41 1.41m11.32 11.32l1.41 1.41M2 12h2m16 0h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>
-            {:else}
-              <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>
-            {/if}
-          </button>
-          <button class="icon-btn" onclick={onSignOut} title="Sign Out">
-            <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><polyline points="16 17 21 12 16 7"/><line x1="21" y1="12" x2="9" y2="12"/></svg>
           </button>
         </div>
       {/if}
@@ -1665,7 +1645,7 @@
     <header class="console-header">
       <h1>{tabTitles[activeTab]}</h1>
 
-      <div class="header-actions">
+      <div class="header-actions console-header-actions">
         <button class="hdr-ctrl mcp-pill" onclick={() => copyText(mcpEndpoint, 'hdr-mcp')} title="Copy MCP Endpoint">
           <span class="mono">{mcpEndpoint.replace(/^https?:\/\//, '')}</span>
           {#if copiedKey === 'hdr-mcp'}
@@ -1675,7 +1655,7 @@
           {/if}
         </button>
 
-        <button class="hdr-ctrl hdr-icon" onclick={() => openQrModal('Mobile Console', `${baseUrl}/console`)} title="Open on Phone (QR)">
+        <button class="hdr-ctrl hdr-icon console-secondary-action" onclick={() => openQrModal('Mobile Console', `${baseUrl}/console`)} title="Open on Phone (QR)">
           <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="7" height="7"/><rect x="14" y="3" width="7" height="7"/><rect x="3" y="14" width="7" height="7"/><path d="M14 14h3v3h-3zM18 18h3v3h-3zM14 20h1M20 14h1"/></svg>
         </button>
 
@@ -1683,10 +1663,14 @@
           <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/></svg>
         </button>
 
-        <button class="hdr-ctrl hdr-primary" onclick={() => (activeTab = 'enroll')}>
+        <button class="hdr-ctrl hdr-primary console-secondary-action" onclick={() => (activeTab = 'enroll')}>
           <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2.5"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
           <span>Add</span>
         </button>
+        <ThemeToggle {theme} onclick={toggleTheme} />
+        <AccountMenu user={currentUser}
+                     onAccount={() => { activeTab = 'account'; fetchSessions(); }}
+                     onHome={() => navigate('/')} {onSignOut} />
       </div>
     </header>
 
@@ -2768,7 +2752,10 @@
             <div class="card">
               <div class="card-head">
                 <h2>Profile</h2>
-                {#if currentUser?.role}<span class="badge emerald">{currentUser.role}</span>{/if}
+                <div class="header-actions">
+                  {#if currentUser?.role}<span class="badge emerald">{currentUser.role}</span>{/if}
+                  <button type="button" class="btn btn-sm" onclick={onSignOut}>Sign out</button>
+                </div>
               </div>
               <div class="card-body">
                 <div class="field">
@@ -2986,8 +2973,8 @@
     <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/></svg>
     <span>Activity</span>
   </button>
-  <button class:active={activeTab === 'account'} onclick={() => { activeTab = 'account'; fetchSessions(); }}>
-    <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>
-    <span>Account</span>
+  <button class:active={activeTab === 'extensions'} onclick={() => { activeTab = 'extensions'; fetchExtensions(); }}>
+    <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M12 22v-5M9 8V2m6 6V2m3 6v5a4 4 0 0 1-4 4h-4a4 4 0 0 1-4-4V8Z" /></svg>
+    <span>Extensions</span>
   </button>
 </nav>

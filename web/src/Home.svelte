@@ -1,7 +1,9 @@
 <script>
   import PluxaLogo from './PluxaLogo.svelte';
+  import ThemeToggle from './ThemeToggle.svelte';
+  import AccountMenu from './AccountMenu.svelte';
 
-  let { theme, toggleTheme, authenticated, openSignup, hubOnline, navigate } = $props();
+  let { theme, toggleTheme, authenticated, openSignup, hubOnline, currentUser, onSignOut, navigate } = $props();
 
   const workflows = [
     { title: 'Connect a device', details: 'Pair a Windows or Linux agent and choose the access it needs.' },
@@ -31,9 +33,8 @@
         <a href="#access">Access</a>
       </nav>
       <div class="landing-actions">
-        <button class="btn landing-theme" onclick={toggleTheme} aria-label={theme === 'dark' ? 'Use light theme' : 'Use dark theme'}>
-          {theme === 'dark' ? 'Light' : 'Dark'}
-        </button>
+        <ThemeToggle {theme} onclick={toggleTheme} />
+        {#if authenticated}<AccountMenu user={currentUser} {onSignOut} />{/if}
         <button class="btn btn-primary" onclick={openConsole}>{authenticated ? 'Open Console' : 'Sign in'}</button>
       </div>
     </div>

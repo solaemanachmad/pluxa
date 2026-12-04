@@ -41,6 +41,7 @@
     try {
       const r = await fetch('/api/status', { cache: 'no-store', headers });
       const j = await r.json();
+      if (tok !== sessionToken.trim()) return false;
       if (!r.ok || !j.ok) throw new Error('Offline');
       hubOnline = true;
       if (j.mcp_endpoint) mcpEndpoint = j.mcp_endpoint;
@@ -62,7 +63,7 @@
         return false;
       }
     } catch {
-      hubOnline = false;
+      if (tok === sessionToken.trim()) hubOnline = false;
       return false;
     }
   }
@@ -75,14 +76,7 @@
   }
 
   async function onSignOut() {
-    if (sessionToken) {
-      try {
-        await fetch('/api/auth/logout', {
-          method: 'POST',
-          headers: { Authorization: `Bearer ${sessionToken}` }
-        });
-      } catch {}
-    }
+    const token = sessionToken;
     sessionToken = '';
     authenticated = false;
     currentUser = null;
@@ -90,6 +84,14 @@
     pairedDevices = [];
     localStorage.removeItem('pluxa_session');
     navigate('/login');
+    if (token) {
+      try {
+        await fetch('/api/auth/logout', {
+          method: 'POST',
+          headers: { Authorization: `Bearer ${token}` }
+        });
+      } catch {}
+    }
   }
 
   onMount(() => {
@@ -151,6 +153,8 @@
     {authenticated}
     {openSignup}
     {hubOnline}
+    {currentUser}
+    {onSignOut}
     {navigate}
   />
 {/if}
