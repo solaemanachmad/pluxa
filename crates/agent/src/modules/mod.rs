@@ -1,10 +1,15 @@
 pub mod bridge;
+pub mod clip;
 #[cfg(windows)]
 pub mod desktop;
 #[cfg(target_os = "linux")]
 #[path = "desktop_x11.rs"]
 pub mod desktop;
+#[cfg(target_os = "macos")]
+#[path = "macos.rs"]
+pub mod desktop;
 pub mod fs;
+pub mod input;
 #[cfg(target_os = "linux")]
 pub(crate) mod pty_linux;
 #[cfg(windows)]
@@ -40,35 +45,31 @@ pub struct ModuleHost {
 
 impl ModuleHost {
     pub fn default_modules() -> Self {
-        let modules: Vec<Arc<dyn Module>> = vec![
+        let mut modules: Vec<Arc<dyn Module>> = vec![
             Arc::new(fs::FsModule),
             Arc::new(shell::ShellModule),
-            #[cfg(windows)]
+            #[cfg(any(windows, target_os = "macos"))]
             Arc::new(desktop::DesktopModule),
             Arc::new(bridge::BridgeModule),
         ];
+        if let Some(clipboard) = clip::ClipboardModule::from_env() {
+            modules.push(Arc::new(clipboard));
+        }
         #[cfg(target_os = "linux")]
-        let modules = {
-            let mut modules = modules;
+        {
             if desktop::available() {
                 modules.push(Arc::new(desktop::DesktopModule));
             }
             if pty_linux::enabled() {
                 modules.push(Arc::new(pty_linux::PtyModule::default()));
             }
-            modules
-        };
+        }
         #[cfg(windows)]
-        let modules = {
-            let mut modules = modules;
-            if let Some(clipboard) = desktop::ClipboardModule::from_env() {
-                modules.push(Arc::new(clipboard));
-            }
+        {
             if pty_windows::enabled() {
                 modules.push(Arc::new(pty_windows::PtyModule::default()));
             }
-            modules
-        };
+        }
         Self { modules }
     }
 

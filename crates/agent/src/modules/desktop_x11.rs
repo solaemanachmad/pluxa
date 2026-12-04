@@ -64,6 +64,49 @@ impl Module for DesktopModule {
                 input_schema: json!({ "type": "object", "properties": { "device": { "type": "string" } } }),
                 annotations: None,
             },
+            ToolSpec {
+                name: "click".into(),
+                description: "Move mouse to (x, y) and click on the X11 display (requires full mode).".into(),
+                input_schema: json!({
+                    "type": "object",
+                    "properties": {
+                        "device": { "type": "string" },
+                        "x": { "type": "integer" },
+                        "y": { "type": "integer" },
+                        "button": { "type": "string", "enum": ["left", "right", "double"] }
+                    },
+                    "required": ["x", "y"]
+                }),
+                annotations: None,
+            },
+            ToolSpec {
+                name: "type".into(),
+                description: "Type text or press a keyboard shortcut on the X11 display (requires full mode).".into(),
+                input_schema: json!({
+                    "type": "object",
+                    "properties": {
+                        "device": { "type": "string" },
+                        "text": { "type": "string" },
+                        "key": { "type": "string" }
+                    }
+                }),
+                annotations: None,
+            },
+            ToolSpec {
+                name: "scroll".into(),
+                description: "Scroll the mouse wheel up or down on the X11 display (requires full mode).".into(),
+                input_schema: json!({
+                    "type": "object",
+                    "properties": {
+                        "device": { "type": "string" },
+                        "delta": { "type": "integer" },
+                        "x": { "type": "integer" },
+                        "y": { "type": "integer" }
+                    },
+                    "required": ["delta"]
+                }),
+                annotations: None,
+            },
         ]
     }
 
@@ -72,6 +115,9 @@ impl Module for DesktopModule {
         ensure!(available(), "A local X11 display is required");
         let tool = tool.to_owned();
         tokio::task::spawn_blocking(move || -> Result<Value> {
+            if matches!(tool.as_str(), "click" | "type" | "scroll") {
+                return crate::modules::input::dispatch(&tool, &args);
+            }
             let (display, screen) = x11rb::connect(None)?;
             let root = display.setup().roots[screen].root;
             match tool.as_str() {
