@@ -1,7 +1,7 @@
 <script>
   import Artifacts from './Artifacts.svelte';
 
-  let { token, device } = $props();
+  let { token, device, online } = $props();
   let jobs = $state([]);
   let error = $state('');
   let loading = $state(true);
@@ -39,6 +39,7 @@
   }
 
   async function submit() {
+    if (!online || submitting) return;
     submitting = true;
     error = '';
     requestKey ||= crypto.randomUUID();
@@ -81,18 +82,19 @@
   <div class="card-body">
     <label>
       Priority
-      <select class="input" bind:value={priority} disabled={submitting} onchange={() => requestKey = ''}>
+      <select class="input" bind:value={priority} disabled={!online || submitting} onchange={() => requestKey = ''}>
         <option value={-1}>Low</option><option value={0}>Normal</option><option value={1}>High</option>
       </select>
     </label>
     <label>
       Delay (seconds)
-      <input class="input" type="number" min="0" max="300" bind:value={delay} disabled={submitting}
+      <input class="input" type="number" min="0" max="300" bind:value={delay} disabled={!online || submitting}
              oninput={() => requestKey = ''} />
     </label>
-    <button class="btn btn-primary" onclick={submit} disabled={submitting}>
+    <button class="btn btn-primary" onclick={submit} disabled={!online || submitting}>
       {submitting ? 'Submitting…' : 'Inspect device'}
     </button>
+    {#if !online}<p>Connect this device to start a new inspection.</p>{/if}
     {#if error}<p role="alert">{error}</p>{/if}
     {#if loading}
       <p role="status">Loading jobs…</p>

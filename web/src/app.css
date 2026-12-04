@@ -1492,7 +1492,6 @@ html, body {
 
 .machine-item.offline {
   opacity: 0.72;
-  cursor: default;
 }
 
 .m-col-id {

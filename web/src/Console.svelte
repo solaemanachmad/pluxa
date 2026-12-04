@@ -44,7 +44,7 @@
   let renameBusy = $state(false);
 
   // Slide-over Drawer Inspector state
-  let selectedDevice = $state(null);
+  let selectedDeviceId = $state(null);
   let inspectorTab = $state('files');
   let explorerPath = $state('.');
   let explorerEntries = $state([]);
@@ -167,11 +167,13 @@
         online: true,
         paired: false,
         last_seen: null,
+        awaitingConnection: false,
         raw: d
       });
     }
     for (const pd of pairedDevices) {
       const existing = map.get(pd.device_id);
+      if (existing?.paired) continue;
       if (existing) {
         existing.paired = true;
         existing.last_seen = pd.last_seen;
@@ -189,12 +191,15 @@
           online: false,
           paired: true,
           last_seen: pd.last_seen,
+          awaitingConnection: pd.created_at === pd.last_seen,
           raw: null
         });
       }
     }
     return Array.from(map.values()).sort((a, b) => Number(b.online) - Number(a.online));
   });
+  let selectedMachine = $derived(allMachines.find(machine => machine.device_id === selectedDeviceId));
+  let selectedDevice = $derived(selectedMachine?.raw ?? selectedMachine);
 
   $effect(() => {
     if (currentUser && !editUsername) {
@@ -211,10 +216,6 @@
     }
     if (!dstDevice && devices.length > 0) {
       dstDevice = (devices[1] || devices[0]).device_id;
-    }
-    if (selectedDevice) {
-      const updated = devices.find(d => d.device_id === selectedDevice.device_id);
-      if (updated) selectedDevice = updated;
     }
   });
 
@@ -509,12 +510,12 @@
 
   async function openInspector(machine, tab = 'files', e) {
     if (e) e.stopPropagation();
-    if (!machine.online || !machine.raw) return;
     const changed = selectedDevice?.device_id !== machine.device_id;
     activeTab = 'fleet';
-    selectedDevice = machine.raw;
+    selectedDeviceId = machine.device_id;
     driveDevice = machine.device_id;
-    inspectorTab = tab;
+    inspectorTab = !machine.online && !['jobs', 'artifacts'].includes(tab) ? 'jobs' : tab;
+    if (!machine.online) screenAuto = false;
     playDevice = machine.device_id;
     if (changed) {
       termLines = [];
@@ -526,20 +527,20 @@
       driveOpenFile = null;
       driveEditing = false;
     }
+    if (!machine.online) return;
     if (tab === 'files') {
       await loadDriveDir(drivePath || '.', machine.device_id);
     } else if (tab === 'screen') {
       await captureScreenFrame();
       setTimeout(() => screenStageEl?.focus(), 60);
-    } else {
+    } else if (tab === 'shell') {
       setTimeout(() => termInputEl?.focus(), 40);
     }
   }
 
   async function switchWorkspaceMachine(deviceId) {
-    const dev = devices.find(d => d.device_id === deviceId);
-    if (!dev) return;
-    await openInspector({ device_id: dev.device_id, online: true, raw: dev }, inspectorTab);
+    const machine = allMachines.find(item => item.device_id === deviceId);
+    if (machine) await openInspector(machine, inspectorTab);
   }
 
   function setScreenInputMode(mode) {
@@ -756,7 +757,7 @@
   }
 
   async function captureScreenFrame() {
-    if (!selectedDevice || screenLoading) return;
+    if (!selectedMachine?.online || screenLoading) return;
     if (selectedDevice.mode !== 'full') {
       screenError = 'Screen control requires Full access mode on this machine.';
       screenAuto = false;
@@ -796,7 +797,11 @@
   }
 
   $effect(() => {
-    if (!selectedDevice || inspectorTab !== 'screen' || !screenAuto) return;
+    if (!selectedMachine?.online) {
+      screenAuto = false;
+      return;
+    }
+    if (inspectorTab !== 'screen' || !screenAuto) return;
     let active = true;
     let timer = null;
     const tick = async () => {
@@ -1068,7 +1073,7 @@
     });
     const j = await r.json();
     if (r.ok && j.ok) {
-      pairNotice = `Approved ${j.device_id}`;
+      pairNotice = `Pairing approved for ${j.device_id}. Keep the agent running until it appears online in Machines.`;
       pairCode = '';
       await refreshStatus();
     } else {
@@ -1084,7 +1089,7 @@
       headers: { 'content-type': 'application/json', Authorization: `Bearer ${sessionToken}` },
       body: JSON.stringify({ device_id: deviceId })
     });
-    if (selectedDevice?.device_id === deviceId) selectedDevice = null;
+    if (selectedDevice?.device_id === deviceId) selectedDeviceId = null;
     await refreshStatus();
   }
 
@@ -1503,7 +1508,7 @@
       </div>
 
       <nav class="side-nav">
-        <button class="side-item" class:active={activeTab === 'fleet'} onclick={() => { activeTab = 'fleet'; selectedDevice = null; screenAuto = false; }} title="Machines">
+        <button class="side-item" class:active={activeTab === 'fleet'} onclick={() => { activeTab = 'fleet'; selectedDeviceId = null; screenAuto = false; }} title="Machines">
           <span class="side-item-left">
             <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="3" width="20" height="14" rx="2"/><line x1="8" y1="21" x2="16" y2="21"/><line x1="12" y1="17" x2="12" y2="21"/></svg>
             {#if !sidebarCollapsed}<span>Machines</span>{/if}
@@ -1670,11 +1675,15 @@
                   class:selected={selectedDevice?.device_id === m.device_id}
                   role="button"
                   tabindex="0"
-                  onclick={() => m.online && renamingId !== m.device_id && openInspector(m, 'files')}
-                  onkeydown={(e) => e.key === 'Enter' && m.online && renamingId !== m.device_id && openInspector(m, 'files')}
+                  onclick={() => renamingId !== m.device_id && openInspector(m, 'files')}
+                  onkeydown={(e) => {
+                    if (e.target !== e.currentTarget || !['Enter', ' '].includes(e.key)) return;
+                    e.preventDefault();
+                    if (renamingId !== m.device_id) openInspector(m, 'files');
+                  }}
                 >
                   <div class="m-col-id">
-                    <span class={m.online ? 'dot-live' : 'dot-off'} title={m.online ? 'Online' : 'Offline'}></span>
+                    <span class={m.online ? 'dot-live' : 'dot-off'} title={m.online ? 'Online' : m.awaitingConnection ? 'Waiting for agent' : 'Offline'}></span>
 
                     <!-- Monochrome OS / Container Icon -->
                     <span class="os-chip" title={m.container ? `Docker (${m.os}/${m.arch})` : `${m.os}${m.arch ? '/' + m.arch : ''}`}>
@@ -1725,7 +1734,7 @@
                       <span>{modeLabel(m.mode)}</span>
                     </span>
 
-                    <span class="m-status-text">{m.online ? 'Online' : formatRelative(m.last_seen)}</span>
+                    <span class="m-status-text">{m.online ? 'Online' : m.awaitingConnection ? 'Waiting for agent' : `Offline · Last seen ${formatRelative(m.last_seen)}`}</span>
                   </div>
 
                   <div class="m-actions">
@@ -1763,19 +1772,19 @@
         <div class="card ws-shell">
           <div class="ws-bar">
             <div class="ws-bar-left">
-              <button class="btn btn-sm" onclick={() => { screenAuto = false; selectedDevice = null; }}>
+              <button class="btn btn-sm" onclick={() => { screenAuto = false; selectedDeviceId = null; }}>
                 ← Machines
               </button>
               <div style="display:flex;align-items:center;gap:8px">
-                <span class="dot-live"></span>
+                <span class={selectedMachine.online ? 'dot-live' : 'dot-off'}></span>
                 <select
                   class="select toolbar-select"
                   value={selectedDevice.device_id}
                   onchange={(e) => switchWorkspaceMachine(e.currentTarget.value)}
                   aria-label="Switch Machine"
                 >
-                  {#each devices as d (d.device_id)}
-                    <option value={d.device_id}>{d.name || d.device_id}</option>
+                  {#each allMachines as machine (machine.device_id)}
+                    <option value={machine.device_id}>{machine.name}{machine.online ? '' : ' (offline)'}</option>
                   {/each}
                 </select>
                 <span class="mode-chip" class:emerald={selectedDevice.mode === 'workspace'} class:amber={selectedDevice.mode === 'full'}>
@@ -1788,6 +1797,7 @@
               <button
                 class="ws-tab"
                 class:active={inspectorTab === 'files'}
+                disabled={!selectedMachine.online}
                 onclick={() => { screenAuto = false; inspectorTab = 'files'; loadDriveDir(drivePath || '.', selectedDevice.device_id); }}
               >
                 <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg>
@@ -1796,6 +1806,7 @@
               <button
                 class="ws-tab"
                 class:active={inspectorTab === 'shell'}
+                disabled={!selectedMachine.online}
                 onclick={() => { screenAuto = false; inspectorTab = 'shell'; setTimeout(() => termInputEl?.focus(), 30); }}
               >
                 <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2"><polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/></svg>
@@ -1814,6 +1825,7 @@
               <button
                 class="ws-tab"
                 class:active={inspectorTab === 'screen'}
+                disabled={!selectedMachine.online}
                 onclick={() => { inspectorTab = 'screen'; captureScreenFrame(); setTimeout(() => screenStageEl?.focus(), 60); }}
               >
                 <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="3" width="20" height="14" rx="2"/><line x1="8" y1="21" x2="16" y2="21"/><line x1="12" y1="17" x2="12" y2="21"/></svg>
@@ -1822,7 +1834,20 @@
             </div>
           </div>
 
-          {#if inspectorTab === 'files'}
+          {#if !selectedMachine.online}
+            <p class="term-welcome" role="status">
+              {#if selectedMachine.awaitingConnection}
+                Pairing approved. Keep the Pluxa agent running while it connects.
+              {:else}
+                Device offline. Last seen {formatRelative(selectedMachine.last_seen)}. Start the Pluxa agent to reconnect.
+              {/if}
+              Files, Terminal, and Screen require an online agent.
+            </p>
+          {/if}
+
+          {#if !selectedMachine.online && ['files', 'shell', 'screen'].includes(inspectorTab)}
+            <div class="term-welcome">Open Jobs or Artifacts to view saved results.</div>
+          {:else if inspectorTab === 'files'}
           <div class="cloud-bar">
             <div class="cloud-bar-left">
               <button class="icon-btn" onclick={driveParent} title="Parent folder">
@@ -2026,7 +2051,7 @@
             <Artifacts token={sessionToken} />
           {:else if inspectorTab === 'jobs'}
             {#key selectedDevice.device_id}
-              <DeviceJobs token={sessionToken} device={selectedDevice.device_id} />
+              <DeviceJobs token={sessionToken} device={selectedDevice.device_id} online={selectedMachine.online} />
             {/key}
           {:else if inspectorTab === 'shell' && selectedDevice.mode !== 'full'}
             <div class="term-welcome">Terminal access requires Full mode.</div>
