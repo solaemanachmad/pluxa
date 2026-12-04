@@ -2,6 +2,7 @@
   import { onMount } from 'svelte';
   import InteractiveTerminal from './InteractiveTerminal.svelte';
   import Artifacts from './Artifacts.svelte';
+  import RemoteClipboard from './RemoteClipboard.svelte';
   import DeviceJobs from './DeviceJobs.svelte';
   import PluxaLogo from './PluxaLogo.svelte';
 
@@ -2085,6 +2086,15 @@
             </div>
           {:else if inspectorTab === 'screen'}
             <div class="ws-screen-wrap">
+              {#if selectedDevice.mode === 'full' && selectedDevice.modules?.includes('clipboard-opt-in-v1')}
+                {@const clipboardTool = selectedDevice.tools?.find(tool => tool.name === 'clip')}
+                {#if clipboardTool}
+                  {#key selectedDevice.device_id}
+                    <RemoteClipboard device={selectedDevice.device_id} schema={clipboardTool.inputSchema}
+                                     callTool={callMcpTool} />
+                  {/key}
+                {/if}
+              {/if}
               {#if selectedDevice.mode === 'full' && selectedDevice.tools?.some(tool => tool.name === 'desktop_windows')}
                 <div class="screen-toolbar">
                   <button class="btn btn-sm" onclick={readDesktopWindows}>List windows</button>

@@ -136,11 +136,12 @@ pub async fn mcp_handler(
             seen.insert("transfer".to_string());
 
             for dev in devices {
-                for mut t in dev.tools {
+                for spec in &dev.tools {
                     // Normalize legacy agent names to clean single-word names
-                    if t.name == "pty_session" || !dev.mode.allows_tool(&t.name) {
+                    if spec.name == "pty_session" || !dev.allows_tool(&spec.name) {
                         continue;
                     }
+                    let mut t = spec.clone();
                     t.name = match t.name.as_str() {
                         "fs_list" => "files".to_string(),
                         "fs_read" => "read".to_string(),
@@ -149,6 +150,13 @@ pub async fn mcp_handler(
                         "sys_info" => "info".to_string(),
                         _ => t.name,
                     };
+                    if t.name == "clip" {
+                        t.description = "Read the Windows clipboard, or supply text to replace it. Each device independently enables read and write.".into();
+                        t.input_schema = json!({
+                            "type": "object",
+                            "properties": { "device": { "type": "string" }, "text": { "type": "string" } }
+                        });
+                    }
                     if t.annotations.is_none() {
                         t.annotations = Some(default_annotations(&t.name));
                     }
@@ -228,7 +236,7 @@ async fn dispatch_tool(
                         "workspace": d.workspace,
                         "container": d.container,
                         "modules": d.modules,
-                        "tools": d.tools.iter().filter(|tool| tool.name != "pty_session" && d.mode.allows_tool(&tool.name)).map(|tool| &tool.name).collect::<Vec<_>>(),
+                        "tools": d.tools.iter().filter(|tool| tool.name != "pty_session" && d.allows_tool(&tool.name)).map(|tool| &tool.name).collect::<Vec<_>>(),
                     })
                 })
                 .collect();

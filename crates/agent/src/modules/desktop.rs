@@ -103,18 +103,6 @@ impl Module for DesktopModule {
                 }),
                 annotations: None,
             },
-            ToolSpec {
-                name: "clip".to_string(),
-                description: "Read the clipboard (omit 'text') or write text to the clipboard (requires full mode).".to_string(),
-                input_schema: json!({
-                    "type": "object",
-                    "properties": {
-                        "device": { "type": "string", "description": "Target machine name or ID" },
-                        "text": { "type": "string", "description": "Optional text to copy to clipboard; omit to read current clipboard" }
-                    }
-                }),
-                annotations: None,
-            },
         ]
     }
 
@@ -140,6 +128,64 @@ impl Module for DesktopModule {
     }
 }
 
+pub struct ClipboardModule {
+    read: bool,
+    write: bool,
+}
+
+impl ClipboardModule {
+    pub fn from_env() -> Option<Self> {
+        let read = std::env::var("PLUXA_CLIPBOARD_READ").as_deref() == Ok("1");
+        let write = std::env::var("PLUXA_CLIPBOARD_WRITE").as_deref() == Ok("1");
+        (read || write).then_some(Self { read, write })
+    }
+}
+
+#[async_trait]
+impl Module for ClipboardModule {
+    fn name(&self) -> &'static str {
+        proto::frame::CLIPBOARD_OPT_IN_MODULE
+    }
+
+    fn tools(&self) -> Vec<ToolSpec> {
+        let mut properties = json!({ "device": { "type": "string" } });
+        if self.write {
+            properties["text"] = json!({ "type": "string", "maxLength": win32::MAX_CLIPBOARD_UNITS });
+        }
+        let mut input_schema = json!({ "type": "object", "properties": properties });
+        if !self.read {
+            input_schema["required"] = json!(["text"]);
+        }
+        let description = match (self.read, self.write) {
+            (true, true) => "Read the Windows clipboard, or supply text to replace it.",
+            (true, false) => "Read the Windows clipboard.",
+            _ => "Replace the Windows clipboard with the supplied text.",
+        };
+        vec![ToolSpec {
+            name: "clip".into(),
+            description: description.into(),
+            input_schema,
+            annotations: None,
+        }]
+    }
+
+    async fn execute(&self, tool: &str, args: Value, guard: &Guard) -> Result<Value> {
+        guard.ensure_full_allowed()?;
+        anyhow::ensure!(tool == "clip" && args.is_object(), "Invalid clipboard request");
+        let text = match args.get("text") {
+            Some(value) => {
+                anyhow::ensure!(self.write, "Clipboard write is disabled on this agent");
+                Some(value.as_str().ok_or_else(|| anyhow!("Clipboard text must be a string"))?.to_owned())
+            }
+            None => {
+                anyhow::ensure!(self.read, "Clipboard read is disabled on this agent");
+                None
+            }
+        };
+        tokio::task::spawn_blocking(move || win32::clipboard_op(text.as_deref())).await?
+    }
+}
+
 #[cfg(windows)]
 mod win32 {
     use anyhow::{anyhow, Result};
@@ -153,7 +199,7 @@ mod win32 {
     use std::ptr;
     use std::thread;
     use std::time::Duration;
-    use windows_sys::Win32::Foundation::{BOOL, HWND, LPARAM, RECT};
+    use windows_sys::Win32::Foundation::{BOOL, GlobalFree, HWND, LPARAM, RECT};
     use windows_sys::Win32::Graphics::Gdi::{
         BitBlt, CreateCompatibleBitmap, CreateCompatibleDC, DeleteDC, DeleteObject, GetDC,
         GetDIBits, ReleaseDC, SelectObject, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, DIB_RGB_COLORS,
@@ -163,7 +209,7 @@ mod win32 {
         CloseClipboard, EmptyClipboard, GetClipboardData, OpenClipboard, SetClipboardData,
     };
     use windows_sys::Win32::System::Memory::{
-        GlobalAlloc, GlobalLock, GlobalUnlock, GMEM_MOVEABLE,
+        GlobalAlloc, GlobalLock, GlobalSize, GlobalUnlock, GMEM_MOVEABLE,
     };
     use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
         mouse_event, SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_KEYUP,
@@ -173,9 +219,9 @@ mod win32 {
     };
     use windows_sys::Win32::UI::Shell::ShellExecuteW;
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        EnumWindows, GetSystemMetrics, GetWindowRect, GetWindowTextW, GetWindowThreadProcessId,
+        CreateWindowExW, DestroyWindow, EnumWindows, GetSystemMetrics, GetWindowRect, GetWindowTextW, GetWindowThreadProcessId,
         IsWindowVisible, SetCursorPos, SetForegroundWindow, SM_CXSCREEN, SM_CYSCREEN,
-        SW_SHOWNORMAL,
+        HWND_MESSAGE, SW_SHOWNORMAL,
     };
 
     const CF_UNICODETEXT: u32 = 13;
@@ -189,7 +235,6 @@ mod win32 {
             "type" => keyboard_type(args),
             "scroll" => mouse_scroll(args),
             "open" => open_target(args),
-            "clip" => clipboard_op(args),
             other => Err(anyhow!("Unknown desktop tool '{}'", other)),
         }
     }
@@ -572,54 +617,80 @@ mod win32 {
         Ok(json!({ "ok": true, "action": "open", "target": target }))
     }
 
-    fn clipboard_op(args: &Value) -> Result<Value> {
-        if let Some(text) = args.get("text").and_then(|v| v.as_str()) {
-            let wide = to_wide(text);
-            let bytes = wide.len() * 2;
-            unsafe {
-                if OpenClipboard(ptr::null_mut()) == 0 {
-                    return Err(anyhow!("OpenClipboard failed"));
-                }
-                EmptyClipboard();
-                let hmem = GlobalAlloc(GMEM_MOVEABLE, bytes);
-                if hmem.is_null() {
-                    CloseClipboard();
-                    return Err(anyhow!("GlobalAlloc failed"));
-                }
-                let dst = GlobalLock(hmem) as *mut u16;
-                if !dst.is_null() {
-                    ptr::copy_nonoverlapping(wide.as_ptr(), dst, wide.len());
-                    GlobalUnlock(hmem);
-                }
-                SetClipboardData(CF_UNICODETEXT, hmem);
-                CloseClipboard();
-            }
-            Ok(json!({ "ok": true, "action": "clip_write", "length": text.len() }))
-        } else {
-            unsafe {
-                if OpenClipboard(ptr::null_mut()) == 0 {
-                    return Err(anyhow!("OpenClipboard failed"));
-                }
-                let handle = GetClipboardData(CF_UNICODETEXT);
-                let text = if handle.is_null() {
-                    String::new()
-                } else {
-                    let ptr = GlobalLock(handle) as *const u16;
-                    let s = if ptr.is_null() {
-                        String::new()
-                    } else {
-                        let mut len = 0usize;
-                        while *ptr.add(len) != 0 {
-                            len += 1;
-                        }
-                        String::from_utf16_lossy(std::slice::from_raw_parts(ptr, len))
-                    };
-                    GlobalUnlock(handle);
-                    s
-                };
-                CloseClipboard();
-                Ok(json!({ "ok": true, "action": "clip_read", "text": text }))
-            }
+    pub const MAX_CLIPBOARD_UNITS: usize = 65_536;
+
+    struct OpenClipboardGuard;
+
+    impl OpenClipboardGuard {
+        fn open(owner: HWND) -> Result<Self> {
+            anyhow::ensure!(unsafe { OpenClipboard(owner) } != 0, "OpenClipboard failed");
+            Ok(Self)
         }
+    }
+
+    impl Drop for OpenClipboardGuard {
+        fn drop(&mut self) {
+            unsafe { CloseClipboard() };
+        }
+    }
+
+    struct ClipboardOwner(HWND);
+
+    impl Drop for ClipboardOwner {
+        fn drop(&mut self) {
+            unsafe { DestroyWindow(self.0) };
+        }
+    }
+
+    pub fn clipboard_op(text: Option<&str>) -> Result<Value> {
+        if let Some(text) = text {
+            anyhow::ensure!(
+                !text.contains('\0') && text.encode_utf16().count() <= MAX_CLIPBOARD_UNITS,
+                "Clipboard text contains a null character or exceeds the size limit"
+            );
+            let class = to_wide("STATIC");
+            let owner = unsafe {
+                CreateWindowExW(0, class.as_ptr(), ptr::null(), 0, 0, 0, 0, 0,
+                    HWND_MESSAGE, ptr::null_mut(), ptr::null_mut(), ptr::null())
+            };
+            anyhow::ensure!(!owner.is_null(), "Could not create a clipboard owner");
+            let owner = ClipboardOwner(owner);
+            let _clipboard = OpenClipboardGuard::open(owner.0)?;
+            let wide = to_wide(text);
+            unsafe {
+                let memory = GlobalAlloc(GMEM_MOVEABLE, std::mem::size_of_val(wide.as_slice()));
+                anyhow::ensure!(!memory.is_null(), "GlobalAlloc failed");
+                let dst = GlobalLock(memory).cast::<u16>();
+                if dst.is_null() {
+                    GlobalFree(memory);
+                    return Err(anyhow!("GlobalLock failed"));
+                }
+                ptr::copy_nonoverlapping(wide.as_ptr(), dst, wide.len());
+                GlobalUnlock(memory);
+                if EmptyClipboard() == 0 || SetClipboardData(CF_UNICODETEXT, memory).is_null() {
+                    GlobalFree(memory);
+                    return Err(anyhow!("Could not set clipboard data"));
+                }
+            }
+            return Ok(json!({ "ok": true, "action": "clip_write", "length": text.len() }));
+        }
+
+        let _clipboard = OpenClipboardGuard::open(ptr::null_mut())?;
+        let text = unsafe {
+            let handle = GetClipboardData(CF_UNICODETEXT);
+            if handle.is_null() {
+                String::new()
+            } else {
+                let units = (GlobalSize(handle) / size_of::<u16>()).min(MAX_CLIPBOARD_UNITS + 1);
+                let data = GlobalLock(handle).cast::<u16>();
+                anyhow::ensure!(!data.is_null(), "GlobalLock failed");
+                let bounded = std::slice::from_raw_parts(data, units);
+                let text = bounded.iter().position(|unit| *unit == 0)
+                    .map(|end| String::from_utf16_lossy(&bounded[..end]));
+                GlobalUnlock(handle);
+                text.ok_or_else(|| anyhow!("Clipboard text is unterminated or exceeds the size limit"))?
+            }
+        };
+        Ok(json!({ "ok": true, "action": "clip_read", "text": text }))
     }
 }

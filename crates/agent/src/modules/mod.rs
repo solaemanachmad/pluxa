@@ -61,6 +61,9 @@ impl ModuleHost {
         #[cfg(windows)]
         let modules = {
             let mut modules = modules;
+            if let Some(clipboard) = desktop::ClipboardModule::from_env() {
+                modules.push(Arc::new(clipboard));
+            }
             if pty_windows::enabled() {
                 modules.push(Arc::new(pty_windows::PtyModule::default()));
             }

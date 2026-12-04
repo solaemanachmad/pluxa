@@ -3,6 +3,8 @@ use crate::policy::AccessMode;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+pub const CLIPBOARD_OPT_IN_MODULE: &str = "clipboard-opt-in-v1";
+
 /// Information about a paired/connected PC agent.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DeviceInfo {
@@ -19,6 +21,15 @@ pub struct DeviceInfo {
     pub container: bool,
     pub modules: Vec<String>,
     pub tools: Vec<ToolSpec>,
+}
+
+impl DeviceInfo {
+    pub fn allows_tool(&self, tool: &str) -> bool {
+        self.mode.allows_tool(tool)
+            && (tool != "clip"
+                || self.modules.iter().any(|name| name == CLIPBOARD_OPT_IN_MODULE)
+                    && self.tools.iter().any(|spec| spec.name == tool))
+    }
 }
 
 /// Wire protocol frames exchanged over WebSocket between Hub (Oracle Cloud) and Agent (PC).

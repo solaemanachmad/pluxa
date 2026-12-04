@@ -39,7 +39,7 @@ During rollback, retain the database and switch the application image back to th
 ## Acceptance gaps and exact next steps
 
 1. Add an acknowledged stop protocol for devices that disconnect immediately before revocation. Online replacements and revocations already signal the old agent to stop supervised sessions.
-2. Add semantic accessibility, window capture, display selection, DPI handling, and explicit clipboard permissions. Linux X11 uses a disposable virtual display. Wayland and macOS adapters still need authorized test environments.
+2. Add semantic accessibility, window capture, display selection, DPI handling, and additional native platform adapters. Linux X11 uses a disposable virtual display. Wayland and macOS adapters still need authorized test environments.
 3. Extend the inspection job contract with structured progress and long-running execution. The existing integration test interrupts the hub during an active lease and verifies that the job reaches the interrupted state without a new dispatch.
 4. Extend verified resumable hub artifacts to direct agent-to-agent chunk sessions. Add scheduled retention policy controls and verify interruption on agent restart.
 5. Complete real browser acceptance for the new console, privilege and tenant isolation coverage, and actual ChatGPT and Claude connector verification on development.
@@ -49,6 +49,10 @@ During rollback, retain the database and switch the application image back to th
 Use `POST /api/artifacts` with `name`, `size`, `sha256`, and optional `job_id`. Send sequential raw chunks with `PUT /api/artifacts/:id/chunks/:offset` and finalize with `POST /api/artifacts/:id/finalize`. List metadata with GET on the collection and read finalized chunks at the same offsets. Incomplete uploads expire after 24 hours and finalized uploads expire seven days after verification. Cleanup deletes expired rows and their dependent chunks. Keep the PostgreSQL volume and backups within the development trust boundary.
 
 For X11 QA, with a disposable PostgreSQL database and the web bundle and binaries built, run `xvfb-run -a -s "-screen 0 800x600x24 -nolisten tcp" sh tests/with_x11.sh`. The fixture starts an X11 client, then verifies listing, native focus, capture, and access denial. Linux uses x11rb under MIT OR Apache-2.0. The adapter does not synthesize pointer or keyboard input.
+
+## Windows clipboard permissions
+
+Both clipboard permissions are disabled by default. Set `PLUXA_CLIPBOARD_READ=1` or `PLUXA_CLIPBOARD_WRITE=1` in the Windows agent process environment and restart the agent to grant that operation. The agent advertises the permitted operations only in Full mode. The Hub blocks clipboard calls to older agents that lack the opt-in capability marker. The Console exposes the permitted actions on the Screen tab and reads or replaces remote clipboard text on explicit action. The same `clip` MCP tool reads when `text` is omitted and writes when `text` is supplied. A write rejects embedded nulls, and both directions cap Unicode text at 65,536 UTF-16 code units. Audit records include the tool outcome and omit clipboard content. Windows runtime acceptance is pending.
 
 ## Supervised terminal
 

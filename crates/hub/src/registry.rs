@@ -175,8 +175,8 @@ impl Registry {
                 ));
             }
             anyhow::ensure!(
-                dev.info.mode.allows_tool(tool),
-                "Tool is unavailable in this device's access mode"
+                dev.info.allows_tool(tool),
+                "Tool is unavailable under this device policy"
             );
             // Map clean single-word tool names to legacy agent names if an older agent binary is connected
             if tool == "pty_session" {
