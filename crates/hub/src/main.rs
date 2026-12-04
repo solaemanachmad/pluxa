@@ -8,9 +8,11 @@ mod mail;
 mod mcp;
 mod oauth;
 mod portal;
+mod provider;
 mod pty;
 mod registry;
 mod relay;
+mod runs;
 mod shield;
 mod terminal;
 mod totp;
@@ -56,6 +58,7 @@ async fn main() -> anyhow::Result<()> {
     };
 
     tokio::spawn(jobs::worker(state.clone()));
+    tokio::spawn(runs::worker(state.clone()));
     tokio::spawn(artifacts::cleanup(state.clone()));
 
     let app = Router::new()
@@ -127,6 +130,9 @@ async fn main() -> anyhow::Result<()> {
         .route("/api/pty/:device/sessions/:id", post(pty::control))
         .route("/api/jobs", get(jobs::list).post(jobs::submit))
         .route("/api/jobs/:id/cancel", post(jobs::cancel))
+        .route("/api/runs", get(runs::list).post(runs::submit))
+        .route("/api/runs/:id", get(runs::detail))
+        .route("/api/runs/:id/cancel", post(runs::cancel))
         .route(
             "/api/terminal/:device/jobs",
             get(terminal::history).post(terminal::execute),

@@ -145,6 +145,10 @@ pub struct Db {
 }
 
 impl Db {
+    pub(crate) fn pool(&self) -> &PgPool {
+        &self.pool
+    }
+
     pub async fn connect(database_url: &str) -> Result<Self> {
         let pool = PgPoolOptions::new()
             .max_connections(10)
@@ -271,6 +275,39 @@ impl Db {
                ON terminal_jobs (user_id, device_id) WHERE status = 'running'"#,
             r#"CREATE INDEX IF NOT EXISTS terminal_jobs_history
                ON terminal_jobs (user_id, device_id, started_at DESC)"#,
+            r#"CREATE TABLE IF NOT EXISTS runs (
+                id TEXT PRIMARY KEY,
+                user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                provider TEXT NOT NULL,
+                target TEXT NOT NULL,
+                workflow TEXT NOT NULL,
+                revision TEXT NOT NULL,
+                idempotency_key TEXT NOT NULL,
+                request_hash TEXT NOT NULL,
+                correlation_id TEXT NOT NULL,
+                external_id TEXT,
+                status TEXT NOT NULL DEFAULT 'queued'
+                    CHECK (status IN ('queued', 'dispatching', 'running', 'cancelling', 'completed', 'failed', 'cancelled', 'unknown')),
+                lease_token TEXT,
+                lease_until TIMESTAMPTZ,
+                attempt SMALLINT NOT NULL DEFAULT 0,
+                cancel_requested BOOLEAN NOT NULL DEFAULT FALSE,
+                error TEXT,
+                created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+                finished_at TIMESTAMPTZ,
+                UNIQUE (user_id, idempotency_key)
+            )"#,
+            r#"CREATE INDEX IF NOT EXISTS runs_owner ON runs (user_id, created_at DESC)"#,
+            r#"CREATE INDEX IF NOT EXISTS runs_active ON runs (status, lease_until)
+               WHERE status IN ('queued', 'dispatching', 'running', 'cancelling')"#,
+            r#"CREATE TABLE IF NOT EXISTS run_events (
+                id BIGSERIAL PRIMARY KEY,
+                run_id TEXT NOT NULL REFERENCES runs(id) ON DELETE CASCADE,
+                status TEXT NOT NULL,
+                detail TEXT NOT NULL DEFAULT '',
+                created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+            )"#,
+            r#"CREATE INDEX IF NOT EXISTS run_events_run ON run_events (run_id, id)"#,
             r#"CREATE TABLE IF NOT EXISTS audit_logs (
                 id BIGSERIAL PRIMARY KEY,
                 user_id TEXT NOT NULL,
