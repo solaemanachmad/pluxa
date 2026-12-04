@@ -1,0 +1,25 @@
+name: Pluxa Smoke Fixture
+
+on:
+  workflow_dispatch:
+    inputs:
+      pluxa_correlation:
+        description: Correlation ID from Pluxa Hub
+        required: false
+        default: manual
+
+run-name: "Pluxa Smoke (${{ inputs.pluxa_correlation || 'manual' }})"
+
+jobs:
+  fixture:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Emit fixture output
+        run: |
+          mkdir -p fixture
+          printf 'pluxa-smoke:%s\n' "${{ inputs.pluxa_correlation || 'manual' }}" > fixture/result.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: pluxa-smoke-fixture
+          path: fixture/result.txt
+          retention-days: 1

@@ -131,7 +131,9 @@ async fn main() -> anyhow::Result<()> {
         .route("/api/jobs", get(jobs::list).post(jobs::submit))
         .route("/api/jobs/:id/cancel", post(jobs::cancel))
         .route("/api/runs", get(runs::list).post(runs::submit))
+        .route("/api/runs/providers", get(runs::providers))
         .route("/api/runs/:id", get(runs::detail))
+        .route("/api/runs/:id/artifacts", get(runs::artifacts))
         .route("/api/runs/:id/cancel", post(runs::cancel))
         .route(
             "/api/terminal/:device/jobs",

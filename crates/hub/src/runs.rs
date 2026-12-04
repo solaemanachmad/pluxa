@@ -23,6 +23,7 @@ type Response = (StatusCode, Json<Value>);
 pub struct Run {
     pub id: String,
     #[serde(skip)]
+    #[allow(dead_code)]
     pub user_id: String,
     pub provider: String,
     pub target: String,
@@ -293,6 +294,56 @@ pub async fn cancel(
             (StatusCode::OK, Json(json!({ "id": id, "status": status })))
         }
         None => error(StatusCode::NOT_FOUND, "No cancellable run found."),
+    }
+}
+
+pub async fn providers(State(state): State<AppState>, headers: HeaderMap) -> Response {
+    if principal(&state, &headers).await.is_none() {
+        return error(StatusCode::UNAUTHORIZED, "Sign in to view providers.");
+    }
+    let list = match GitHub::from_env() {
+        Some(gh) => vec![json!({
+            "name": gh.name(),
+            "enabled": true,
+            "capabilities": gh.capabilities(),
+        })],
+        None => vec![json!({
+            "name": "github",
+            "enabled": false,
+        })],
+    };
+    (StatusCode::OK, Json(json!({ "providers": list })))
+}
+
+pub async fn artifacts(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+) -> Response {
+    let Some(user) = principal(&state, &headers).await else {
+        return error(StatusCode::UNAUTHORIZED, "Sign in to view run artifacts.");
+    };
+    let Ok(Some(row)) = query("SELECT * FROM runs WHERE id = $1 AND user_id = $2")
+        .bind(&id)
+        .bind(&user)
+        .fetch_optional(state.db.pool())
+        .await
+    else {
+        return error(StatusCode::NOT_FOUND, "Run not found.");
+    };
+    let run = Run::from_row(row);
+    let Some(ext_id) = run.external_id.as_deref() else {
+        return (StatusCode::OK, Json(json!({ "artifacts": [] })));
+    };
+    let Some(gh) = GitHub::from_env() else {
+        return error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "GitHub Actions provider is not configured.",
+        );
+    };
+    match gh.artifacts(&run.target, ext_id).await {
+        Ok(items) => (StatusCode::OK, Json(json!({ "artifacts": items }))),
+        Err(err) => error(StatusCode::BAD_GATEWAY, &err.to_string()),
     }
 }
 
