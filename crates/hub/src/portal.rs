@@ -810,7 +810,7 @@ pub async fn list_extensions(
     State(state): State<AppState>,
     headers: HeaderMap,
 ) -> impl IntoResponse {
-    let Some(_p) = auth::resolve_principal(&headers, &state.db, &state.config.master_token).await
+    let Some(principal) = auth::resolve_principal(&headers, &state.db, &state.config.master_token).await
     else {
         return (
             StatusCode::UNAUTHORIZED,
@@ -829,7 +829,7 @@ pub async fn list_extensions(
     };
 
     let mut out = Vec::with_capacity(rows.len());
-    for r in rows {
+    for r in rows.into_iter().filter(|r| ext::visible_to(&r.slug, principal.is_admin())) {
         let online = ext::check_health(&r).await;
         let tool_count = if r.enabled && online {
             ext::list_remote_tools(&r).await.map(|t| t.len()).unwrap_or(0)

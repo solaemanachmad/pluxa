@@ -168,7 +168,7 @@ pub async fn mcp_handler(
 
             // Federate tools from enabled Pluxa Extensions (`<slug>-<tool>`)
             if let Ok(exts) = state.db.list_extensions().await {
-                for e in exts.into_iter().filter(|e| e.enabled) {
+                for e in exts.into_iter().filter(|e| e.enabled && ext::visible_to(&e.slug, principal.is_admin())) {
                     if let Ok(remote_tools) = ext::list_remote_tools(&e).await {
                         for t in remote_tools {
                             if seen.insert(t.name.clone()) {
@@ -381,6 +381,9 @@ async fn dispatch_tool(
                 .or_else(|| tool_name.split_once('-'));
             if let Some((slug, suffix)) = ext_split {
                 if let Some(ext_row) = state.db.get_extension_by_slug(slug).await {
+                    if !ext::visible_to(&ext_row.slug, principal.is_admin()) {
+                        return ToolResult::error("Extension requires administrator access.");
+                    }
                     if !ext_row.enabled {
                         return ToolResult::error(format!(
                             "Extension '{}' is currently disabled in Pluxa.",

@@ -5,6 +5,11 @@ use reqwest::Client;
 use serde_json::{json, Value};
 use std::time::Duration;
 
+/// Research connections can expose private notebook metadata.
+pub fn visible_to(slug: &str, is_admin: bool) -> bool {
+    slug != "kaggle" || is_admin
+}
+
 fn build_client(timeout_secs: u64) -> Client {
     Client::builder()
         .timeout(Duration::from_secs(timeout_secs))
