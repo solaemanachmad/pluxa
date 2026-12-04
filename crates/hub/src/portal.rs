@@ -656,8 +656,40 @@ pub async fn request_pair(
         "ok": true,
         "code": session.code,
         "claim_secret": session.claim_secret,
-        "approve_url": format!("{}/", state.config.public_url),
+        "approve_url": format!("{}/console#pair={}", state.config.public_url, session.code),
     }))
+}
+
+/// Returns the pending device details to a signed-in user who has the pairing code.
+pub async fn preview_pair(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(req): Json<ApproveRequest>,
+) -> impl IntoResponse {
+    if auth::resolve_principal(&headers, &state.db, &state.config.master_token)
+        .await
+        .is_none()
+    {
+        return (
+            StatusCode::UNAUTHORIZED,
+            Json(json!({ "ok": false, "error": "Unauthorized" })),
+        );
+    }
+    match state.pairs.preview_code(&req.code).await {
+        Some(session) => (
+            StatusCode::OK,
+            Json(json!({
+                "ok": true,
+                "device_id": session.device_id,
+                "os": session.os,
+                "mode": session.mode,
+            })),
+        ),
+        None => (
+            StatusCode::NOT_FOUND,
+            Json(json!({ "ok": false, "error": "Pairing code expired, was already approved, or was not found." })),
+        ),
+    }
 }
 
 /// Polled by a PC Agent waiting for user approval (`GET /api/pair/poll/:code`).
@@ -978,7 +1010,7 @@ pub async fn audit_logs(State(state): State<AppState>, headers: HeaderMap) -> im
 
     match state
         .db
-        .list_audit_logs(&principal.user_id, principal.is_admin())
+        .list_audit_logs(&principal.user_id, principal.is_super_admin())
         .await
     {
         Ok(logs) => (StatusCode::OK, Json(json!({ "ok": true, "logs": logs }))),

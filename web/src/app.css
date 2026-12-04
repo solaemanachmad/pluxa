@@ -1489,92 +1489,9 @@ html, body {
   width: min(280px, 52vw);
 }
 
-.fleet-filters {
-  display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: 8px;
-  padding: 0 20px 16px;
-  border-bottom: 1px solid var(--border);
-}
-
-.fleet-filter {
-  display: grid;
-  justify-items: start;
-  gap: 5px;
-  padding: 10px 12px;
-  color: var(--text-secondary);
-  background: var(--bg-subtle);
-  border: 1px solid var(--border);
-  border-radius: 10px;
-  text-align: start;
-  font: inherit;
-  font-size: 12px;
-  cursor: pointer;
-}
-
-.fleet-filter strong {
-  color: var(--text);
-  font-size: 21px;
-  line-height: 1.1;
-  font-variant-numeric: tabular-nums;
-}
-
-.fleet-filter:hover,
-.fleet-filter.active {
-  border-color: color-mix(in srgb, var(--logo-accent) 58%, var(--border));
-  background: color-mix(in srgb, var(--logo-accent) 9%, var(--surface));
-}
-
-.fleet-card :is(.fleet-filter, .machine-item):focus-visible {
+.fleet-card .machine-item:focus-visible {
   outline: 2px solid var(--logo-accent);
   outline-offset: -2px;
-}
-
-.integrations-page {
-  display: grid;
-  gap: 16px;
-  max-width: 1040px;
-  margin-inline: auto;
-}
-
-.integration-grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(min(100%, 230px), 1fr));
-  gap: 12px;
-}
-
-.integration-card {
-  display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-  gap: 10px;
-  padding: 18px;
-}
-
-.integration-card h2 {
-  margin: 0;
-  font-size: 16px;
-}
-
-.integration-card p {
-  flex: 1;
-  margin: 0;
-  color: var(--text-secondary);
-  font-size: 13px;
-}
-
-.integration-card a {
-  color: var(--logo-accent);
-  font-size: 12px;
-  font-weight: 600;
-  text-underline-offset: 3px;
-}
-
-.integration-links {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 10px;
 }
 
 /* Unified Machine Table */
@@ -2047,9 +1964,6 @@ html, body {
   .machine-item {
     grid-template-columns: 1fr auto;
   }
-  .fleet-filters {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
   .m-col-meta {
     grid-row: 2;
     grid-column: 1 / -1;
@@ -2436,3 +2350,43 @@ html, body {
   .console-header-actions { gap: 8px; }
   .mobile-bar button { flex: 1; min-width: 0; padding-inline: 2px; }
 }
+
+.console-header {
+  min-height: 65px;
+  height: auto;
+  padding: 10px clamp(14px, 3vw, 24px);
+}
+.console-header .console-header-actions > .hdr-icon,
+.console-header .console-header-actions > .console-secondary-action {
+  min-width: 44px;
+  min-height: 44px;
+  justify-content: center;
+}
+.fleet-toolbar {
+  border-bottom: 1px solid var(--border);
+  padding-bottom: 16px;
+}
+.fleet-tools {
+  flex-wrap: wrap;
+}
+.fleet-refresh {
+  min-width: 40px;
+  min-height: 40px;
+  justify-content: center;
+}
+.fleet-status { max-width: 100%; }
+.pair-review { display: grid; gap: 14px; }
+.pair-review strong, .pair-review span { display: block; }
+.pair-review span { color: var(--text-secondary); margin-top: 4px; }
+.pair-review label { display: flex; align-items: baseline; gap: 8px; }
+.pair-code-form { display: flex; flex-wrap: wrap; gap: 8px; }
+.pair-code-form input { flex: 1 1 180px; }
+@media (max-width: 540px) {
+  .fleet-tools { width: 100%; gap: 8px; }
+  .fleet-search { flex: 1 1 100%; width: 100%; }
+  .fleet-status { flex: 1; }
+  .console-header h1 { overflow-wrap: anywhere; }
+}
+
+#pairing-review { scroll-margin-top: 84px; }
+.pair-instruction { color: var(--text-secondary); font-size: 13px; margin: 12px 0 0; }

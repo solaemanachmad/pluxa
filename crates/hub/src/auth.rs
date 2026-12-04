@@ -41,7 +41,11 @@ pub struct AuthPrincipal {
 
 impl AuthPrincipal {
     pub fn is_admin(&self) -> bool {
-        self.role == "admin"
+        self.role == "admin" || self.is_super_admin()
+    }
+
+    pub fn is_super_admin(&self) -> bool {
+        self.role == "super_admin"
     }
 }
 
@@ -84,6 +88,16 @@ impl PairStore {
         };
         map.insert(code, session.clone());
         session
+    }
+
+    pub async fn preview_code(&self, code: &str) -> Option<PairSession> {
+        let key = code.trim().to_uppercase();
+        self.sessions
+            .read()
+            .await
+            .get(&key)
+            .filter(|session| !session.approved && session.expires_at > Utc::now())
+            .cloned()
     }
 
     pub async fn approve_code(
@@ -212,7 +226,7 @@ async fn resolve_session(
             user_id: "system".to_string(),
             email: "admin@pluxa.tech".to_string(),
             username: "admin".to_string(),
-            role: "admin".to_string(),
+            role: "super_admin".to_string(),
             totp_enabled: false,
         });
     }
@@ -226,11 +240,20 @@ pub fn principal_from_user(u: User) -> AuthPrincipal {
     } else {
         u.username
     };
+    let role = if u.role == "admin"
+        && u.email_verified
+        && std::env::var("PLUXA_SUPER_ADMIN_EMAIL")
+            .is_ok_and(|email| u.email.eq_ignore_ascii_case(email.trim()))
+    {
+        "super_admin".to_string()
+    } else {
+        u.role
+    };
     AuthPrincipal {
         user_id: u.id,
         email: u.email,
         username: uname,
-        role: u.role,
+        role,
         totp_enabled: u.totp_enabled,
     }
 }

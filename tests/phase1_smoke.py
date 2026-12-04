@@ -106,8 +106,12 @@ with tempfile.TemporaryDirectory() as folder:
                 '--workspace', str(workspace), '--mode', 'workspace'], stdout=stream, stderr=stream)
         wait_for_status(lambda: re.search(r'PLX-[A-F0-9]{12}', log.read_text()))
         code = re.search(r'PLX-[A-F0-9]{12}', log.read_text()).group()
+        request('/api/pair/preview', {'code':code}, status=401)
+        preview, _ = request('/api/pair/preview', {'code':code}, token)
+        assert preview == {'ok': True, 'device_id': 'phase1-agent', 'os': 'linux', 'mode': 'workspace'}
         request('/api/pair/approve', {'code':code}, status=401)
         request('/api/pair/approve', {'code':code}, token)
+        request('/api/pair/preview', {'code':code}, token, status=404)
         request('/api/pair/poll/' + code, status=404)
         wait_for_status(lambda: request('/api/status', token=token)[0]['online_devices'])
         args = {'device':'phase1-agent','path':'qa.txt'}

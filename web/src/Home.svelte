@@ -35,7 +35,7 @@
       <div class="landing-actions">
         <ThemeToggle {theme} onclick={toggleTheme} />
         {#if authenticated}<AccountMenu user={currentUser} {onSignOut} />{/if}
-        <button class="btn btn-primary" onclick={openConsole}>{authenticated ? 'Open Console' : 'Sign in'}</button>
+
       </div>
     </div>
   </header>
@@ -95,19 +95,14 @@
     </section>
   </main>
 
-  <footer class="landing-footer">
-    <div class="landing-width">
-      <a href="/" class="landing-brand" aria-label="Pluxa home"><PluxaLogo size={21} /> <span>Pluxa</span></a>
-      <button class="btn" onclick={openConsole}>Console</button>
-    </div>
-  </footer>
+
 </div>
 
 <style>
   .landing { min-height: 100dvh; background: var(--bg); color: var(--text); }
   .landing-width { width: min(100% - clamp(32px, 9vw, 120px), 1160px); margin-inline: auto; }
   .landing-header { border-bottom: 1px solid var(--border); }
-  .landing-bar, .landing-footer > div {
+  .landing-bar {
     display: flex; align-items: center; justify-content: space-between; gap: 16px; min-height: 72px;
   }
   .landing-brand { display: inline-flex; align-items: center; gap: 10px; font-weight: 700; color: var(--text); text-decoration: none; }
@@ -143,7 +138,6 @@
   .landing-grid > * { padding: 18px; background: var(--surface); border: 1px solid var(--border); border-radius: 14px; }
   .landing-grid h3 { margin: 0 0 8px; font-size: 1rem; }
   .landing-grid p { margin: 0; color: var(--text-secondary); line-height: 1.55; }
-  .landing-footer { border-top: 1px solid var(--border); }
   @media (max-width: 850px) {
     .landing-hero { grid-template-columns: 1fr; }
     .landing-flow { width: min(100%, 520px); }

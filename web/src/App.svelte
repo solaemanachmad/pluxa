@@ -29,8 +29,13 @@
   }
 
   function navigate(path) {
-    if (window.location.pathname !== path) {
-      window.history.pushState({}, '', path);
+    const pair = new URLSearchParams(window.location.hash.slice(1)).get('pair') ??
+      new URLSearchParams(window.location.search).get('pair');
+    const preservePair = /^PLX-[A-F0-9]{12}$/i.test(pair ?? '') &&
+      ['/console', '/login', '/signup', '/forgot'].includes(path);
+    const target = preservePair ? `${path}#pair=${encodeURIComponent(pair)}` : path;
+    if (window.location.pathname + window.location.search + window.location.hash !== target) {
+      window.history.pushState({}, '', target);
     }
     route = path;
   }
@@ -83,7 +88,8 @@
     devices = [];
     pairedDevices = [];
     localStorage.removeItem('pluxa_session');
-    navigate('/login');
+    window.history.replaceState({}, '', '/login');
+    route = '/login';
     if (token) {
       try {
         await fetch('/api/auth/logout', {

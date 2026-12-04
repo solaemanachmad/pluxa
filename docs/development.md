@@ -32,3 +32,10 @@ Before promotion, validate the same commit in development. Confirm the homepage 
 New extensions default to administrator-only. Existing integrations retain their configured visibility. Use the registered tool names returned by MCP discovery. Simple slugs keep names such as `kaggle-status`. Hyphenated slugs use a double underscore separator, such as `research-lab__run-status`, so the Hub can distinguish the extension slug from the tool name.
 
 Production promotion also requires a reviewed deployment workflow for the target environment, scoped MCP client grants, and a complete job lifecycle for each advertised workflow. Record the deployed SHA and rollback image before switching services.
+
+
+## Account administration and pairing
+
+Set `PLUXA_SUPER_ADMIN_EMAIL` to an existing verified administrator email to grant platform-wide audit visibility. The user remains an administrator in PostgreSQL and inherits the super-admin capability only on Hubs configured with this value. Operator and MCP credentials keep the same device ownership rules.
+
+For public registration, configure `PLUXA_SIGNUP=true`, `PLUXA_SIGNUP_REQUIRE_EMAIL=true`, a development-specific `RESEND_API_KEY`, and a verified `MAIL_FROM`. Remove any development proxy block on the registration route only after a verification email has been delivered successfully. Keep the existing development database.

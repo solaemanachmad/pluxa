@@ -1,7 +1,7 @@
 <script>
   import ThemeToggle from './ThemeToggle.svelte';
   import AccountMenu from './AccountMenu.svelte';
-  import { onMount } from 'svelte';
+  import { onMount, tick } from 'svelte';
   import InteractiveTerminal from './InteractiveTerminal.svelte';
   import Artifacts from './Artifacts.svelte';
   import RemoteClipboard from './RemoteClipboard.svelte';
@@ -110,6 +110,9 @@
   let showEnrollOptions = $state(false);
   let pairCode = $state('');
   let pairNotice = $state('');
+  let pairPreview = $state(null);
+  let pairConfirmed = $state(false);
+  let pairBusy = $state(false);
   let builderName = $state('');
   let builderMode = $state('workspace');
   let builderDir = $state('');
@@ -205,23 +208,6 @@
   });
   let machineQuery = $state('');
   let machineFilter = $state('all');
-  const machineStates = [
-    { id: 'all', label: 'All machines' },
-    { id: 'online', label: 'Online' },
-    { id: 'pending', label: 'Waiting for agent' },
-    { id: 'offline', label: 'Offline' }
-  ];
-
-  function machineState(machine) {
-    if (machine.online) return 'online';
-    return machine.awaitingConnection ? 'pending' : 'offline';
-  }
-
-  let machineCounts = $derived.by(() => {
-    const counts = { all: allMachines.length, online: 0, pending: 0, offline: 0 };
-    for (const machine of allMachines) counts[machineState(machine)] += 1;
-    return counts;
-  });
   let visibleMachines = $derived.by(() => {
     const query = machineQuery.trim().toLowerCase();
     return allMachines.filter(machine =>
@@ -230,6 +216,11 @@
         .some(value => value?.toLowerCase().includes(query)))
     );
   });
+
+  function machineState(machine) {
+    if (machine.online) return 'online';
+    return machine.awaitingConnection ? 'pending' : 'offline';
+  }
 
   let selectedMachine = $derived(allMachines.find(machine => machine.device_id === selectedDeviceId));
   let selectedDevice = $derived(selectedMachine?.raw ?? selectedMachine);
@@ -293,7 +284,7 @@
     files: 'Files',
     enroll: 'Enroll Machine',
     extensions: 'Modules',
-    console: 'Console',
+    console: 'MCP diagnostics',
     audit: 'Activity',
     account: 'Account'
   };
@@ -453,12 +444,14 @@
     document.addEventListener('fullscreenchange', onFsChange);
     fetchAuditLogs();
     fetchExtensions();
-    const pairParam = new URLSearchParams(window.location.search).get('pair');
+    const pairParam = new URLSearchParams(window.location.hash.slice(1)).get('pair') ??
+      new URLSearchParams(window.location.search).get('pair');
     if (pairParam) {
       activeTab = 'enroll';
       pairCode = pairParam.trim().toUpperCase();
-      pairNotice = `Ready to approve ${pairCode}. Click Approve below.`;
       window.history.replaceState({}, '', '/console');
+      previewPairing();
+      tick().then(() => document.getElementById('pairing-review')?.scrollIntoView({ block: 'start' }));
     }
   });
 
@@ -1099,24 +1092,55 @@
     }
   }
 
-  async function approveDevice(codeOverride) {
-    const code = (codeOverride || pairCode).trim();
-    if (!code) {
-      pairNotice = 'Enter a PLX-XXXXXXXXXXXX pairing code.';
+  async function previewPairing(event) {
+    event?.preventDefault();
+    const code = pairCode.trim().toUpperCase();
+    if (pairBusy || !/^PLX-[A-F0-9]{12}$/.test(code)) {
+      if (!pairBusy) pairNotice = 'Enter a valid pairing code.';
       return;
     }
-    const r = await fetch('/api/pair/approve', {
-      method: 'POST',
-      headers: { 'content-type': 'application/json', Authorization: `Bearer ${sessionToken}` },
-      body: JSON.stringify({ code })
-    });
-    const j = await r.json();
-    if (r.ok && j.ok) {
-      pairNotice = `Pairing approved for ${j.device_id}. Keep the agent running until it appears online in Machines.`;
+    pairBusy = true;
+    pairPreview = null;
+    pairConfirmed = false;
+    pairNotice = '';
+    try {
+      const response = await fetch('/api/pair/preview', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', Authorization: `Bearer ${sessionToken}` },
+        body: JSON.stringify({ code })
+      });
+      const data = await response.json();
+      if (!response.ok || !data.ok) throw new Error(data.error || 'Could not find the device.');
+      pairPreview = { ...data, code };
+    } catch (error) {
+      pairNotice = error.message;
+    } finally {
+      pairBusy = false;
+    }
+  }
+
+  async function approveDevice(event) {
+    event.preventDefault();
+    if (!pairConfirmed || !pairPreview || pairBusy) return;
+    pairBusy = true;
+    pairNotice = '';
+    try {
+      const response = await fetch('/api/pair/approve', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', Authorization: `Bearer ${sessionToken}` },
+        body: JSON.stringify({ code: pairPreview.code })
+      });
+      const data = await response.json();
+      if (!response.ok || !data.ok) throw new Error(data.error || 'Could not approve pairing.');
+      pairNotice = `Pairing approved for ${data.device_id}. Keep its agent running until it connects.`;
       pairCode = '';
+      pairPreview = null;
+      pairConfirmed = false;
       await refreshStatus();
-    } else {
-      pairNotice = j.error || 'Failed to approve code.';
+    } catch (error) {
+      pairNotice = error.message;
+    } finally {
+      pairBusy = false;
     }
   }
 
@@ -1572,12 +1596,6 @@
           </span>
         </button>
 
-        <button class="side-item" class:active={activeTab === 'console'} onclick={() => (activeTab = 'console')} title="Console">
-          <span class="side-item-left">
-            <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2"><polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/></svg>
-            {#if !sidebarCollapsed}<span>Console</span>{/if}
-          </span>
-        </button>
 
         <button class="side-item" class:active={activeTab === 'audit'} onclick={() => { activeTab = 'audit'; fetchAuditLogs(); }} title="Activity">
           <span class="side-item-left">
@@ -1663,9 +1681,8 @@
           <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/></svg>
         </button>
 
-        <button class="hdr-ctrl hdr-primary console-secondary-action" onclick={() => (activeTab = 'enroll')}>
+        <button class="hdr-ctrl hdr-primary console-secondary-action" onclick={() => (activeTab = 'enroll')} aria-label="Add device" title="Add device">
           <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2.5"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
-          <span>Add</span>
         </button>
         <ThemeToggle {theme} onclick={toggleTheme} />
         <AccountMenu user={currentUser}
@@ -1683,22 +1700,17 @@
             <div class="fleet-tools">
               <input class="input fleet-search" type="search" bind:value={machineQuery}
                      aria-label="Search machines" placeholder="Search devices…" />
-              <button class="btn btn-sm fleet-refresh" onclick={() => refreshStatus()} aria-label="Refresh devices">
+              <select class="select fleet-status" bind:value={machineFilter} aria-label="Filter devices by status">
+                <option value="all">Any status</option>
+                <option value="online">Online</option>
+                <option value="pending">Waiting for agent</option>
+                <option value="offline">Offline</option>
+              </select>
+              <button class="btn btn-sm fleet-refresh" onclick={() => refreshStatus()} aria-label="Refresh devices" title="Refresh devices">
                 <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg>
-                Refresh
               </button>
             </div>
           </div>
-          <div class="fleet-filters" role="group" aria-label="Filter devices by status">
-            {#each machineStates as state (state.id)}
-              <button class="fleet-filter" class:active={machineFilter === state.id}
-                      aria-pressed={machineFilter === state.id} onclick={() => machineFilter = state.id}>
-                <span>{state.label}</span>
-                <strong>{machineCounts[state.id]}</strong>
-              </button>
-            {/each}
-          </div>
-
           {#if allMachines.length === 0}
             <div class="empty-state">
               <svg viewBox="0 0 24 24" width="28" height="28" fill="none" stroke="var(--text-muted)" stroke-width="1.6"><rect x="2" y="3" width="20" height="14" rx="2"/><line x1="8" y1="21" x2="16" y2="21"/><line x1="12" y1="17" x2="12" y2="21"/></svg>
@@ -2375,6 +2387,7 @@
                 </button>
               </div>
 
+              <p class="pair-instruction">After starting the agent, open the approval link shown in its terminal.</p>
               <div style="margin-top:12px">
                 <button class="options-toggle" type="button" onclick={() => (showEnrollOptions = !showEnrollOptions)}>
                   <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" style={showEnrollOptions ? 'transform:rotate(90deg);transition:transform 0.14s' : 'transition:transform 0.14s'}><polyline points="9 18 15 12 9 6"/></svg>
@@ -2403,7 +2416,7 @@
             </div>
           </div>
 
-          <div class="card">
+          <div class="card" id="pairing-review">
             <div class="card-head">
               <div style="display:flex;align-items:center;gap:10px">
                 <span class="step-num">2</span>
@@ -2411,10 +2424,21 @@
               </div>
             </div>
             <div class="card-body">
-              <div style="display:flex;gap:8px">
-                <input class="input mono" type="text" bind:value={pairCode} placeholder="PLX-XXXXXXXXXXXX" />
-                <button class="btn btn-primary" onclick={() => approveDevice()}>Approve</button>
-              </div>
+              {#if pairPreview}
+                <form class="pair-review" onsubmit={approveDevice}>
+                  <div><strong>{pairPreview.device_id}</strong><span>{pairPreview.os} · {modeLabel(pairPreview.mode)}</span></div>
+                  <label><input type="checkbox" bind:checked={pairConfirmed} disabled={pairBusy} /> I recognize this device and approve its access mode.</label>
+                  <div class="header-actions">
+                    <button type="button" class="btn" disabled={pairBusy} onclick={() => { pairPreview = null; pairConfirmed = false; }}>Change code</button>
+                    <button class="btn btn-primary" disabled={!pairConfirmed || pairBusy}>Approve device</button>
+                  </div>
+                </form>
+              {:else}
+                <form class="pair-code-form" onsubmit={previewPairing}>
+                  <input class="input mono" bind:value={pairCode} placeholder="PLX-XXXXXXXXXXXX" aria-label="Pairing code" disabled={pairBusy} required />
+                  <button class="btn btn-primary" disabled={pairBusy}>Review device</button>
+                </form>
+              {/if}
               {#if pairNotice}
                 <p style="color:var(--emerald);font-size:12.5px;margin:10px 0 0">{pairNotice}</p>
               {/if}
@@ -2448,7 +2472,7 @@
             <section class="card integration-card">
               <h2>Kaggle</h2>
               <p>Read notebook run status and output metadata through the Kaggle extension.</p>
-              {#if currentUser?.role === 'admin' && !extensions.some(extension => extension.slug === 'kaggle')}
+              {#if ['admin', 'super_admin'].includes(currentUser?.role) && !extensions.some(extension => extension.slug === 'kaggle')}
                 <button class="btn btn-sm" disabled={showAddExt} onclick={() => {
                   newExtName = 'Kaggle Research';
                   newExtSlug = 'kaggle';
@@ -2469,6 +2493,7 @@
                 <span class="badge">{extensions.filter(e => e.enabled).length} active</span>
               </div>
               <div class="header-actions">
+                <button type="button" class="btn btn-sm" onclick={() => (activeTab = 'console')}>MCP diagnostics</button>
                 <button class="hdr-ctrl hdr-icon" onclick={fetchExtensions} disabled={extLoading} title="Refresh">
                   <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg>
                 </button>
@@ -2753,7 +2778,7 @@
               <div class="card-head">
                 <h2>Profile</h2>
                 <div class="header-actions">
-                  {#if currentUser?.role}<span class="badge emerald">{currentUser.role}</span>{/if}
+                  {#if currentUser?.role}<span class="badge emerald">{currentUser.role === 'super_admin' ? 'Super admin' : currentUser.role}</span>{/if}
                   <button type="button" class="btn btn-sm" onclick={onSignOut}>Sign out</button>
                 </div>
               </div>
@@ -2964,10 +2989,6 @@
   <button class:active={activeTab === 'enroll'} onclick={() => (activeTab = 'enroll')}>
     <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><line x1="12" y1="8" x2="12" y2="16"/><line x1="8" y1="12" x2="16" y2="12"/></svg>
     <span>Enroll</span>
-  </button>
-  <button class:active={activeTab === 'console'} onclick={() => (activeTab = 'console')}>
-    <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2"><polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/></svg>
-    <span>Console</span>
   </button>
   <button class:active={activeTab === 'audit'} onclick={() => { activeTab = 'audit'; fetchAuditLogs(); }}>
     <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/></svg>
