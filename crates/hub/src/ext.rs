@@ -1,15 +1,38 @@
 use crate::db::ExtensionRow;
 use anyhow::{anyhow, Result};
 use proto::{ToolResult, ToolSpec};
-use reqwest::Client;
+use reqwest::{Client, RequestBuilder};
 use serde_json::{json, Value};
 use std::time::Duration;
+use uuid::Uuid;
 
-fn build_client(timeout_secs: u64) -> Client {
+pub const PROTOCOL_VERSION: &str = "2025-03-26";
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Capabilities {
+    pub version: String,
+    pub tools: bool,
+    pub cancel: bool,
+}
+
+fn client(secs: u64) -> Client {
     Client::builder()
-        .timeout(Duration::from_secs(timeout_secs))
+        .timeout(Duration::from_secs(secs))
         .build()
         .unwrap_or_else(|_| Client::new())
+}
+
+fn post_mcp(client: &Client, ext: &ExtensionRow, body: &Value) -> RequestBuilder {
+    let mut req = client
+        .post(ext.endpoint.trim())
+        .header("content-type", "application/json")
+        .header("accept", "application/json, text/event-stream")
+        .header("mcp-protocol-version", PROTOCOL_VERSION)
+        .json(body);
+    if !ext.token.trim().is_empty() {
+        req = req.bearer_auth(ext.token.trim());
+    }
+    req
 }
 
 /// Pings an extension's health URL (or endpoint) with a short timeout.
@@ -22,40 +45,104 @@ pub async fn check_health(ext: &ExtensionRow) -> bool {
     if target.is_empty() {
         return false;
     }
-    let client = build_client(2);
-    let mut req = client.get(target);
+    let mut req = client(2).get(target);
     if !ext.token.trim().is_empty() {
         req = req.bearer_auth(ext.token.trim());
     }
-    match req.send().await {
-        Ok(resp) => resp.status().is_success() || resp.status().as_u16() == 405,
-        Err(_) => false,
+    let Ok(resp) = req.send().await else {
+        return false;
+    };
+    if !(resp.status().is_success() || resp.status().as_u16() == 405) {
+        return false;
     }
+    if let Ok(body) = resp.json::<Value>().await {
+        if body.get("ok").and_then(Value::as_bool) == Some(false) {
+            return false;
+        }
+        if matches!(
+            body.get("status").and_then(Value::as_str),
+            Some("down" | "unhealthy" | "error")
+        ) {
+            return false;
+        }
+    }
+    true
+}
+
+/// Negotiates MCP protocol version and discovers extension capabilities via `initialize`.
+pub async fn discover(ext: &ExtensionRow) -> Result<Capabilities> {
+    let body = json!({
+        "jsonrpc": "2.0",
+        "id": Uuid::new_v4().to_string(),
+        "method": "initialize",
+        "params": {
+            "protocolVersion": PROTOCOL_VERSION,
+            "capabilities": {},
+            "clientInfo": {
+                "name": "pluxa-hub",
+                "version": env!("CARGO_PKG_VERSION"),
+            }
+        }
+    });
+    let resp = post_mcp(&client(4), ext, &body).send().await?;
+    if !resp.status().is_success() {
+        return Err(anyhow!(
+            "Extension '{}' initialize returned HTTP {}",
+            ext.slug,
+            resp.status()
+        ));
+    }
+    let payload: Value = resp.json().await?;
+    if let Some(err) = payload.get("error") {
+        let code = err.get("code").and_then(Value::as_i64).unwrap_or_default();
+        if code == -32601 {
+            return Ok(Capabilities {
+                version: PROTOCOL_VERSION.to_string(),
+                tools: true,
+                cancel: false,
+            });
+        }
+        let msg = err
+            .get("message")
+            .and_then(Value::as_str)
+            .unwrap_or("Initialize failed");
+        return Err(anyhow!("Extension '{}' [{}]: {}", ext.slug, code, msg));
+    }
+    let result = payload.get("result").cloned().unwrap_or_else(|| json!({}));
+    let version = result
+        .get("protocolVersion")
+        .and_then(Value::as_str)
+        .unwrap_or(PROTOCOL_VERSION)
+        .to_string();
+    let caps = result.get("capabilities");
+    let tools = caps.and_then(|c| c.get("tools")).is_some();
+    let cancel = caps
+        .and_then(|c| c.get("experimental"))
+        .and_then(|e| e.get("cancellation"))
+        .is_some()
+        || caps.and_then(|c| c.get("cancellation")).is_some();
+    Ok(Capabilities {
+        version,
+        tools,
+        cancel,
+    })
 }
 
 /// Fetches tools from an external Streamable HTTP MCP extension and exposes clean kebab-case names (`<slug>-<tool>`).
 pub async fn list_remote_tools(ext: &ExtensionRow) -> Result<Vec<ToolSpec>> {
-    let client = build_client(6);
     let body = json!({
         "jsonrpc": "2.0",
         "id": 1,
         "method": "tools/list",
         "params": {}
     });
-
-    let mut req = client
-        .post(ext.endpoint.trim())
-        .header("content-type", "application/json")
-        .header("accept", "application/json, text/event-stream")
-        .json(&body);
-
-    if !ext.token.trim().is_empty() {
-        req = req.bearer_auth(ext.token.trim());
-    }
-
-    let resp = req.send().await?;
+    let resp = post_mcp(&client(6), ext, &body).send().await?;
     if !resp.status().is_success() {
-        return Err(anyhow!("Extension '{}' returned HTTP {}", ext.slug, resp.status()));
+        return Err(anyhow!(
+            "Extension '{}' returned HTTP {}",
+            ext.slug,
+            resp.status()
+        ));
     }
 
     let payload: Value = resp.json().await?;
@@ -92,22 +179,13 @@ pub async fn list_remote_tools(ext: &ExtensionRow) -> Result<Vec<ToolSpec>> {
 
 /// Resolves a clean kebab-case suffix back to the remote extension's native tool name (e.g. `search-papers` -> `search_papers`).
 async fn resolve_remote_tool_name(ext: &ExtensionRow, suffix: &str) -> String {
-    let client = build_client(4);
     let body = json!({
         "jsonrpc": "2.0",
         "id": 1,
         "method": "tools/list",
         "params": {}
     });
-    let mut req = client
-        .post(ext.endpoint.trim())
-        .header("content-type", "application/json")
-        .header("accept", "application/json, text/event-stream")
-        .json(&body);
-    if !ext.token.trim().is_empty() {
-        req = req.bearer_auth(ext.token.trim());
-    }
-    if let Ok(resp) = req.send().await {
+    if let Ok(resp) = post_mcp(&client(4), ext, &body).send().await {
         if let Ok(payload) = resp.json::<Value>().await {
             if let Some(list) = payload
                 .get("result")
@@ -127,17 +205,38 @@ async fn resolve_remote_tool_name(ext: &ExtensionRow, suffix: &str) -> String {
     suffix.replace('-', "_")
 }
 
-/// Forwards a `tools/call` invocation to a registered external MCP extension.
+async fn notify_cancel(ext: &ExtensionRow, request_id: &str, reason: &str) {
+    let body = json!({
+        "jsonrpc": "2.0",
+        "method": "notifications/cancelled",
+        "params": {
+            "requestId": request_id,
+            "reason": reason,
+        }
+    });
+    let _ = post_mcp(&client(2), ext, &body).send().await;
+}
+
+/// Forwards a `tools/call` invocation to a registered external MCP extension with timeout cancellation.
 pub async fn call_remote_tool(
     ext: &ExtensionRow,
     tool_suffix: &str,
     args: Value,
 ) -> Result<ToolResult> {
+    call_with_timeout(ext, tool_suffix, args, Duration::from_secs(30)).await
+}
+
+pub async fn call_with_timeout(
+    ext: &ExtensionRow,
+    tool_suffix: &str,
+    args: Value,
+    timeout: Duration,
+) -> Result<ToolResult> {
     let raw_tool = resolve_remote_tool_name(ext, tool_suffix).await;
-    let client = build_client(30);
+    let req_id = Uuid::new_v4().to_string();
     let body = json!({
         "jsonrpc": "2.0",
-        "id": 1,
+        "id": req_id,
         "method": "tools/call",
         "params": {
             "name": raw_tool,
@@ -145,17 +244,19 @@ pub async fn call_remote_tool(
         }
     });
 
-    let mut req = client
-        .post(ext.endpoint.trim())
-        .header("content-type", "application/json")
-        .header("accept", "application/json, text/event-stream")
-        .json(&body);
+    let http = client(timeout.as_secs().max(1) + 2);
+    let resp = match tokio::time::timeout(timeout, post_mcp(&http, ext, &body).send()).await {
+        Ok(res) => res?,
+        Err(_) => {
+            notify_cancel(ext, &req_id, "timeout").await;
+            return Err(anyhow!(
+                "Extension '{}' timed out after {}s (cancellation sent)",
+                ext.slug,
+                timeout.as_secs()
+            ));
+        }
+    };
 
-    if !ext.token.trim().is_empty() {
-        req = req.bearer_auth(ext.token.trim());
-    }
-
-    let resp = req.send().await?;
     if !resp.status().is_success() {
         return Err(anyhow!(
             "Extension '{}' returned HTTP {}",
@@ -166,11 +267,16 @@ pub async fn call_remote_tool(
 
     let payload: Value = resp.json().await?;
     if let Some(err) = payload.get("error") {
+        let code = err.get("code").and_then(Value::as_i64);
         let msg = err
             .get("message")
             .and_then(|v| v.as_str())
             .unwrap_or("Remote extension error");
-        return Ok(ToolResult::error(msg));
+        let text = match code {
+            Some(c) => format!("[{c}] {msg}"),
+            None => msg.to_string(),
+        };
+        return Ok(ToolResult::error(text));
     }
 
     let result = payload.get("result").cloned().unwrap_or_else(|| json!({}));
@@ -181,4 +287,128 @@ pub async fn call_remote_tool(
     Ok(ToolResult::text(
         serde_json::to_string_pretty(&result).unwrap_or_else(|_| "{}".to_string()),
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::{extract::State, http::HeaderMap, routing::post, Json, Router};
+    use std::sync::{Arc, Mutex};
+    use tokio::net::TcpListener;
+
+    #[derive(Default)]
+    struct MockState {
+        cancelled: Mutex<Vec<String>>,
+        versions: Mutex<Vec<String>>,
+    }
+
+    async fn mock_mcp(
+        State(state): State<Arc<MockState>>,
+        headers: HeaderMap,
+        Json(body): Json<Value>,
+    ) -> Json<Value> {
+        if let Some(v) = headers
+            .get("mcp-protocol-version")
+            .and_then(|v| v.to_str().ok())
+        {
+            state.versions.lock().unwrap().push(v.to_string());
+        }
+        let id = body.get("id").cloned().unwrap_or(Value::Null);
+        match body.get("method").and_then(Value::as_str).unwrap_or("") {
+            "initialize" => Json(json!({
+                "jsonrpc": "2.0",
+                "id": id,
+                "result": {
+                    "protocolVersion": PROTOCOL_VERSION,
+                    "capabilities": { "tools": {}, "cancellation": {} }
+                }
+            })),
+            "tools/list" => Json(json!({
+                "jsonrpc": "2.0",
+                "id": id,
+                "result": {
+                    "tools": [
+                        { "name": "slow_task", "description": "Slow", "inputSchema": { "type": "object" } },
+                        { "name": "fail_task", "description": "Fail", "inputSchema": { "type": "object" } }
+                    ]
+                }
+            })),
+            "tools/call" => {
+                let name = body["params"]["name"].as_str().unwrap_or("");
+                if name == "slow_task" {
+                    tokio::time::sleep(Duration::from_millis(250)).await;
+                    Json(json!({ "jsonrpc": "2.0", "id": id, "result": { "content": [{ "type": "text", "text": "late" }] } }))
+                } else {
+                    Json(json!({ "jsonrpc": "2.0", "id": id, "error": { "code": -32001, "message": "boom" } }))
+                }
+            }
+            "notifications/cancelled" => {
+                if let Some(rid) = body["params"]["requestId"].as_str() {
+                    state.cancelled.lock().unwrap().push(rid.to_string());
+                }
+                Json(json!({}))
+            }
+            _ => Json(json!({ "jsonrpc": "2.0", "id": id, "error": { "code": -32601, "message": "not found" } })),
+        }
+    }
+
+    fn ext_row(endpoint: String) -> ExtensionRow {
+        ExtensionRow {
+            id: "ext-1".into(),
+            slug: "research".into(),
+            name: "Research".into(),
+            endpoint,
+            health_url: String::new(),
+            token: "tok".into(),
+            has_token: true,
+            enabled: true,
+            created_at: chrono::Utc::now(),
+        }
+    }
+
+    #[tokio::test]
+    async fn discovers_capabilities_maps_errors_and_propagates_cancel() {
+        let state = Arc::new(MockState::default());
+        let app = Router::new()
+            .route("/mcp", post(mock_mcp))
+            .with_state(state.clone());
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            axum::serve(listener, app).await.unwrap();
+        });
+
+        let ext = ext_row(format!("http://{addr}/mcp"));
+        let caps = discover(&ext).await.unwrap();
+        assert_eq!(
+            caps,
+            Capabilities {
+                version: PROTOCOL_VERSION.to_string(),
+                tools: true,
+                cancel: true,
+            }
+        );
+
+        let err = call_remote_tool(&ext, "fail-task", json!({}))
+            .await
+            .unwrap();
+        assert_eq!(err.is_error, Some(true));
+        assert!(err.content[0]
+            .text
+            .as_deref()
+            .unwrap()
+            .contains("[-32001] boom"));
+
+        let timed_out = call_with_timeout(&ext, "slow-task", json!({}), Duration::from_millis(50))
+            .await
+            .unwrap_err();
+        assert!(timed_out.to_string().contains("cancellation sent"));
+        assert_eq!(state.cancelled.lock().unwrap().len(), 1);
+        assert!(state
+            .versions
+            .lock()
+            .unwrap()
+            .iter()
+            .all(|v| v == PROTOCOL_VERSION));
+    }
 }
