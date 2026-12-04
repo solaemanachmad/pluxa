@@ -85,7 +85,7 @@ pub async fn acquire_token(
 
     let client = reqwest::Client::new();
     let req_url = format!("{}/api/pair/request", http_base);
-    let resp: PairStartResp = client
+    let response = client
         .post(&req_url)
         .json(&json!({
             "device_id": device_id,
@@ -93,9 +93,11 @@ pub async fn acquire_token(
             "mode": mode,
         }))
         .send()
-        .await?
-        .json()
         .await?;
+    if response.status() == reqwest::StatusCode::TOO_MANY_REQUESTS {
+        return Err(anyhow!("Pairing is rate limited. Wait one minute before restarting the agent."));
+    }
+    let resp: PairStartResp = response.error_for_status()?.json().await?;
 
     println!("\n========================================================");
     println!("  PLUXA — DEVICE PAIRING AUTHORIZATION");

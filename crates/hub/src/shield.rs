@@ -135,25 +135,37 @@ pub async fn throttle(
     req: Request,
     next: Next,
 ) -> Response {
-    let ip = client_ip(&req);
-    let path = req.uri().path();
-    let is_sensitive = path.starts_with("/api/auth/")
-        || path.starts_with("/api/account/")
-        || path.starts_with("/api/pair/")
-        || path.starts_with("/oauth/");
-
-    if is_sensitive && !limiter.allow(&ip, 20, 60).await {
-        return (
-            StatusCode::TOO_MANY_REQUESTS,
-            Json(json!({
-                "ok": false,
-                "error": "Too many requests. Please wait a minute before retrying."
-            })),
-        )
-            .into_response();
+    if let Some((bucket, requests)) = rate_policy(req.uri().path()) {
+        let key = format!("{bucket}:{}", client_ip(&req));
+        if !limiter.allow(&key, requests, 60).await {
+            return (
+                StatusCode::TOO_MANY_REQUESTS,
+                [(header::RETRY_AFTER, "60")],
+                Json(json!({
+                    "ok": false,
+                    "error": "Too many requests. Please wait a minute before retrying."
+                })),
+            )
+                .into_response();
+        }
     }
 
     next.run(req).await
+}
+
+fn rate_policy(path: &str) -> Option<(&'static str, usize)> {
+    if path.starts_with("/api/pair/poll/") {
+        // A healthy agent polls every two seconds. Keep those polls away from login and approval.
+        return Some(("pair-poll", 60));
+    }
+    if path.starts_with("/api/auth/")
+        || path.starts_with("/api/account/")
+        || path.starts_with("/api/pair/")
+        || path.starts_with("/oauth/")
+    {
+        return Some(("sensitive", 20));
+    }
+    None
 }
 
 #[cfg(test)]
@@ -167,6 +179,22 @@ mod tests {
         assert!(!limiter.allow("test", 2, 60).await);
         assert!(limiter.allow("other", 2, 60).await);
     }
+    #[tokio::test]
+    async fn pairing_poll_does_not_exhaust_sensitive_request_budget() {
+        let limiter = RateLimit::new();
+        let (poll, limit) = rate_policy("/api/pair/poll/PLX-fixture").unwrap();
+        let poll_key = format!("{poll}:192.0.2.42");
+        for _ in 0..limit {
+            assert!(limiter.allow(&poll_key, limit, 60).await);
+        }
+        assert!(!limiter.allow(&poll_key, limit, 60).await);
+        for path in ["/api/pair/request", "/api/pair/approve", "/api/auth/login"] {
+            let (bucket, limit) = rate_policy(path).unwrap();
+            assert_ne!(bucket, poll);
+            assert!(limiter.allow(&format!("{bucket}:192.0.2.42"), limit, 60).await);
+        }
+    }
+
     #[tokio::test]
     async fn expired_buckets_are_removed() {
         let limiter = RateLimit::new();
