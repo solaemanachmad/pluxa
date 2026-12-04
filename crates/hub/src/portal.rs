@@ -115,6 +115,10 @@ pub async fn qr_code_api(
     }
 }
 
+fn default_extension_admin_only() -> bool {
+    true
+}
+
 #[derive(Debug, Deserialize)]
 pub struct CreateExtensionReq {
     pub slug: String,
@@ -124,6 +128,8 @@ pub struct CreateExtensionReq {
     pub health_url: String,
     #[serde(default)]
     pub token: String,
+    #[serde(default = "default_extension_admin_only")]
+    pub admin_only: bool,
 }
 
 #[derive(Debug, Deserialize)]
@@ -829,7 +835,7 @@ pub async fn list_extensions(
     };
 
     let mut out = Vec::with_capacity(rows.len());
-    for r in rows.into_iter().filter(|r| ext::visible_to(&r.slug, principal.is_admin())) {
+    for r in rows.into_iter().filter(|r| ext::visible_to(r, principal.is_admin())) {
         let online = ext::check_health(&r).await;
         let tool_count = if r.enabled && online {
             ext::list_remote_tools(&r).await.map(|t| t.len()).unwrap_or(0)
@@ -843,6 +849,7 @@ pub async fn list_extensions(
             "endpoint": r.endpoint,
             "health_url": r.health_url,
             "has_token": r.has_token,
+            "admin_only": r.admin_only,
             "enabled": r.enabled,
             "online": online,
             "tool_count": tool_count,
@@ -887,7 +894,7 @@ pub async fn create_extension(
 
     match state
         .db
-        .create_extension(&slug, name, endpoint, req.health_url.trim(), req.token.trim())
+        .create_extension(&slug, name, endpoint, req.health_url.trim(), req.token.trim(), req.admin_only)
         .await
     {
         Ok(_) => (StatusCode::OK, Json(json!({ "ok": true, "slug": slug }))),

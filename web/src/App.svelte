@@ -10,9 +10,9 @@
   let sessionToken = $state('');
   let currentUser = $state(null);
   let openSignup = $state(false);
-  let hubOnline = $state(true);
+  let hubOnline = $state(null);
 
-  let mcpEndpoint = $state('https://pluxa.tech/mcp');
+  let mcpEndpoint = $state(`${window.location.origin}/mcp`);
   let routerUrl = $state('https://router.pluxa.tech/v1');
   let researchUrl = $state('https://research.pluxa.tech');
   let devices = $state([]);
@@ -151,7 +151,6 @@
     {authenticated}
     {openSignup}
     {hubOnline}
-    {mcpEndpoint}
     {navigate}
   />
 {/if}

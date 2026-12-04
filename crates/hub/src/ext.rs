@@ -6,8 +6,19 @@ use serde_json::{json, Value};
 use std::time::Duration;
 
 /// Research connections can expose private notebook metadata.
-pub fn visible_to(slug: &str, is_admin: bool) -> bool {
-    slug != "kaggle" || is_admin
+pub fn visible_to(extension: &ExtensionRow, is_admin: bool) -> bool {
+    !extension.admin_only || is_admin
+}
+
+fn public_tool_name(slug: &str, remote_tool: &str) -> String {
+    let separator = if slug.contains('-') { "__" } else { "-" };
+    format!("{slug}{separator}{}", remote_tool.replace('_', "-"))
+}
+
+pub fn split_tool_name(name: &str) -> Option<(&str, &str)> {
+    name.split_once("__")
+        .or_else(|| name.split_once('-'))
+        .filter(|(slug, tool)| !slug.is_empty() && !tool.is_empty())
 }
 
 fn build_client(timeout_secs: u64) -> Client {
@@ -38,7 +49,7 @@ pub async fn check_health(ext: &ExtensionRow) -> bool {
     }
 }
 
-/// Fetches tools from an external Streamable HTTP MCP extension and exposes clean kebab-case names (`<slug>-<tool>`).
+/// Fetches tools from an external Streamable HTTP MCP extension and exposes namespaced tool names.
 pub async fn list_remote_tools(ext: &ExtensionRow) -> Result<Vec<ToolSpec>> {
     let client = build_client(6);
     let body = json!({
@@ -84,9 +95,8 @@ pub async fn list_remote_tools(ext: &ExtensionRow) -> Result<Vec<ToolSpec>> {
             .get("inputSchema")
             .cloned()
             .unwrap_or_else(|| json!({ "type": "object", "properties": {} }));
-        let clean_name = raw_name.replace('_', "-");
         out.push(ToolSpec {
-            name: format!("{}-{}", ext.slug, clean_name),
+            name: public_tool_name(&ext.slug, raw_name),
             description: format!("[{}] {}", ext.name, desc),
             input_schema: schema,
             annotations: item.get("annotations").cloned(),
@@ -186,4 +196,21 @@ pub async fn call_remote_tool(
     Ok(ToolResult::text(
         serde_json::to_string_pretty(&result).unwrap_or_else(|_| "{}".to_string()),
     ))
+}
+
+
+#[cfg(test)]
+mod naming_tests {
+    use super::*;
+
+    #[test]
+    fn advertised_extension_tools_route_to_the_same_slug() {
+        for slug in ["research", "research-lab"] {
+            let name = public_tool_name(slug, "run_status");
+            assert_eq!(split_tool_name(&name), Some((slug, "run-status")));
+        }
+        assert_eq!(split_tool_name("research-lab__run_status"), Some(("research-lab", "run_status")));
+        assert_eq!(split_tool_name("research-lab-status"), Some(("research", "lab-status")));
+        assert_eq!(split_tool_name("research__"), None);
+    }
 }

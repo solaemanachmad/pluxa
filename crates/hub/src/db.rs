@@ -68,6 +68,7 @@ pub struct ExtensionRow {
     pub token: String,
     pub has_token: bool,
     pub enabled: bool,
+    pub admin_only: bool,
     pub created_at: DateTime<Utc>,
 }
 
@@ -282,6 +283,8 @@ impl Db {
                 enabled BOOLEAN NOT NULL DEFAULT FALSE,
                 created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
             )"#,
+            r#"ALTER TABLE extensions ADD COLUMN IF NOT EXISTS admin_only BOOLEAN NOT NULL DEFAULT FALSE"#,
+            r#"UPDATE extensions SET admin_only = TRUE WHERE slug = 'kaggle' AND NOT admin_only"#,
             r#"INSERT INTO extensions (id, slug, name, endpoint, health_url, enabled)
                VALUES ('ext_research', 'research', 'Research', 'http://pluxa-research:8000/mcp', 'http://pluxa-research:8000/health', FALSE)
                ON CONFLICT (slug) DO NOTHING"#,
@@ -999,7 +1002,7 @@ impl Db {
 
     pub async fn list_extensions(&self) -> Result<Vec<ExtensionRow>> {
         let rows = query(
-            "SELECT id, slug, name, endpoint, health_url, token, enabled, created_at
+            "SELECT id, slug, name, endpoint, health_url, token, enabled, admin_only, created_at
              FROM extensions ORDER BY created_at ASC",
         )
         .fetch_all(&self.pool)
@@ -1018,6 +1021,7 @@ impl Db {
                     has_token: !tok.trim().is_empty(),
                     token: tok,
                     enabled: r.get("enabled"),
+                    admin_only: r.get("admin_only"),
                     created_at: r.get("created_at"),
                 }
             })
@@ -1026,7 +1030,7 @@ impl Db {
 
     pub async fn get_extension_by_slug(&self, slug: &str) -> Option<ExtensionRow> {
         let row = query(
-            "SELECT id, slug, name, endpoint, health_url, token, enabled, created_at
+            "SELECT id, slug, name, endpoint, health_url, token, enabled, admin_only, created_at
              FROM extensions WHERE slug = $1",
         )
         .bind(slug)
@@ -1045,6 +1049,7 @@ impl Db {
             has_token: !tok.trim().is_empty(),
             token: tok,
             enabled: row.get("enabled"),
+            admin_only: row.get("admin_only"),
             created_at: row.get("created_at"),
         })
     }
@@ -1056,11 +1061,12 @@ impl Db {
         endpoint: &str,
         health_url: &str,
         token: &str,
+        admin_only: bool,
     ) -> Result<()> {
         let id = format!("ext_{}", Uuid::new_v4().simple());
         query(
-            "INSERT INTO extensions (id, slug, name, endpoint, health_url, token, enabled)
-             VALUES ($1, $2, $3, $4, $5, $6, TRUE)",
+            "INSERT INTO extensions (id, slug, name, endpoint, health_url, token, enabled, admin_only)
+             VALUES ($1, $2, $3, $4, $5, $6, TRUE, $7)",
         )
         .bind(&id)
         .bind(slug)
@@ -1068,6 +1074,7 @@ impl Db {
         .bind(endpoint)
         .bind(health_url)
         .bind(token)
+        .bind(admin_only || slug == "kaggle")
         .execute(&self.pool)
         .await
         .map_err(|e| anyhow!("Extension slug already exists or DB error: {}", e))?;

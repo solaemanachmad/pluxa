@@ -35,6 +35,7 @@
   let newExtEndpoint = $state('');
   let newExtHealth = $state('');
   let newExtToken = $state('');
+  let newExtAdminOnly = $state(true);
   let extNotice = $state('');
   let editingExtTokenSlug = $state('');
   let extTokenDraft = $state('');
@@ -384,7 +385,8 @@
         slug: newExtSlug.trim(),
         endpoint: newExtEndpoint.trim(),
         health_url: newExtHealth.trim(),
-        token: newExtToken.trim()
+        token: newExtToken.trim(),
+        admin_only: newExtAdminOnly
       })
     });
     const j = await r.json();
@@ -394,6 +396,7 @@
       newExtEndpoint = '';
       newExtHealth = '';
       newExtToken = '';
+      newExtAdminOnly = true;
       showAddExt = false;
       extNotice = `Added extension "${j.slug}".`;
       await fetchExtensions();
@@ -2468,6 +2471,7 @@
                   newExtEndpoint = '';
                   newExtHealth = '';
                   newExtToken = '';
+                  newExtAdminOnly = true;
                   extNotice = '';
                   showAddExt = true;
                 }}>Configure extension</button>
@@ -2521,6 +2525,9 @@
                   <label class="field-label" for="ext-tok">Bearer Token</label>
                   <input id="ext-tok" class="input mono" type="password" bind:value={newExtToken} placeholder="Optional" />
                 </div>
+                <div class="field">
+                  <label><input type="checkbox" bind:checked={newExtAdminOnly} disabled={newExtSlug.trim().toLowerCase() === 'kaggle'} /> Administrators only</label>
+                </div>
                 <button class="hdr-ctrl hdr-primary" type="submit">Add extension</button>
                 {#if extNotice}<p style="margin:10px 0 0;font-size:12.5px;color:var(--emerald)">{extNotice}</p>{/if}
               </form>
@@ -2540,7 +2547,8 @@
                       <div class="m-identity">
                         <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
                           <span class="m-name">{ex.name}</span>
-                          <span class="badge mono">{ex.slug}-*</span>
+                          <span class="badge mono">{ex.slug}{ex.slug.includes('-') ? '__' : '-'}*</span>
+                          {#if ex.admin_only}<span class="badge">Admin only</span>{/if}
                           {#if ex.enabled && ex.tool_count > 0}
                             <span class="badge emerald">{ex.tool_count} tools</span>
                           {/if}

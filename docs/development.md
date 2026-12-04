@@ -23,3 +23,12 @@ Readonly and workspace modes restrict paths to the configured workspace and deny
 OAuth authorization requires a verified account, exact registered redirect URI and an S256 challenge. Token exchange checks the client, redirect and verifier before atomically consuming the authorization code and creating the MCP-only session. Existing insecure redirect registrations require replacement.
 
 The hub uses the SQLx PostgreSQL driver with native TLS support. For a database reached over a shared network, require certificate and hostname verification with `sslmode=verify-full` and provision the appropriate CA trust.
+
+
+## Release gates
+
+Before promotion, validate the same commit in development. Confirm the homepage and Console at mobile, tablet, and desktop widths. Verify pairing, workspace isolation, and both discovery and direct invocation of private MCP tools using separate administrator and ordinary accounts. Exercise the actual OAuth flow for each supported MCP client, and test rollback with a current PostgreSQL backup.
+
+New extensions default to administrator-only. Existing integrations retain their configured visibility. Use the registered tool names returned by MCP discovery. Simple slugs keep names such as `kaggle-status`. Hyphenated slugs use a double underscore separator, such as `research-lab__run-status`, so the Hub can distinguish the extension slug from the tool name.
+
+Production promotion also requires a reviewed deployment workflow for the target environment, scoped MCP client grants, and a complete job lifecycle for each advertised workflow. Record the deployed SHA and rollback image before switching services.

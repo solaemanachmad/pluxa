@@ -1,6 +1,8 @@
 import base64, hashlib, json, os, re, signal, subprocess, tempfile, time
 from concurrent.futures import ThreadPoolExecutor
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from threading import Thread
 from urllib.error import HTTPError
 from urllib.parse import urlencode, urlparse, parse_qs
 from urllib.request import Request, build_opener, HTTPRedirectHandler
@@ -42,6 +44,42 @@ def wait_for_status(predicate, attempts=80):
             pass
         time.sleep(0.25)
     raise RuntimeError('Timed out waiting for Pluxa')
+
+class ExtensionFixture(BaseHTTPRequestHandler):
+    def do_POST(self):
+        call = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
+        if call['method'] == 'tools/list':
+            result = {'tools': [{'name': 'run_status', 'inputSchema': {'type': 'object'}}]}
+        else:
+            assert call['method'] == 'tools/call' and call['params']['name'] == 'run_status'
+            result = {'content': [{'type': 'text', 'text': 'fixture result'}]}
+        payload = json.dumps({'jsonrpc': '2.0', 'id': call['id'], 'result': result}).encode()
+        self.send_response(200)
+        self.send_header('Content-Type', 'application/json')
+        self.send_header('Content-Length', str(len(payload)))
+        self.end_headers()
+        self.wfile.write(payload)
+
+    def log_message(self, *_):
+        pass
+
+
+def verify_extension_access(admin, ordinary_user):
+    with ThreadingHTTPServer(('127.0.0.1', 0), ExtensionFixture) as extension:
+        worker = Thread(target=extension.serve_forever, daemon=True)
+        worker.start()
+        try:
+            endpoint = f'http://127.0.0.1:{extension.server_port}/mcp'
+            request('/api/extensions', {'slug':'research-lab', 'name':'Fixture', 'endpoint':endpoint}, admin)
+            discovery = {'jsonrpc':'2.0', 'id':1, 'method':'tools/list'}
+            private_tool = 'research-lab__run-status'
+            assert private_tool in {tool['name'] for tool in request('/mcp', discovery, admin)[0]['result']['tools']}
+            assert private_tool not in {tool['name'] for tool in request('/mcp', discovery, ordinary_user)[0]['result']['tools']}
+            assert call(private_tool, {}, admin)['content'][0]['text'] == 'fixture result'
+            assert call(private_tool, {}, ordinary_user)['isError']
+        finally:
+            extension.shutdown()
+            worker.join()
 
 with tempfile.TemporaryDirectory() as folder:
     workspace = Path(folder) / "workspace"
@@ -216,6 +254,7 @@ with tempfile.TemporaryDirectory() as folder:
         hub = subprocess.Popen(['target/debug/hub'], env=dict(env, PLUXA_SIGNUP='true'))
         wait_for_status(lambda: request('/api/status')[0]['ok'])
         outsider = request('/api/auth/register', dict(credentials, email='outsider@example.test'), status=201)[0]['token']
+        verify_extension_access(token, outsider)
         assert request('/api/artifacts', token=outsider)[0]['artifacts'] == []
         request('/api/artifacts', {'name':'foreign.txt','size':0,
                 'sha256':hashlib.sha256(b'').hexdigest(), 'job_id':device_job['id']}, outsider, status=409)
