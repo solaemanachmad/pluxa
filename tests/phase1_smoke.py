@@ -250,6 +250,37 @@ with tempfile.TemporaryDirectory() as folder:
         deep_done = next(job for job in request('/api/jobs', token=token)[0]['jobs'] if job['id'] == deep_job['id'])
         assert deep_done['kind'] == 'deep' and deep_done['progress'] == 100 and deep_done['stage'] == 'completed'
         assert deep_done['result']['entries'] >= 2
+        request(f'{upload_path}/retention', {'hours': 0}, token, status=400)
+        retained = request(f'{upload_path}/retention', {'hours': 48}, token)[0]['artifact']
+        assert retained['ttl'] == 48
+        chunked_src = workspace / 'chunk-src.bin'
+        chunked_dst = workspace / 'chunk-dst.bin'
+        chunked_data = b'pluxa-chunk-' * 200
+        chunked_src.write_bytes(chunked_data)
+        staged = request('/api/artifacts/transfer', {
+            'from': 'phase2-terminal-agent',
+            'source': 'chunk-src.bin',
+            'to': 'phase2-terminal-agent',
+            'target': 'chunk-dst.bin',
+            'chunk': 512,
+            'ttl': 24,
+        }, token, status=201)[0]['artifact']
+        assert staged['state'] == 'completed' and staged['ttl'] == 24
+        assert staged['sha256'] == hashlib.sha256(chunked_data).hexdigest()
+        assert chunked_dst.read_bytes() == chunked_data
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            inflight = pool.submit(request, '/api/artifacts/transfer', {
+                'from': 'phase2-terminal-agent',
+                'source': 'chunk-src.bin',
+                'to': 'phase2-terminal-agent',
+                'target': 'chunk-abort.bin',
+                'chunk': 64,
+            }, token, status=409)
+            time.sleep(0.05)
+            full_agent.terminate()
+            full_agent.wait(timeout=10)
+            aborted = inflight.result()[0]['artifact']
+            assert aborted['state'] == 'interrupted'
         offline_home = Path(folder) / 'offline-home'
         offline_home.mkdir()
         offline_log = Path(folder) / 'offline-agent.log'

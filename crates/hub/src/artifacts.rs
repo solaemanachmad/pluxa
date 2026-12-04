@@ -179,6 +179,255 @@ pub async fn download(
     }
 }
 
+#[derive(Deserialize)]
+pub struct Retention {
+    hours: i32,
+}
+
+#[derive(Deserialize)]
+pub struct Transfer {
+    from: String,
+    source: String,
+    to: String,
+    target: String,
+    chunk: Option<usize>,
+    job: Option<String>,
+    ttl: Option<i32>,
+}
+
+pub async fn retention(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+    Json(input): Json<Retention>,
+) -> Response {
+    let Some(user) = owner(&state, &headers).await else {
+        return unauthorized();
+    };
+    if !(1..=720).contains(&input.hours) {
+        return failure(
+            StatusCode::BAD_REQUEST,
+            "Retention must be between 1 and 720 hours.",
+        );
+    }
+    match state.db.set_retention(&user, &id, input.hours).await {
+        Ok(Some(artifact)) => Json(json!({ "artifact": artifact })).into_response(),
+        Ok(None) => missing(),
+        Err(err) => database_error(err),
+    }
+}
+
+pub async fn transfer(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(input): Json<Transfer>,
+) -> Response {
+    use base64::{engine::general_purpose::STANDARD, Engine as _};
+
+    let Some(user) = owner(&state, &headers).await else {
+        return unauthorized();
+    };
+    let chunk_size = input.chunk.unwrap_or(MAX_CHUNK);
+    let ttl = input.ttl.unwrap_or(168);
+    if input.from.is_empty()
+        || input.to.is_empty()
+        || input.source.is_empty()
+        || input.target.is_empty()
+        || !(1..=MAX_CHUNK).contains(&chunk_size)
+        || !(1..=720).contains(&ttl)
+        || input.job.as_deref().is_some_and(|id| Uuid::parse_str(id).is_err())
+    {
+        return failure(
+            StatusCode::BAD_REQUEST,
+            "Provide source/target devices, paths, chunk up to 1 MiB, and TTL 1..720 hours.",
+        );
+    }
+
+    let devices = state.registry.list_devices_for(&user, false).await;
+    let Some(source_dev) = devices.iter().find(|d| d.device_id == input.from) else {
+        return failure(StatusCode::NOT_FOUND, "Source device is offline.");
+    };
+    if !devices.iter().any(|d| d.device_id == input.to) {
+        return failure(StatusCode::NOT_FOUND, "Target device is offline.");
+    }
+    let source_instance = source_dev.agent_instance.clone().unwrap_or_default();
+
+    let first = state
+        .registry
+        .invoke_on_device(
+            &user,
+            false,
+            &input.from,
+            "read",
+            json!({ "path": input.source, "offset": 0, "length": chunk_size, "binary": true }),
+            30,
+        )
+        .await;
+    let (total, first_bytes, mut eof) = match first {
+        Ok((true, data)) => {
+            let total = data.get("total").and_then(|v| v.as_i64()).unwrap_or(-1);
+            let eof = data.get("eof").and_then(|v| v.as_bool()).unwrap_or(true);
+            let b64 = data
+                .get("content_base64")
+                .and_then(|v| v.as_str())
+                .unwrap_or_default();
+            let Ok(bytes) = STANDARD.decode(b64) else {
+                return failure(StatusCode::BAD_GATEWAY, "Source returned invalid chunk data.");
+            };
+            if !(0..=MAX_SIZE).contains(&total) {
+                return failure(StatusCode::BAD_REQUEST, "Source file exceeds 25 MiB limit.");
+            }
+            (total, bytes, eof)
+        }
+        Ok((false, err)) => return failure(StatusCode::BAD_GATEWAY, &err.to_string()),
+        Err(err) => return failure(StatusCode::BAD_GATEWAY, &err.to_string()),
+    };
+
+    let name = std::path::Path::new(&input.target)
+        .file_name()
+        .and_then(|n| n.to_str())
+        .filter(|n| !n.is_empty() && n.len() <= 255)
+        .unwrap_or("transfer.bin");
+    let id = Uuid::new_v4().to_string();
+    let Some(mut artifact) = (match state
+        .db
+        .start_transfer(
+            &id,
+            &user,
+            name,
+            total,
+            ttl,
+            input.job.as_deref(),
+            &input.from,
+            &source_instance,
+        )
+        .await
+    {
+        Ok(res) => res,
+        Err(err) => return database_error(err),
+    }) else {
+        return failure(
+            StatusCode::CONFLICT,
+            "Artifact storage quota reached or associated job is unavailable.",
+        );
+    };
+
+    if !first_bytes.is_empty() {
+        match state.db.append_artifact(&user, &id, 0, &first_bytes).await {
+            Ok(ArtifactMutation::Saved(saved)) => artifact = saved,
+            Ok(_) => return failure(StatusCode::CONFLICT, "Could not stage initial chunk."),
+            Err(err) => return database_error(err),
+        }
+    }
+
+    let mut offset = first_bytes.len() as i64;
+    while !eof {
+        let same_instance = state
+            .registry
+            .list_devices_for(&user, false)
+            .await
+            .into_iter()
+            .find(|d| d.device_id == input.from)
+            .and_then(|d| d.agent_instance)
+            .unwrap_or_default()
+            == source_instance;
+        if !same_instance {
+            if let Ok(Some(interrupted)) = state.db.interrupt_transfer(&user, &id).await {
+                artifact = interrupted;
+            }
+            return (
+                StatusCode::CONFLICT,
+                Json(json!({ "error": "Transfer interrupted by agent restart.", "artifact": artifact })),
+            )
+                .into_response();
+        }
+        let next = state
+            .registry
+            .invoke_on_device(
+                &user,
+                false,
+                &input.from,
+                "read",
+                json!({ "path": input.source, "offset": offset, "length": chunk_size, "binary": true }),
+                30,
+            )
+            .await;
+        let bytes = match next {
+            Ok((true, data)) => {
+                eof = data.get("eof").and_then(|v| v.as_bool()).unwrap_or(true);
+                let b64 = data
+                    .get("content_base64")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or_default();
+                match STANDARD.decode(b64) {
+                    Ok(b) if !b.is_empty() => b,
+                    _ => break,
+                }
+            }
+            _ => {
+                if let Ok(Some(interrupted)) = state.db.interrupt_transfer(&user, &id).await {
+                    artifact = interrupted;
+                }
+                return (
+                    StatusCode::CONFLICT,
+                    Json(json!({ "error": "Transfer interrupted by agent disconnect.", "artifact": artifact })),
+                )
+                    .into_response();
+            }
+        };
+        match state.db.append_artifact(&user, &id, offset, &bytes).await {
+            Ok(ArtifactMutation::Saved(saved)) => artifact = saved,
+            Ok(_) => {
+                if let Ok(Some(interrupted)) = state.db.interrupt_transfer(&user, &id).await {
+                    artifact = interrupted;
+                }
+                return (
+                    StatusCode::CONFLICT,
+                    Json(json!({ "error": "Transfer interrupted.", "artifact": artifact })),
+                )
+                    .into_response();
+            }
+            Err(err) => return database_error(err),
+        }
+        offset += bytes.len() as i64;
+    }
+
+    let Some((completed, body)) = (match state.db.finish_transfer(&user, &id).await {
+        Ok(res) => res,
+        Err(err) => return database_error(err),
+    }) else {
+        if let Ok(Some(interrupted)) = state.db.interrupt_transfer(&user, &id).await {
+            artifact = interrupted;
+        }
+        return (
+            StatusCode::CONFLICT,
+            Json(json!({ "error": "Transfer interrupted before completion.", "artifact": artifact })),
+        )
+            .into_response();
+    };
+
+    let write = state
+        .registry
+        .invoke_on_device(
+            &user,
+            false,
+            &input.to,
+            "write",
+            json!({
+                "path": input.target,
+                "content_base64": STANDARD.encode(&body),
+                "sha256": completed.sha256,
+            }),
+            30,
+        )
+        .await;
+    match write {
+        Ok((true, _)) => (StatusCode::CREATED, Json(json!({ "artifact": completed }))).into_response(),
+        Ok((false, err)) => failure(StatusCode::BAD_GATEWAY, &err.to_string()),
+        Err(err) => failure(StatusCode::BAD_GATEWAY, &err.to_string()),
+    }
+}
+
 pub async fn remove(
     State(state): State<AppState>,
     Path(id): Path<String>,
@@ -195,7 +444,12 @@ pub async fn remove(
 }
 
 pub async fn cleanup(state: AppState) {
-    let mut timer = tokio::time::interval(std::time::Duration::from_secs(60));
+    let secs = std::env::var("PLUXA_RETENTION_INTERVAL")
+        .ok()
+        .and_then(|v| v.parse::<u64>().ok())
+        .unwrap_or(60)
+        .clamp(5, 3600);
+    let mut timer = tokio::time::interval(std::time::Duration::from_secs(secs));
     loop {
         timer.tick().await;
         if let Err(err) = state.db.purge_device_jobs().await {

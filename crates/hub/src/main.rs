@@ -112,7 +112,9 @@ async fn main() -> anyhow::Result<()> {
             "/api/artifacts",
             get(artifacts::list).post(artifacts::create),
         )
+        .route("/api/artifacts/transfer", post(artifacts::transfer))
         .route("/api/artifacts/:id", delete(artifacts::remove))
+        .route("/api/artifacts/:id/retention", post(artifacts::retention))
         .route(
             "/api/artifacts/:id/chunks/:offset",
             get(artifacts::download).put(artifacts::append),

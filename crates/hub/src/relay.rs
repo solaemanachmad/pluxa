@@ -166,6 +166,7 @@ async fn handle_agent_socket(socket: WebSocket, state: AppState) {
                     .iter()
                     .any(|module| matches!(module.as_str(), "pty-systemd-v1" | "pty-conpty-v1"));
                 let shutdown = if supports_stop { signal.take() } else { None };
+                let agent_instance = info.agent_instance.clone();
                 let session = match state
                     .registry
                     .register_connection(owner_id.clone(), info, tx.clone(), shutdown)
@@ -177,6 +178,15 @@ async fn handle_agent_socket(socket: WebSocket, state: AppState) {
                         break;
                     }
                 };
+                if let Some(instance) = agent_instance.as_deref() {
+                    if let Err(err) = state
+                        .db
+                        .interrupt_device_transfers(&owner_id, &dev_id, instance)
+                        .await
+                    {
+                        warn!(%err, "Failed to interrupt stale agent transfers");
+                    }
+                }
                 registered_device = Some((dev_id.clone(), owner_id, session));
 
                 let _ = tx.try_send(Frame::Registered {

@@ -216,6 +216,10 @@ impl Db {
             )"#,
             r#"CREATE INDEX IF NOT EXISTS artifacts_owner ON artifacts (user_id, created_at DESC)"#,
             r#"CREATE INDEX IF NOT EXISTS artifacts_expiry ON artifacts (expires_at)"#,
+            r#"ALTER TABLE artifacts ADD COLUMN IF NOT EXISTS state TEXT NOT NULL DEFAULT 'pending'"#,
+            r#"ALTER TABLE artifacts ADD COLUMN IF NOT EXISTS ttl INTEGER NOT NULL DEFAULT 168"#,
+            r#"ALTER TABLE artifacts ADD COLUMN IF NOT EXISTS source TEXT"#,
+            r#"ALTER TABLE artifacts ADD COLUMN IF NOT EXISTS instance TEXT"#,
             r#"CREATE TABLE IF NOT EXISTS device_jobs (
                 id TEXT PRIMARY KEY,
                 user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
