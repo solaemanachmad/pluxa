@@ -12,7 +12,6 @@
   import {
     Check,
     Ellipsis,
-    Focus,
     Search,
     Copy,
     Link,
@@ -2358,40 +2357,6 @@
                   <button class="btn btn-sm" onclick={captureScreenFrame} disabled={screenLoading}>
                     {screenLoading ? 'Capturing…' : 'Refresh'}
                   </button>
-                  {#if screenImg}
-                    <span class="badge mono">{screenMeta.width}×{screenMeta.height}</span>
-                  {/if}
-                </div>
-
-                <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
-                  {#if screenImg}
-                    <button
-                      type="button"
-                      class="btn btn-sm"
-                      class:btn-emerald={screenFocused}
-                      onclick={() => {
-                        if (screenFocused) {
-                          screenStageEl?.blur();
-                          screenFocused = false;
-                        } else {
-                          screenStageEl?.focus();
-                          screenFocused = true;
-                        }
-                      }}
-                      title="Toggle keyboard/workspace focus"
-                    >
-                      <Focus size={14} strokeWidth={2} aria-hidden="true" />
-                      <span>{screenFocused ? 'Focused' : 'Focus'}</span>
-                    </button>
-                    <button
-                      type="button"
-                      class="btn btn-sm"
-                      onclick={() => (screenSizeMode = screenSizeMode === 'fit' ? 'wide' : 'fit')}
-                      title="Resize screen viewport"
-                    >
-                      <span>{screenSizeMode === 'fit' ? 'Resize: Fit' : 'Resize: Fill'}</span>
-                    </button>
-                  {/if}
                   {#if canSendScreenInput}
                   <div class="mode-segment" style="width:auto" role="radiogroup" aria-label="Control Mode">
                     <button
@@ -2452,7 +2417,9 @@
                   <input type="range" min="35" max="95" step="5" bind:value={screenHeight}
                          aria-valuetext={screenHeight + '% of viewport height'} />
                 </label>
-                <button class="btn btn-sm" type="button" onclick={() => (screenHeight = 65)}>Reset</button>
+                <button class="btn btn-sm" type="button" aria-pressed={screenSizeMode === 'wide'}
+                        onclick={() => (screenSizeMode = screenSizeMode === 'fit' ? 'wide' : 'fit')}>Fill width</button>
+                <button class="btn btn-sm" type="button" onclick={() => { screenHeight = 65; screenSizeMode = 'fit'; }}>Reset</button>
               </div>
 
               {#if screenError}
