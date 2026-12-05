@@ -13,6 +13,9 @@
   import {
     Check,
     Ellipsis,
+    FolderOpen,
+    Package,
+    Terminal,
     Search,
     Copy,
     Link,
@@ -116,7 +119,8 @@
   // Live Screen state
   let screenImg = $state('');
   let screenFocusMode = $state(false);
-  let screenHeight = $state(65);
+  let screenHeight = $state(null);
+  let screenRatio = $state(16 / 9);
   let showScreenSizing = $state(false);
   let screenMeta = $state({ width: 1920, height: 1080 });
   let screenLoading = $state(false);
@@ -721,6 +725,29 @@
     } else if (tab === 'shell') {
       setTimeout(() => termInputEl?.focus(), 40);
     }
+  }
+
+  const machineViews = [
+    { id: 'files', label: 'Files', icon: FolderOpen },
+    { id: 'jobs', label: 'Jobs', icon: ListChecks },
+    { id: 'artifacts', label: 'Artifacts', icon: Package },
+    { id: 'shell', label: 'Terminal', icon: Terminal },
+    { id: 'screen', label: 'Screen', icon: Monitor },
+  ];
+
+  let availableMachineViews = $derived(machineViews.filter(({ id }) =>
+    (id !== 'files' || selectedMachine?.online) &&
+    (id !== 'shell' || activeCapabilities.terminal) &&
+    (id !== 'screen' || activeCapabilities.screen)
+  ));
+
+  function switchMachineView(view) {
+    if (!availableMachineViews.some(item => item.id === view)) return;
+    if (view !== 'screen') screenAuto = false;
+    inspectorTab = view;
+    syncConsoleUrl(false);
+    if (view === 'files') loadDriveDir(drivePath || '.', selectedDevice.device_id);
+    if (view === 'screen') captureScreenFrame();
   }
 
   async function switchWorkspaceMachine(deviceId) {
@@ -1807,7 +1834,7 @@
       </div>
     </header>
 
-    <main class="console-body">
+    <main class="console-body" class:machine-workspace={activeTab === 'fleet' && selectedDevice}>
       <!-- 1. UNIFIED MACHINES TABLE -->
       {#if activeTab === 'fleet' && !selectedDevice}
         <section class="card fleet-card" aria-label="Machines">
@@ -1996,47 +2023,26 @@
               </div>
             </div>
 
-            <div class="ws-tabs" role="tablist">
-              <button
-                class="ws-tab"
-                class:active={inspectorTab === 'files'}
-                disabled={!selectedMachine.online}
-                onclick={() => { screenAuto = false; inspectorTab = 'files'; syncConsoleUrl(false); loadDriveDir(drivePath || '.', selectedDevice.device_id); }}
-              >
-                <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg>
-                <span>Files</span>
-              </button>
-              <button
-                class="ws-tab"
-                class:active={inspectorTab === 'artifacts'}
-                onclick={() => { screenAuto = false; inspectorTab = 'artifacts'; syncConsoleUrl(false); }}
-              >Artifacts</button>
-              <button
-                class="ws-tab"
-                class:active={inspectorTab === 'jobs'}
-                onclick={() => { screenAuto = false; inspectorTab = 'jobs'; syncConsoleUrl(false); }}
-              >Jobs</button>
-              <button
-                class="ws-tab"
-                class:active={inspectorTab === 'shell'}
-                disabled={!activeCapabilities.terminal}
-                title={activeCapabilities.terminal ? 'Open Terminal' : 'Terminal is unavailable for this agent'}
-                onclick={() => { screenAuto = false; inspectorTab = 'shell'; syncConsoleUrl(false); setTimeout(() => termInputEl?.focus(), 30); }}
-              >
-                <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2"><polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/></svg>
-                <span>Terminal</span>
-              </button>
-              <button
-                class="ws-tab"
-                class:active={inspectorTab === 'screen'}
-                disabled={!activeCapabilities.screen}
-                title={activeCapabilities.screen ? 'Open Screen' : 'Screen capture is unavailable for this agent'}
-                onclick={() => { inspectorTab = 'screen'; syncConsoleUrl(false); captureScreenFrame(); setTimeout(() => screenStageEl?.focus(), 60); }}
-              >
-                <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="3" width="20" height="14" rx="2"/><line x1="8" y1="21" x2="16" y2="21"/><line x1="12" y1="17" x2="12" y2="21"/></svg>
-                <span>Screen</span>
-              </button>
-            </div>
+            <nav class="ws-tabs" aria-label="Machine workspace">
+              {#each availableMachineViews as view (view.id)}
+                {@const Icon = view.icon}
+                <button type="button" class="ws-tab" class:active={inspectorTab === view.id}
+                        aria-current={inspectorTab === view.id ? 'page' : undefined}
+                        onclick={() => switchMachineView(view.id)}>
+                  <Icon size={16} aria-hidden="true" />
+                  <span>{view.label}</span>
+                </button>
+              {/each}
+            </nav>
+            <label class="ws-view-select">
+              <span>Workspace</span>
+              <select class="select" value={inspectorTab}
+                      onchange={(event) => switchMachineView(event.currentTarget.value)}>
+                {#each availableMachineViews as view (view.id)}
+                  <option value={view.id}>{view.label}</option>
+                {/each}
+              </select>
+            </label>
           </div>
 
           {#if !selectedMachine.online}
@@ -2379,38 +2385,6 @@
                   <button class="btn btn-sm" onclick={captureScreenFrame} disabled={screenLoading}>
                     {screenLoading ? 'Capturing…' : 'Refresh'}
                   </button>
-                  {#if canSendScreenInput}
-                  <div class="mode-segment" style="width:auto" role="radiogroup" aria-label="Control Mode">
-                    <button
-                      type="button"
-                      class="mode-opt"
-                      style="padding:4px 10px;font-size:12px"
-                      class:active={screenInputMode === 'desktop'}
-                      onclick={() => setScreenInputMode('desktop')}
-                      title="Direct Mouse & Keyboard (NoMachine style)"
-                    >
-                      <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="4" width="20" height="16" rx="2"/><path d="M6 8h.01M10 8h.01M14 8h.01M18 8h.01M8 12h.01M12 12h.01M16 12h.01M7 16h10"/></svg>
-                      <span>Desktop</span>
-                    </button>
-                    <button
-                      type="button"
-                      class="mode-opt"
-                      style="padding:4px 10px;font-size:12px"
-                      class:active={screenInputMode === 'touch'}
-                      onclick={() => setScreenInputMode('touch')}
-                      title="Touch & Virtual Controls (Phone / Tablet)"
-                    >
-                      <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2"><rect x="5" y="2" width="14" height="20" rx="2"/><line x1="12" y1="18" x2="12.01" y2="18"/></svg>
-                      <span>Touch</span>
-                    </button>
-                  </div>
-
-                  {#if screenInputMode === 'desktop'}
-                    <button class="btn btn-sm" type="button" onclick={() => sendScreenKey('win')} disabled={screenBusy} title="Send Windows Key">Win</button>
-                    <button class="btn btn-sm" type="button" onclick={() => sendScreenKey('alt+tab')} disabled={screenBusy} title="Send Alt+Tab">Alt+Tab</button>
-                  {/if}
-
-                  {/if}
                   <button class="btn btn-sm" type="button"
                           aria-pressed={screenFocusMode}
                           onclick={() => (screenFocusMode = !screenFocusMode)}>
@@ -2419,7 +2393,7 @@
                   </button>
                   <button class="btn btn-sm" type="button" aria-expanded={showScreenSizing}
                           aria-controls="screen-sizing" onclick={() => (showScreenSizing = !showScreenSizing)}>
-                    Resize
+                    Display
                   </button>
                   <button class="icon-btn" onclick={toggleScreenFullscreen} disabled={!screenImg}
                           aria-label={screenFullscreen ? 'Exit fullscreen' : 'Fullscreen'}
@@ -2436,12 +2410,27 @@
               <div class="screen-sizing" id="screen-sizing" hidden={!showScreenSizing}>
                 <label>
                   Screen height
-                  <input type="range" min="35" max="95" step="5" bind:value={screenHeight}
-                         aria-valuetext={screenHeight + '% of viewport height'} />
+                  <input type="range" min="35" max="95" step="5" value={screenHeight ?? 80}
+                         oninput={(event) => (screenHeight = event.currentTarget.valueAsNumber)}
+                         aria-valuetext={(screenHeight ?? 80) + '% of viewport height'} />
                 </label>
+                {#if canSendScreenInput}
+                  <label>
+                    Input
+                    <select class="select" value={screenInputMode}
+                            onchange={(event) => setScreenInputMode(event.currentTarget.value)}>
+                      <option value="desktop">Mouse &amp; keyboard</option>
+                      <option value="touch">Touch + on-screen keys</option>
+                    </select>
+                  </label>
+                  {#if screenInputMode === 'desktop'}
+                    <button class="btn btn-sm" type="button" onclick={() => sendScreenKey('win')} disabled={screenBusy}>Send Win key</button>
+                    <button class="btn btn-sm" type="button" onclick={() => sendScreenKey('alt+tab')} disabled={screenBusy}>Send Alt+Tab</button>
+                  {/if}
+                {/if}
                 <button class="btn btn-sm" type="button" aria-pressed={screenSizeMode === 'wide'}
                         onclick={() => (screenSizeMode = screenSizeMode === 'fit' ? 'wide' : 'fit')}>Fill width</button>
-                <button class="btn btn-sm" type="button" onclick={() => { screenHeight = 65; screenSizeMode = 'fit'; }}>Reset</button>
+                <button class="btn btn-sm" type="button" onclick={() => { screenHeight = null; screenSizeMode = 'fit'; }}>Reset</button>
               </div>
 
               {#if screenError}
@@ -2453,7 +2442,8 @@
                 <div
                   bind:this={screenStageEl}
                   class="screen-stage"
-                  style:--screen-height={screenHeight + "dvh"}
+                  style:--screen-height={screenHeight ? screenHeight + "dvh" : undefined}
+                  style:--screen-ratio={screenRatio}
                   class:desktop-mode={screenInputMode === 'desktop'}
                   class:screen-wide={screenSizeMode === 'wide'}
                   class:screen-focused={screenFocused}
@@ -2470,6 +2460,10 @@
                     src={screenImg}
                     alt="Remote screen"
                     class="screen-img"
+                    onload={(event) => {
+                      const { naturalWidth, naturalHeight } = event.currentTarget;
+                      if (naturalHeight) screenRatio = naturalWidth / naturalHeight;
+                    }}
                     draggable="false"
                     onclick={handleScreenClick}
                     ondblclick={handleScreenDblClick}
