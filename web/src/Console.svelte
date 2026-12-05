@@ -12,15 +12,21 @@
   import {
     Check,
     Ellipsis,
+    Focus,
     Search,
     Copy,
     Link,
     Maximize,
     Minimize,
     ListChecks,
+    Maximize2,
+    Minimize2,
     Monitor,
+    PanelLeftClose,
+    PanelLeftOpen,
     Plus,
     RefreshCw,
+    UserRound,
   } from '@lucide/svelte';
 
   let {
@@ -96,7 +102,8 @@
   let driveDirectoryRequest = 0;
   let driveEntries = $state([]);
   let driveLoading = $state(false);
-  let driveView = $state('grid');
+  let driveView = $state('list');
+  let openFileMenu = $state('');
   let driveSearch = $state('');
   let driveNotice = $state('');
   let driveUploadBusy = $state(false);
@@ -122,6 +129,7 @@
   let screenStageEl = $state(null);
   let screenFocused = $state(false);
   let screenFullscreen = $state(false);
+  let screenSizeMode = $state('fit'); // 'fit' | 'wide'
   let screenKeyBuf = '';
   let screenKeyTimer = null;
 
@@ -536,8 +544,9 @@
   });
 
   onMount(() => {
-    sidebarCollapsed = localStorage.getItem('pluxa_sidebar') === '1';
-    driveView = localStorage.getItem('pluxa_drive_view') || 'grid';
+    const savedSidebar = localStorage.getItem('pluxa_sidebar');
+    sidebarCollapsed = savedSidebar !== null ? savedSidebar === '1' : window.innerWidth <= 1080;
+    driveView = localStorage.getItem('pluxa_drive_view') || 'list';
     const savedInput = localStorage.getItem('pluxa_screen_input');
     if (savedInput === 'desktop' || savedInput === 'touch') {
       screenInputMode = savedInput;
@@ -549,12 +558,16 @@
     };
     const onDocClick = (event) => {
       const target = event.target instanceof Element ? event.target : null;
-      if (!target?.closest('.row-menu-wrap')) openActionMenuId = '';
+      if (!target?.closest('.row-menu-wrap')) {
+        openActionMenuId = '';
+        openFileMenu = '';
+      }
       if (!target?.closest('.machine-state-wrap')) openStatusId = '';
     };
     const onDocKey = (event) => {
       if (event.key === 'Escape') {
         openActionMenuId = '';
+        openFileMenu = '';
         openStatusId = '';
       }
     };
@@ -1698,8 +1711,8 @@
 </script>
 
 <div class="console-shell" class:collapsed={sidebarCollapsed}
-     class:screen-focus={screenFocusMode && activeTab === 'fleet' && selectedDevice && inspectorTab === 'screen'}>
-  <!-- Clean Collapsible Desktop Left Sidebar -->
+     class:screen-focus={(screenFocusMode || screenFullscreen) && activeTab === 'fleet' && selectedDevice && inspectorTab === 'screen'}>
+  <!-- Collapsible Desktop & Tablet Left Sidebar -->
   <aside class="sidebar">
     <div class="sidebar-top">
       <div class="sidebar-brand">
@@ -1710,7 +1723,7 @@
             title="Expand sidebar"
             aria-label="Expand sidebar"
           >
-            <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 18 15 12 9 6"/></svg>
+            <PanelLeftOpen size={17} strokeWidth={2} aria-hidden="true" />
           </button>
         {:else}
           <button class="brand" onclick={() => navigate('/')} title="Pluxa Home">
@@ -1723,7 +1736,7 @@
             title="Collapse sidebar"
             aria-label="Collapse sidebar"
           >
-            <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="15 18 9 12 15 6"/></svg>
+            <PanelLeftClose size={17} strokeWidth={2} aria-hidden="true" />
           </button>
         {/if}
       </div>
@@ -2171,48 +2184,78 @@
               {/each}
             </div>
           {:else}
-            <div style="overflow-x:auto">
-              <table class="data-table">
-                <thead>
-                  <tr>
-                    <th>Name</th>
-                    <th>Type</th>
-                    <th>Size</th>
-                    <th style="text-align:right">Actions</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {#each driveFilteredEntries as entry (entry.name)}
-                    {@const kind = fileKind(entry)}
-                    <tr class="cloud-list-row" onclick={() => openDriveEntry(entry)}>
-                      <td>
-                        <span style="display:inline-flex;align-items:center;gap:8px">
-                          {#if kind === 'folder'}
-                            <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="var(--emerald)" stroke-width="2"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg>
-                          {:else}
-                            <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="var(--text-muted)" stroke-width="2"><path d="M13 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9z"/><polyline points="13 2 13 9 20 9"/></svg>
-                          {/if}
-                          <span style="font-weight:500">{entry.name}</span>
-                        </span>
-                      </td>
-                      <td><span class="badge">{kind}</span></td>
-                      <td class="mono" style="color:var(--text-secondary)">{entry.type === 'dir' ? '-' : formatBytes(entry.size)}</td>
-                      <td style="text-align:right">
+            <div class="file-list" role="list">
+              {#each driveFilteredEntries as entry (entry.name)}
+                {@const kind = fileKind(entry)}
+                <div class="file-row" role="listitem">
+                  <button type="button" class="file-row-main" onclick={() => openDriveEntry(entry)}>
+                    <span class="file-row-icon" class:is-folder={kind === 'folder'}>
+                      {#if kind === 'folder'}
+                        <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg>
+                      {:else}
+                        <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2"><path d="M13 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9z"/><polyline points="13 2 13 9 20 9"/></svg>
+                      {/if}
+                    </span>
+                    <span class="file-row-name">{entry.name}</span>
+                    <span class="file-row-meta mono">
+                      {entry.type === 'dir' ? 'Folder' : `${kind} · ${formatBytes(entry.size)}`}
+                    </span>
+                  </button>
+
+                  <div class="file-row-actions row-menu-wrap">
+                    <button
+                      type="button"
+                      class="icon-btn"
+                      aria-haspopup="menu"
+                      aria-expanded={openFileMenu === entry.name}
+                      aria-label={`Actions for ${entry.name}`}
+                      title={`Actions for ${entry.name}`}
+                      onclick={(e) => {
+                        e.stopPropagation();
+                        openFileMenu = openFileMenu === entry.name ? '' : entry.name;
+                      }}
+                    >
+                      <Ellipsis size={15} aria-hidden="true" />
+                    </button>
+                    {#if openFileMenu === entry.name}
+                      <div class="row-menu" role="menu" aria-label={`Actions for ${entry.name}`}>
+                        <button
+                          type="button"
+                          role="menuitem"
+                          onclick={() => {
+                            openFileMenu = '';
+                            openDriveEntry(entry);
+                          }}
+                        >
+                          Open
+                        </button>
                         {#if entry.type !== 'dir'}
-                          <div style="display:inline-flex;gap:6px">
-                            <button class="icon-btn" onclick={(e) => copyDriveFile(entry, e)} title="Copy to transfer">
-                              <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
-                            </button>
-                            <button class="icon-btn" onclick={(e) => downloadDriveFile(entry, e)} title="Download">
-                              <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
-                            </button>
-                          </div>
+                          <button
+                            type="button"
+                            role="menuitem"
+                            onclick={(e) => {
+                              openFileMenu = '';
+                              downloadDriveFile(entry, e);
+                            }}
+                          >
+                            Download
+                          </button>
+                          <button
+                            type="button"
+                            role="menuitem"
+                            onclick={(e) => {
+                              openFileMenu = '';
+                              copyDriveFile(entry, e);
+                            }}
+                          >
+                            Copy to transfer
+                          </button>
                         {/if}
-                      </td>
-                    </tr>
-                  {/each}
-                </tbody>
-              </table>
+                      </div>
+                    {/if}
+                  </div>
+                </div>
+              {/each}
             </div>
           {/if}
           {:else if inspectorTab === 'artifacts'}
@@ -2318,6 +2361,34 @@
                 </div>
 
                 <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+                  {#if screenImg}
+                    <button
+                      type="button"
+                      class="btn btn-sm"
+                      class:btn-emerald={screenFocused}
+                      onclick={() => {
+                        if (screenFocused) {
+                          screenStageEl?.blur();
+                          screenFocused = false;
+                        } else {
+                          screenStageEl?.focus();
+                          screenFocused = true;
+                        }
+                      }}
+                      title="Toggle keyboard/workspace focus"
+                    >
+                      <Focus size={14} strokeWidth={2} aria-hidden="true" />
+                      <span>{screenFocused ? 'Focused' : 'Focus'}</span>
+                    </button>
+                    <button
+                      type="button"
+                      class="btn btn-sm"
+                      onclick={() => (screenSizeMode = screenSizeMode === 'fit' ? 'wide' : 'fit')}
+                      title="Resize screen viewport"
+                    >
+                      <span>{screenSizeMode === 'fit' ? 'Resize: Fit' : 'Resize: Fill'}</span>
+                    </button>
+                  {/if}
                   {#if canSendScreenInput}
                   <div class="mode-segment" style="width:auto" role="radiogroup" aria-label="Control Mode">
                     <button
@@ -2364,9 +2435,9 @@
                           aria-label={screenFullscreen ? 'Exit fullscreen' : 'Fullscreen'}
                           title={screenFullscreen ? 'Exit fullscreen' : 'Fullscreen'}>
                     {#if screenFullscreen}
-                      <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2"><polyline points="4 14 10 14 10 20"/><polyline points="20 10 14 10 14 4"/><line x1="14" y1="10" x2="21" y2="3"/><line x1="3" y1="21" x2="10" y2="14"/></svg>
+                      <Minimize2 size={15} strokeWidth={2} aria-hidden="true" />
                     {:else}
-                      <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2"><polyline points="15 3 21 3 21 9"/><polyline points="9 21 3 21 3 15"/><line x1="21" y1="3" x2="14" y2="10"/><line x1="3" y1="21" x2="10" y2="14"/></svg>
+                      <Maximize2 size={15} strokeWidth={2} aria-hidden="true" />
                     {/if}
                   </button>
                 </div>
@@ -2392,6 +2463,8 @@
                   class="screen-stage"
                   style:--screen-height={screenHeight + "dvh"}
                   class:desktop-mode={screenInputMode === 'desktop'}
+                  class:screen-wide={screenSizeMode === 'wide'}
+                  class:screen-focused={screenFocused}
                   role="application"
                   aria-label="Remote desktop screen"
                   tabindex="0"
@@ -3110,7 +3183,7 @@
   </div>
 </Dialog>
 
-<!-- Clean Monochrome Mobile Bottom Navigation -->
+<!-- Floating Mobile Bottom Navigation (Machines, Jobs, Account) -->
 <nav class="mobile-bar" aria-label="Console navigation">
   <button class:active={activeTab === 'fleet'} aria-current={activeTab === 'fleet' ? 'page' : undefined} onclick={() => switchTab('fleet')}>
     <Monitor size={18} strokeWidth={2} aria-hidden="true" />
@@ -3119,5 +3192,9 @@
   <button class:active={activeTab === 'jobs'} aria-current={activeTab === 'jobs' ? 'page' : undefined} onclick={() => switchTab('jobs')}>
     <ListChecks size={18} strokeWidth={2} aria-hidden="true" />
     <span>Jobs</span>
+  </button>
+  <button class:active={activeTab === 'account'} aria-current={activeTab === 'account' ? 'page' : undefined} onclick={() => { switchTab('account'); fetchSessions(); }}>
+    <UserRound size={18} strokeWidth={2} aria-hidden="true" />
+    <span>Account</span>
   </button>
 </nav>
