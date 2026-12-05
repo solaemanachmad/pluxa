@@ -2703,3 +2703,31 @@ html, body {
   filter: brightness(0.92);
 }
 
+/* Let the remote image fill the workspace while preserving pointer geometry. */
+.ws-screen-wrap .screen-stage:not(:fullscreen) {
+  height: var(--screen-height, 65dvh);
+  min-height: 160px;
+}
+.ws-screen-wrap .screen-stage:not(:fullscreen) .screen-img {
+  width: auto;
+  height: auto;
+  max-width: 100%;
+  max-height: 100%;
+}
+.console-shell.screen-focus { grid-template-columns: minmax(0, 1fr); }
+.console-shell.screen-focus .sidebar { display: none; }
+.console-shell.screen-focus .console-body {
+  max-width: none;
+  padding: 4px 8px 8px;
+}
+.console-shell.screen-focus .console-header { display: none; }
+.console-shell.screen-focus .ws-screen-wrap { padding-inline: 4px; }
+.screen-sizing:not([hidden]), .screen-sizing label {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+}
+.screen-sizing:not([hidden]) { margin-bottom: 10px; }
+.screen-sizing label { color: var(--text-secondary); font-size: 13px; }
+.console-shell.screen-focus ~ .mobile-bar { display: none; }

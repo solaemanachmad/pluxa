@@ -15,6 +15,8 @@
     Search,
     Copy,
     Link,
+    Maximize,
+    Minimize,
     ListChecks,
     Monitor,
     Plus,
@@ -106,6 +108,9 @@
 
   // Live Screen state
   let screenImg = $state('');
+  let screenFocusMode = $state(false);
+  let screenHeight = $state(65);
+  let showScreenSizing = $state(false);
   let screenMeta = $state({ width: 1920, height: 1080 });
   let screenLoading = $state(false);
   let screenAuto = $state(false);
@@ -1692,7 +1697,8 @@
   });
 </script>
 
-<div class="console-shell" class:collapsed={sidebarCollapsed}>
+<div class="console-shell" class:collapsed={sidebarCollapsed}
+     class:screen-focus={screenFocusMode && activeTab === 'fleet' && selectedDevice && inspectorTab === 'screen'}>
   <!-- Clean Collapsible Desktop Left Sidebar -->
   <aside class="sidebar">
     <div class="sidebar-top">
@@ -2309,9 +2315,6 @@
                   {#if screenImg}
                     <span class="badge mono">{screenMeta.width}×{screenMeta.height}</span>
                   {/if}
-                  {#if screenInputMode === 'desktop' && screenFocused}
-                    <span class="badge emerald">Keyboard Active</span>
-                  {/if}
                 </div>
 
                 <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
@@ -2347,7 +2350,19 @@
                   {/if}
 
                   {/if}
-                  <button class="icon-btn" onclick={toggleScreenFullscreen} title={screenFullscreen ? 'Exit Fullscreen' : 'Fullscreen'}>
+                  <button class="btn btn-sm" type="button"
+                          aria-pressed={screenFocusMode}
+                          onclick={() => (screenFocusMode = !screenFocusMode)}>
+                    {#if screenFocusMode}<Minimize size={15} aria-hidden="true" /> Exit focus
+                    {:else}<Maximize size={15} aria-hidden="true" /> Focus{/if}
+                  </button>
+                  <button class="btn btn-sm" type="button" aria-expanded={showScreenSizing}
+                          aria-controls="screen-sizing" onclick={() => (showScreenSizing = !showScreenSizing)}>
+                    Resize
+                  </button>
+                  <button class="icon-btn" onclick={toggleScreenFullscreen} disabled={!screenImg}
+                          aria-label={screenFullscreen ? 'Exit fullscreen' : 'Fullscreen'}
+                          title={screenFullscreen ? 'Exit fullscreen' : 'Fullscreen'}>
                     {#if screenFullscreen}
                       <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2"><polyline points="4 14 10 14 10 20"/><polyline points="20 10 14 10 14 4"/><line x1="14" y1="10" x2="21" y2="3"/><line x1="3" y1="21" x2="10" y2="14"/></svg>
                     {:else}
@@ -2355,6 +2370,15 @@
                     {/if}
                   </button>
                 </div>
+              </div>
+
+              <div class="screen-sizing" id="screen-sizing" hidden={!showScreenSizing}>
+                <label>
+                  Screen height
+                  <input type="range" min="35" max="95" step="5" bind:value={screenHeight}
+                         aria-valuetext={screenHeight + '% of viewport height'} />
+                </label>
+                <button class="btn btn-sm" type="button" onclick={() => (screenHeight = 65)}>Reset</button>
               </div>
 
               {#if screenError}
@@ -2366,6 +2390,7 @@
                 <div
                   bind:this={screenStageEl}
                   class="screen-stage"
+                  style:--screen-height={screenHeight + "dvh"}
                   class:desktop-mode={screenInputMode === 'desktop'}
                   role="application"
                   aria-label="Remote desktop screen"
@@ -2390,7 +2415,7 @@
                   <div class="screen-hint">View-only screen capture</div>
                 {:else if screenInputMode === 'desktop'}
                   <div class="screen-hint">
-                    <span>Click screen to focus · Left/Right/Double click · Scroll wheel · Type directly on your keyboard</span>
+                    <span>{screenFocused ? 'Keyboard active' : 'Click screen to focus'} · Left/Right/Double click · Scroll wheel</span>
                   </div>
                 {:else}
                   <div class="screen-controls">
