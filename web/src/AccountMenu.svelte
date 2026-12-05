@@ -1,7 +1,7 @@
 <script>
   import { Activity, House, LogOut, Moon, Plug, Settings, Sun, User } from '@lucide/svelte';
 
-  let { user, theme, onTheme, onActivity, onModules, onAccount, onHome, onSignOut } = $props();
+  let { user, theme, dock = false, active = false, onTheme, onActivity, onModules, onAccount, onHome, onSignOut } = $props();
   let disclosure = $state();
   let trigger = $state();
 
@@ -27,9 +27,10 @@
 
 <svelte:window onclick={closeOutside} onkeydown={closeOnEscape} />
 
-<details class="account-disclosure" bind:this={disclosure}>
-  <summary class="toolbar-control" bind:this={trigger} aria-label="Account menu" title="Account menu">
+<details class="account-disclosure" class:dock-account={dock} bind:this={disclosure}>
+  <summary class="toolbar-control" class:active bind:this={trigger} aria-label="Account menu" title="Account menu">
     <User size={18} strokeWidth={1.8} aria-hidden="true" />
+    {#if dock}<span>Account</span>{/if}
   </summary>
   <div class="account-panel">
     {#if user?.email}

@@ -26,7 +26,6 @@
     PanelLeftOpen,
     Plus,
     RefreshCw,
-    UserRound,
   } from '@lucide/svelte';
 
   let {
@@ -1710,6 +1709,14 @@
   });
 </script>
 
+{#snippet accountMenu(dock)}
+  <AccountMenu user={currentUser} {theme} {dock} active={activeTab === 'account'} onTheme={toggleTheme}
+               onActivity={() => { switchTab('audit'); fetchAuditLogs(); }}
+               onModules={() => { switchTab('extensions'); fetchExtensions(); }}
+               onAccount={() => { switchTab('account'); fetchSessions(); }}
+               onHome={() => navigate('/')} {onSignOut} />
+{/snippet}
+
 <div class="console-shell" class:collapsed={sidebarCollapsed}
      class:screen-focus={(screenFocusMode || screenFullscreen) && activeTab === 'fleet' && selectedDevice && inspectorTab === 'screen'}>
   <!-- Collapsible Desktop & Tablet Left Sidebar -->
@@ -1775,11 +1782,7 @@
                 aria-label="Connect AI client" title="Connect AI client">
           <Link size={16} aria-hidden="true" />
         </button>
-        <AccountMenu user={currentUser} {theme} onTheme={toggleTheme}
-                     onActivity={() => { switchTab('audit'); fetchAuditLogs(); }}
-                     onModules={() => { switchTab('extensions'); fetchExtensions(); }}
-                     onAccount={() => { switchTab('account'); fetchSessions(); }}
-                     onHome={() => navigate('/')} {onSignOut} />
+        <div class="header-account">{@render accountMenu(false)}</div>
       </div>
     </header>
 
@@ -3193,8 +3196,5 @@
     <ListChecks size={18} strokeWidth={2} aria-hidden="true" />
     <span>Jobs</span>
   </button>
-  <button class:active={activeTab === 'account'} aria-current={activeTab === 'account' ? 'page' : undefined} onclick={() => { switchTab('account'); fetchSessions(); }}>
-    <UserRound size={18} strokeWidth={2} aria-hidden="true" />
-    <span>Account</span>
-  </button>
+  {@render accountMenu(true)}
 </nav>
