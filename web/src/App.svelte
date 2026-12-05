@@ -1,6 +1,7 @@
 <script>
   import { onMount } from 'svelte';
   import Home from './Home.svelte';
+  import Docs from './Docs.svelte';
   import Auth from './Auth.svelte';
   import Console from './Console.svelte';
 
@@ -152,6 +153,8 @@
     {navigate}
     {onAuthenticated}
   />
+{:else if route === '/docs'}
+  <Docs {theme} {toggleTheme} {authenticated} />
 {:else}
   <Home
     {theme}

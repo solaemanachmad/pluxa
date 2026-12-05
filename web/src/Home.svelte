@@ -93,7 +93,7 @@
 
   <footer class="landing-footer">
     <div class="landing-width footer-inner">
-      <a href="https://github.com/solaemanachmad/pluxa#readme">Documentation <ArrowUpRight size={14} aria-hidden="true" /></a>
+      <a href="/docs">Documentation <ArrowUpRight size={14} aria-hidden="true" /></a>
       {#if hubOnline !== null}
         <span class="footer-status">
           <i class="status-dot" class:status-online={hubOnline} aria-hidden="true"></i>

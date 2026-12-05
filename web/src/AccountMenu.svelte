@@ -47,7 +47,7 @@
       </button>
     {/if}
     {#if onActivity}<button type="button" onclick={() => select(onActivity)}><Activity size={16} aria-hidden="true" /> Activity</button>{/if}
-    {#if onModules}<button type="button" onclick={() => select(onModules)}><Plug size={16} aria-hidden="true" /> Modules</button>{/if}
+    {#if onModules}<button type="button" onclick={() => select(onModules)}><Plug size={16} aria-hidden="true" /> Integrations</button>{/if}
     {#if onHome}<button type="button" onclick={() => select(onHome)}><House size={16} aria-hidden="true" /> Home</button>{/if}
     <button type="button" class="account-sign-out" onclick={() => select(onSignOut)}>
       <LogOut size={16} strokeWidth={1.8} aria-hidden="true" />

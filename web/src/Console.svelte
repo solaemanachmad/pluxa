@@ -1,4 +1,5 @@
 <script>
+  import ThemeToggle from './ThemeToggle.svelte';
   import AccountMenu from './AccountMenu.svelte';
   import { onMount, tick } from 'svelte';
   import InteractiveTerminal from './InteractiveTerminal.svelte';
@@ -24,6 +25,7 @@
     PanelLeftClose,
     PanelLeftOpen,
     Plus,
+    Plug,
     RefreshCw,
   } from '@lucide/svelte';
 
@@ -241,6 +243,9 @@
       : allMachines;
   });
 
+  let canWriteDrive = $derived(allMachines.some(machine =>
+    machine.device_id === driveDevice && machine.online && ['workspace', 'full'].includes(machine.mode)
+  ));
   let selectedMachine = $derived(allMachines.find(machine => machine.device_id === selectedDeviceId));
   let selectedDevice = $derived(selectedMachine?.raw ?? selectedMachine);
 
@@ -303,11 +308,16 @@
     jobs: 'Jobs',
     files: 'Files',
     enroll: 'Add machine',
-    extensions: 'Modules',
+    extensions: 'Integrations',
     console: 'MCP diagnostics',
     audit: 'Activity',
     account: 'Account'
   };
+
+  function openIntegrations() {
+    switchTab('extensions');
+    fetchExtensions();
+  }
 
   function modeLabel(mode) {
     if (mode === 'readonly') return 'Read Only';
@@ -1670,12 +1680,15 @@
 
   async function handleDriveUpload(e) {
     const files = Array.from(e.target.files || []);
-    if (!files.length || !driveDevice) return;
+    if (!files.length || !canWriteDrive || driveUploadBusy) return;
+    const destination = driveDevice;
+    const directory = drivePath || '.';
+    const uploads = files.map(file => ({ file, path: driveAgentPath(driveEntryPath(file.name), destination) }));
     driveUploadBusy = true;
     driveNotice = '';
     let okCount = 0;
     try {
-      for (const file of files) {
+      for (const { file, path } of uploads) {
         const buf = await file.arrayBuffer();
         const bytes = new Uint8Array(buf);
         let binary = '';
@@ -1685,14 +1698,14 @@
         }
         const b64 = btoa(binary);
         const j = await callMcpTool('write', {
-          device: driveDevice,
-          path: driveAgentPath(driveEntryPath(file.name)),
+          device: destination,
+          path,
           content_base64: b64
         });
-        if (!j.result?.isError) okCount += 1;
+        if (j.result && !j.result.isError) okCount += 1;
       }
       driveNotice = `Uploaded ${okCount}/${files.length} file(s).`;
-      await loadDriveDir(drivePath || '.');
+      if (driveDevice === destination && drivePath === directory) await loadDriveDir(directory, destination);
     } catch (err) {
       driveNotice = `Upload error: ${err.message}`;
     } finally {
@@ -1709,9 +1722,9 @@
 </script>
 
 {#snippet accountMenu(dock)}
-  <AccountMenu user={currentUser} {theme} {dock} active={activeTab === 'account'} onTheme={toggleTheme}
+  <AccountMenu user={currentUser} {theme} {dock} active={activeTab === 'account'}
                onActivity={() => { switchTab('audit'); fetchAuditLogs(); }}
-               onModules={() => { switchTab('extensions'); fetchExtensions(); }}
+               onModules={dock ? openIntegrations : undefined}
                onAccount={() => { switchTab('account'); fetchSessions(); }}
                onHome={() => navigate('/')} {onSignOut} />
 {/snippet}
@@ -1762,6 +1775,14 @@
           </span>
         </button>
 
+        <button class="side-item" class:active={activeTab === 'extensions'}
+                aria-current={activeTab === 'extensions' ? 'page' : undefined}
+                aria-label="Integrations" title="Integrations" onclick={openIntegrations}>
+          <span class="side-item-left">
+            <Plug size={16} strokeWidth={2} aria-hidden="true" />
+            {#if !sidebarCollapsed}<span>Integrations</span>{/if}
+          </span>
+        </button>
       </nav>
     </div>
   </aside>
@@ -1781,6 +1802,7 @@
                 aria-label="Connect AI client" title="Connect AI client">
           <Link size={16} aria-hidden="true" />
         </button>
+        <ThemeToggle {theme} onclick={toggleTheme} />
         <div class="header-account">{@render accountMenu(false)}</div>
       </div>
     </header>
@@ -1869,7 +1891,7 @@
                       {:else}
                         <svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg>
                       {/if}
-                      <span>{modeLabel(m.mode)}</span>
+                      <span>{m.mode === 'readonly' ? 'Read' : modeLabel(m.mode)}</span>
                     </span>
 
                     <div class="machine-state-wrap">
@@ -2067,7 +2089,7 @@
               </div>
 
               <input bind:this={driveUploadInput} type="file" multiple hidden onchange={handleDriveUpload} />
-              <button class="hdr-ctrl hdr-primary" onclick={() => driveUploadInput?.click()} disabled={driveUploadBusy || !driveDevice}>
+              <button class="btn btn-sm btn-primary files-upload" onclick={() => driveUploadInput?.click()} disabled={driveUploadBusy || !canWriteDrive} title={!canWriteDrive ? 'This destination does not allow uploads' : 'Choose files to upload'}>
                 <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
                 <span>{driveUploadBusy ? 'Uploading…' : 'Upload'}</span>
               </button>
@@ -2083,7 +2105,7 @@
                     <span class="mono">{fileClipboard.deviceName} / {fileClipboard.fileName}</span>
                   </div>
                   <div style="display:flex;align-items:center;gap:6px">
-                    <button class="btn btn-sm btn-emerald" onclick={pasteDriveHere} disabled={pasteBusy}>
+                    <button class="btn btn-sm btn-emerald" onclick={pasteDriveHere} disabled={pasteBusy || !canWriteDrive}>
                       {pasteBusy ? 'Transferring…' : 'Paste Here'}
                     </button>
                     <button class="icon-btn" style="width:26px;height:26px" onclick={() => (fileClipboard = null)} title="Clear clipboard">
@@ -2548,7 +2570,7 @@
                 </button>
               </div>
 
-              <p class="pair-instruction">After starting the agent, open the approval link shown in its terminal.</p>
+              <p class="pair-instruction">Open the approval link shown by the agent to review it without typing a code.</p>
               <div style="margin-top:12px">
                 <button class="options-toggle" type="button" onclick={() => (showEnrollOptions = !showEnrollOptions)}>
                   <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" style={showEnrollOptions ? 'transform:rotate(90deg);transition:transform 0.14s' : 'transition:transform 0.14s'}><polyline points="9 18 15 12 9 6"/></svg>
@@ -2595,13 +2617,14 @@
                   </div>
                 </form>
               {:else}
+                <p class="pair-instruction pairing-fallback">If you cannot open the agent’s link, enter its pairing code.</p>
                 <form class="pair-code-form" onsubmit={previewPairing}>
                   <input class="input mono" bind:value={pairCode} placeholder="PLX-XXXXXXXXXXXX" aria-label="Pairing code" disabled={pairBusy} required />
                   <button class="btn btn-primary" disabled={pairBusy}>Review device</button>
                 </form>
               {/if}
               {#if pairNotice}
-                <p style="color:var(--emerald);font-size:12.5px;margin:10px 0 0">{pairNotice}</p>
+                <p class="pair-instruction" role="status">{pairNotice}</p>
               {/if}
 
             </div>

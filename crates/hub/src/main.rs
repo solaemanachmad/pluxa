@@ -68,6 +68,7 @@ async fn main() -> anyhow::Result<()> {
         .route("/signup", get(portal::index_page))
         .route("/forgot", get(portal::index_page))
         .route("/console", get(portal::index_page))
+        .route("/docs", get(portal::index_page))
         .route("/style.css", get(portal::style_css))
         .route("/app.js", get(portal::app_js))
         .route("/win", get(portal::install_ps1))
