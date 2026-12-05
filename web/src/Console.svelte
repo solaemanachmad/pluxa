@@ -8,9 +8,10 @@
   import DeviceJobs from './DeviceJobs.svelte';
   import Jobs from './Jobs.svelte';
   import PluxaLogo from './PluxaLogo.svelte';
+  import Dialog from './Dialog.svelte';
   import {
     Check,
-    ChevronRight,
+    Ellipsis,
     Search,
     Copy,
     Link,
@@ -36,6 +37,11 @@
   let activeTab = $state('fleet');
   let sidebarCollapsed = $state(false);
   let showConnectModal = $state(false);
+  let openStatusId = $state('');
+  let openActionMenuId = $state('');
+  let revokeTarget = $state(null);
+  let revokeBusy = $state(false);
+  let pendingUrlDeviceId = $state('');
   let auditLogs = $state([]);
   let activeSessions = $state([]);
   let extensions = $state([]);
@@ -432,6 +438,98 @@
     await fetchExtensions();
   }
 
+  const VALID_TABS = new Set(['fleet', 'jobs', 'enroll', 'extensions', 'console', 'audit', 'account']);
+
+  function syncConsoleUrl(push = false) {
+    const params = new URLSearchParams(window.location.search);
+    if (activeTab && activeTab !== 'fleet') params.set('tab', activeTab);
+    else if (selectedDeviceId || machineQuery.trim()) params.set('tab', 'fleet');
+    else params.delete('tab');
+
+    if (activeTab === 'fleet' && selectedDeviceId) {
+      params.set('device', selectedDeviceId);
+      if (inspectorTab && inspectorTab !== 'files') params.set('view', inspectorTab);
+      else params.delete('view');
+    } else {
+      params.delete('device');
+      params.delete('view');
+    }
+
+    if (activeTab === 'fleet' && machineQuery.trim()) {
+      params.set('q', machineQuery.trim());
+    } else {
+      params.delete('q');
+    }
+
+    if (activeTab !== 'jobs') {
+      params.delete('job');
+      params.delete('status');
+      params.delete('target');
+    }
+
+    const qs = params.toString();
+    const next = qs ? `${window.location.pathname}?${qs}` : window.location.pathname;
+    if (window.location.pathname + window.location.search !== next) {
+      if (push) window.history.pushState({}, '', next);
+      else window.history.replaceState({}, '', next);
+    }
+  }
+
+  function switchTab(tab, push = true) {
+    activeTab = tab;
+    selectedDeviceId = null;
+    pendingUrlDeviceId = '';
+    screenAuto = false;
+    openActionMenuId = '';
+    openStatusId = '';
+    syncConsoleUrl(push);
+  }
+
+  function applyConsoleUrl() {
+    const params = new URLSearchParams(window.location.search);
+    const tabParam = params.get('tab');
+    const nextTab = tabParam && VALID_TABS.has(tabParam) ? tabParam : 'fleet';
+    activeTab = nextTab;
+    screenAuto = false;
+    openActionMenuId = '';
+    openStatusId = '';
+
+    if (nextTab === 'fleet') {
+      machineQuery = params.get('q') || '';
+      const deviceParam = params.get('device') || '';
+      const viewParam = params.get('view') || 'files';
+      if (deviceParam) {
+        const machine = allMachines.find((item) => item.device_id === deviceParam);
+        if (machine) {
+          pendingUrlDeviceId = '';
+          openInspector(machine, viewParam, null, false);
+        } else {
+          pendingUrlDeviceId = deviceParam;
+          inspectorTab = viewParam;
+        }
+      } else {
+        pendingUrlDeviceId = '';
+        selectedDeviceId = null;
+      }
+    } else {
+      pendingUrlDeviceId = '';
+      selectedDeviceId = null;
+      if (nextTab === 'audit') fetchAuditLogs();
+      else if (nextTab === 'extensions') fetchExtensions();
+      else if (nextTab === 'account') fetchSessions();
+    }
+  }
+
+  $effect(() => {
+    if (!pendingUrlDeviceId || activeTab !== 'fleet') return;
+    const machine = allMachines.find((item) => item.device_id === pendingUrlDeviceId);
+    if (machine) {
+      const targetView = inspectorTab || 'files';
+      pendingUrlDeviceId = '';
+      openInspector(machine, targetView, null, false);
+    }
+  });
+
   onMount(() => {
     sidebarCollapsed = localStorage.getItem('pluxa_sidebar') === '1';
     driveView = localStorage.getItem('pluxa_drive_view') || 'grid';
@@ -444,7 +542,23 @@
     const onFsChange = () => {
       screenFullscreen = Boolean(document.fullscreenElement);
     };
+    const onDocClick = (event) => {
+      const target = event.target instanceof Element ? event.target : null;
+      if (!target?.closest('.row-menu-wrap')) openActionMenuId = '';
+      if (!target?.closest('.machine-state-wrap')) openStatusId = '';
+    };
+    const onDocKey = (event) => {
+      if (event.key === 'Escape') {
+        openActionMenuId = '';
+        openStatusId = '';
+      }
+    };
+    const onPopState = () => applyConsoleUrl();
+
     document.addEventListener('fullscreenchange', onFsChange);
+    document.addEventListener('click', onDocClick);
+    document.addEventListener('keydown', onDocKey);
+    window.addEventListener('popstate', onPopState);
     fetchAuditLogs();
     fetchExtensions();
     const pairParam = new URLSearchParams(window.location.hash.slice(1)).get('pair') ??
@@ -452,10 +566,18 @@
     if (pairParam) {
       activeTab = 'enroll';
       pairCode = pairParam.trim().toUpperCase();
-      window.history.replaceState({}, '', '/console');
+      window.history.replaceState({}, '', '/console?tab=enroll');
       previewPairing();
       tick().then(() => document.getElementById('pairing-review')?.scrollIntoView({ block: 'start' }));
+    } else {
+      applyConsoleUrl();
     }
+    return () => {
+      document.removeEventListener('fullscreenchange', onFsChange);
+      document.removeEventListener('click', onDocClick);
+      document.removeEventListener('keydown', onDocKey);
+      window.removeEventListener('popstate', onPopState);
+    };
   });
 
   async function openQrModal(title, url) {
@@ -539,7 +661,7 @@
     return selectedDevice.os === 'windows' ? `PS ${label}>` : `${label}$`;
   }
 
-  async function openInspector(machine, tab = 'files', e) {
+  async function openInspector(machine, tab = 'files', e, pushUrl = true) {
     if (e) e.stopPropagation();
     const changed = selectedDevice?.device_id !== machine.device_id;
     activeTab = 'fleet';
@@ -548,6 +670,9 @@
     inspectorTab = !machine.online && !['jobs', 'artifacts'].includes(tab) ? 'jobs' : tab;
     if (!machine.online) screenAuto = false;
     playDevice = machine.device_id;
+    openActionMenuId = '';
+    openStatusId = '';
+    syncConsoleUrl(pushUrl);
     if (changed) {
       termLines = [];
       quickCmd = '';
@@ -1147,16 +1272,30 @@
     }
   }
 
-  async function revokeDevice(deviceId, e) {
+  function requestRevoke(machine, e) {
     if (e) e.stopPropagation();
-    if (!confirm(`Revoke access for "${deviceId}"?`)) return;
-    await fetch('/api/devices/revoke', {
-      method: 'POST',
-      headers: { 'content-type': 'application/json', Authorization: `Bearer ${sessionToken}` },
-      body: JSON.stringify({ device_id: deviceId })
-    });
-    if (selectedDevice?.device_id === deviceId) selectedDeviceId = null;
-    await refreshStatus();
+    revokeTarget = machine;
+  }
+
+  async function confirmRevoke() {
+    if (!revokeTarget || revokeBusy) return;
+    const deviceId = revokeTarget.device_id;
+    revokeBusy = true;
+    try {
+      await fetch('/api/devices/revoke', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', Authorization: `Bearer ${sessionToken}` },
+        body: JSON.stringify({ device_id: deviceId })
+      });
+      if (selectedDevice?.device_id === deviceId) {
+        selectedDeviceId = null;
+        syncConsoleUrl(true);
+      }
+      revokeTarget = null;
+      await refreshStatus();
+    } finally {
+      revokeBusy = false;
+    }
   }
 
   async function runConsoleTool() {
@@ -1584,14 +1723,14 @@
       </div>
 
       <nav class="side-nav">
-        <button class="side-item" class:active={activeTab === 'fleet'} aria-current={activeTab === 'fleet' ? 'page' : undefined} onclick={() => { activeTab = 'fleet'; selectedDeviceId = null; screenAuto = false; }} title="Machines">
+        <button class="side-item" class:active={activeTab === 'fleet'} aria-current={activeTab === 'fleet' ? 'page' : undefined} onclick={() => switchTab('fleet')} title="Machines">
           <span class="side-item-left">
             <Monitor size={16} strokeWidth={2} aria-hidden="true" />
             {#if !sidebarCollapsed}<span>Machines</span>{/if}
           </span>
         </button>
 
-        <button class="side-item" class:active={activeTab === 'jobs'} aria-current={activeTab === 'jobs' ? 'page' : undefined} onclick={() => { activeTab = 'jobs'; selectedDeviceId = null; screenAuto = false; }} title="Jobs">
+        <button class="side-item" class:active={activeTab === 'jobs'} aria-current={activeTab === 'jobs' ? 'page' : undefined} onclick={() => switchTab('jobs')} title="Jobs">
           <span class="side-item-left">
             <ListChecks size={16} strokeWidth={2} aria-hidden="true" />
             {#if !sidebarCollapsed}<span>Jobs</span>{/if}
@@ -1618,9 +1757,9 @@
           <Link size={16} aria-hidden="true" />
         </button>
         <AccountMenu user={currentUser} {theme} onTheme={toggleTheme}
-                     onActivity={() => { activeTab = 'audit'; fetchAuditLogs(); }}
-                     onModules={() => { activeTab = 'extensions'; fetchExtensions(); }}
-                     onAccount={() => { activeTab = 'account'; fetchSessions(); }}
+                     onActivity={() => { switchTab('audit'); fetchAuditLogs(); }}
+                     onModules={() => { switchTab('extensions'); fetchExtensions(); }}
+                     onAccount={() => { switchTab('account'); fetchSessions(); }}
                      onHome={() => navigate('/')} {onSignOut} />
       </div>
     </header>
@@ -1634,13 +1773,14 @@
               <label class="fleet-search-field">
                 <Search size={16} aria-hidden="true" />
                 <input type="search" bind:value={machineQuery}
+                       oninput={() => syncConsoleUrl(false)}
                        aria-label="Search machines" placeholder="Search machines" />
               </label>
               <button class="icon-btn fleet-refresh" onclick={() => refreshStatus()}
                       aria-label="Refresh machines" title="Refresh machines">
                 <RefreshCw size={16} aria-hidden="true" />
               </button>
-              <button class="btn btn-sm btn-primary fleet-enroll" onclick={() => (activeTab = 'enroll')}>
+              <button class="btn btn-sm btn-primary fleet-enroll" onclick={() => switchTab('enroll')}>
                 <Plus size={16} aria-hidden="true" /> Add machine
               </button>
             </div>
@@ -1649,12 +1789,12 @@
             <div class="empty-state">
               <Monitor size={28} strokeWidth={1.6} color="var(--text-muted)" aria-hidden="true" />
               <strong>No machines connected</strong>
-              <button class="btn btn-sm btn-primary" onclick={() => (activeTab = 'enroll')}>Add your first machine</button>
+              <button class="btn btn-sm btn-primary" onclick={() => switchTab('enroll')}>Add your first machine</button>
             </div>
           {:else if visibleMachines.length === 0}
             <div class="empty-state">
               <strong>No machines found</strong>
-              <button class="btn btn-sm" onclick={() => (machineQuery = '')}>Clear search</button>
+              <button class="btn btn-sm" onclick={() => { machineQuery = ''; syncConsoleUrl(false); }}>Clear search</button>
             </div>
           {:else}
             <div class="machine-table">
@@ -1711,30 +1851,74 @@
                       <span>{modeLabel(m.mode)}</span>
                     </span>
 
-                    <span class="machine-state">
-                      <span class="status-dot" class:status-online={m.online} class:status-pending={m.awaitingConnection}
-                            role="img" aria-label={stateLabel} title={stateLabel}></span>
-                      {#if !m.online && !m.awaitingConnection && m.last_seen}
-                        <time datetime={m.last_seen} title={new Date(m.last_seen).toLocaleString()}>
-                          {formatRelative(m.last_seen)}
-                        </time>
+                    <div class="machine-state-wrap">
+                      <button
+                        type="button"
+                        class="machine-state-btn"
+                        aria-expanded={openStatusId === m.device_id}
+                        aria-label={`Status: ${stateLabel}${!m.online && !m.awaitingConnection && m.last_seen ? `, last seen ${formatRelative(m.last_seen)}` : ''}`}
+                        onclick={(e) => {
+                          e.stopPropagation();
+                          openActionMenuId = '';
+                          openStatusId = openStatusId === m.device_id ? '' : m.device_id;
+                        }}
+                      >
+                        <span class="status-dot" class:status-online={m.online} class:status-pending={m.awaitingConnection} aria-hidden="true"></span>
+                        {#if !m.online && !m.awaitingConnection && m.last_seen}
+                          <time datetime={m.last_seen} title={new Date(m.last_seen).toLocaleString()}>
+                            {formatRelative(m.last_seen)}
+                          </time>
+                        {/if}
+                      </button>
+                      {#if openStatusId === m.device_id}
+                        <span class="status-hint" role="status">{stateLabel}</span>
                       {/if}
-                    </span>
+                    </div>
                   </div>
 
-                  <div class="m-actions">
-                    <button class="icon-btn" onclick={(e) => startRename(m, e)} title="Rename Machine">
-                      <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2"><path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"/><path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z"/></svg>
+                  <div class="m-actions row-menu-wrap">
+                    <button
+                      type="button"
+                      class="icon-btn"
+                      aria-haspopup="menu"
+                      aria-expanded={openActionMenuId === m.device_id}
+                      aria-label={`Actions for ${m.name}`}
+                      title={`Actions for ${m.name}`}
+                      onclick={(e) => {
+                        e.stopPropagation();
+                        openStatusId = '';
+                        openActionMenuId = openActionMenuId === m.device_id ? '' : m.device_id;
+                      }}
+                    >
+                      <Ellipsis size={16} aria-hidden="true" />
                     </button>
-                    {#if m.paired}
-                      <button class="icon-btn danger" onclick={(e) => revokeDevice(m.device_id, e)} title="Revoke Access">
-                        <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6M14 11v6"/><path d="M9 6V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2"/></svg>
-                      </button>
+                    {#if openActionMenuId === m.device_id}
+                      <div class="row-menu" role="menu" aria-label={`Actions for ${m.name}`}>
+                        <button
+                          type="button"
+                          role="menuitem"
+                          onclick={(e) => {
+                            openActionMenuId = '';
+                            startRename(m, e);
+                          }}
+                        >
+                          Rename
+                        </button>
+                        {#if m.paired}
+                          <button
+                            type="button"
+                            role="menuitem"
+                            class="danger"
+                            onclick={(e) => {
+                              openActionMenuId = '';
+                              requestRevoke(m, e);
+                            }}
+                          >
+                            Revoke access
+                          </button>
+                        {/if}
+                      </div>
                     {/if}
-                    <button class="icon-btn machine-next" onclick={() => openInspector(m, 'files')}
-                            aria-label={`Open ${m.name}`} title="Open machine">
-                      <ChevronRight size={17} aria-hidden="true" />
-                    </button>
                   </div>
                 </div>
               {/each}
@@ -1748,7 +1932,7 @@
         <div class="card ws-shell">
           <div class="ws-bar">
             <div class="ws-bar-left">
-              <button class="btn btn-sm" onclick={() => { screenAuto = false; selectedDeviceId = null; }}>
+              <button class="btn btn-sm" onclick={() => switchTab('fleet', true)}>
                 ← Machines
               </button>
               <div style="display:flex;align-items:center;gap:8px">
@@ -1774,7 +1958,7 @@
                 class="ws-tab"
                 class:active={inspectorTab === 'files'}
                 disabled={!selectedMachine.online}
-                onclick={() => { screenAuto = false; inspectorTab = 'files'; loadDriveDir(drivePath || '.', selectedDevice.device_id); }}
+                onclick={() => { screenAuto = false; inspectorTab = 'files'; syncConsoleUrl(false); loadDriveDir(drivePath || '.', selectedDevice.device_id); }}
               >
                 <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg>
                 <span>Files</span>
@@ -1782,19 +1966,19 @@
               <button
                 class="ws-tab"
                 class:active={inspectorTab === 'artifacts'}
-                onclick={() => { screenAuto = false; inspectorTab = 'artifacts'; }}
+                onclick={() => { screenAuto = false; inspectorTab = 'artifacts'; syncConsoleUrl(false); }}
               >Artifacts</button>
               <button
                 class="ws-tab"
                 class:active={inspectorTab === 'jobs'}
-                onclick={() => { screenAuto = false; inspectorTab = 'jobs'; }}
+                onclick={() => { screenAuto = false; inspectorTab = 'jobs'; syncConsoleUrl(false); }}
               >Jobs</button>
               <button
                 class="ws-tab"
                 class:active={inspectorTab === 'shell'}
                 disabled={!activeCapabilities.terminal}
                 title={activeCapabilities.terminal ? 'Open Terminal' : 'Terminal is unavailable for this agent'}
-                onclick={() => { screenAuto = false; inspectorTab = 'shell'; setTimeout(() => termInputEl?.focus(), 30); }}
+                onclick={() => { screenAuto = false; inspectorTab = 'shell'; syncConsoleUrl(false); setTimeout(() => termInputEl?.focus(), 30); }}
               >
                 <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2"><polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/></svg>
                 <span>Terminal</span>
@@ -1804,7 +1988,7 @@
                 class:active={inspectorTab === 'screen'}
                 disabled={!activeCapabilities.screen}
                 title={activeCapabilities.screen ? 'Open Screen' : 'Screen capture is unavailable for this agent'}
-                onclick={() => { inspectorTab = 'screen'; captureScreenFrame(); setTimeout(() => screenStageEl?.focus(), 60); }}
+                onclick={() => { inspectorTab = 'screen'; syncConsoleUrl(false); captureScreenFrame(); setTimeout(() => screenStageEl?.focus(), 60); }}
               >
                 <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="3" width="20" height="14" rx="2"/><line x1="8" y1="21" x2="16" y2="21"/><line x1="12" y1="17" x2="12" y2="21"/></svg>
                 <span>Screen</span>
@@ -2819,91 +3003,95 @@
 </div>
 
 <!-- CONNECT AI MODAL (OAuth URL + mcp.json) -->
-{#if showConnectModal}
-  <div class="modal-backdrop" role="presentation" onclick={(e) => e.target === e.currentTarget && (showConnectModal = false)}>
-    <div class="modal-card">
-      <div class="card-head">
-        <h2>Connect AI Client</h2>
-        <button class="icon-btn" onclick={() => (showConnectModal = false)} title="Close">
-          <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+<Dialog open={showConnectModal} title="Connect AI Client" onClose={() => (showConnectModal = false)}>
+  <div class="card-body">
+    <div class="field">
+      <span class="field-label">Remote MCP URL (OAuth 2.0)</span>
+      <div class="code-line">
+        <span>{mcpEndpoint}</span>
+        <button type="button" class="icon-btn" onclick={() => copyText(mcpEndpoint, 'm-url')} aria-label="Copy URL" title="Copy URL">
+          {#if copiedKey === 'm-url'}
+            <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="var(--emerald)" stroke-width="2.5"><polyline points="20 6 9 17 4 12"/></svg>
+          {:else}
+            <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
+          {/if}
         </button>
       </div>
-      <div class="card-body">
-        <div class="field">
-          <span class="field-label">Remote MCP URL (OAuth 2.0)</span>
-          <div class="code-line">
-            <span>{mcpEndpoint}</span>
-            <button class="icon-btn" onclick={() => copyText(mcpEndpoint, 'm-url')} title="Copy URL">
-              {#if copiedKey === 'm-url'}
-                <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="var(--emerald)" stroke-width="2.5"><polyline points="20 6 9 17 4 12"/></svg>
-              {:else}
-                <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
-              {/if}
-            </button>
-          </div>
-        </div>
-        <div class="field" style="margin-bottom:0">
-          <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px">
-            <span class="field-label" style="margin:0">mcp.json</span>
-            <button class="icon-btn" onclick={() => copyText(mcpConfigSnippet, 'm-json')} title="Copy JSON">
-              {#if copiedKey === 'm-json'}
-                <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="var(--emerald)" stroke-width="2.5"><polyline points="20 6 9 17 4 12"/></svg>
-              {:else}
-                <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
-              {/if}
-            </button>
-          </div>
-          <pre class="terminal-box" style="min-height:140px">{mcpConfigSnippet}</pre>
-          <button class="btn btn-sm" onclick={() => {
-            showConnectModal = false;
-            openQrModal('Mobile Console', `${baseUrl}/console`);
-          }}>Open on phone</button>
-        </div>
+    </div>
+    <div class="field" style="margin-bottom:0">
+      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px">
+        <span class="field-label" style="margin:0">mcp.json</span>
+        <button type="button" class="icon-btn" onclick={() => copyText(mcpConfigSnippet, 'm-json')} aria-label="Copy JSON" title="Copy JSON">
+          {#if copiedKey === 'm-json'}
+            <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="var(--emerald)" stroke-width="2.5"><polyline points="20 6 9 17 4 12"/></svg>
+          {:else}
+            <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
+          {/if}
+        </button>
       </div>
+      <pre class="terminal-box" style="min-height:140px">{mcpConfigSnippet}</pre>
+      <button type="button" class="btn btn-sm" onclick={() => {
+        showConnectModal = false;
+        openQrModal('Mobile Console', `${baseUrl}/console`);
+      }}>Open on phone</button>
     </div>
   </div>
-{/if}
+</Dialog>
 
 <!-- QR QUICK-PAIR & MOBILE ACCESS MODAL -->
-{#if qrModalTitle}
-  <div class="modal-backdrop" role="presentation" onclick={(e) => e.target === e.currentTarget && (qrModalTitle = '')}>
-    <div class="modal-card" style="max-width:380px">
-      <div class="card-head">
-        <h2>{qrModalTitle}</h2>
-        <button class="icon-btn" onclick={() => (qrModalTitle = '')} title="Close">
-          <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
-        </button>
+<Dialog open={Boolean(qrModalTitle)} title={qrModalTitle} maxWidth="380px" onClose={() => (qrModalTitle = '')}>
+  <div class="card-body" style="text-align:center">
+    {#if qrModalLoading}
+      <div style="padding:40px 0;color:var(--text-muted);font-size:12.5px">Generating QR…</div>
+    {:else if qrModalDataUri}
+      <div class="qr-frame">
+        <img src={qrModalDataUri} alt={qrModalTitle} width="200" height="200" style="display:block" />
       </div>
-      <div class="card-body" style="text-align:center">
-        {#if qrModalLoading}
-          <div style="padding:40px 0;color:var(--text-muted);font-size:12.5px">Generating QR…</div>
-        {:else if qrModalDataUri}
-          <div class="qr-frame">
-            <img src={qrModalDataUri} alt={qrModalTitle} width="200" height="200" style="display:block" />
-          </div>
+    {/if}
+    <div class="code-line" style="margin-top:14px;text-align:left">
+      <span>{qrModalUrl}</span>
+      <button type="button" class="icon-btn" onclick={() => copyText(qrModalUrl, 'qr-url')} aria-label="Copy URL" title="Copy URL">
+        {#if copiedKey === 'qr-url'}
+          <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="var(--emerald)" stroke-width="2.5"><polyline points="20 6 9 17 4 12"/></svg>
+        {:else}
+          <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
         {/if}
-        <div class="code-line" style="margin-top:14px;text-align:left">
-          <span>{qrModalUrl}</span>
-          <button class="icon-btn" onclick={() => copyText(qrModalUrl, 'qr-url')} title="Copy URL">
-            {#if copiedKey === 'qr-url'}
-              <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="var(--emerald)" stroke-width="2.5"><polyline points="20 6 9 17 4 12"/></svg>
-            {:else}
-              <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
-            {/if}
-          </button>
-        </div>
-      </div>
+      </button>
     </div>
   </div>
-{/if}
+</Dialog>
+
+<!-- REVOKE DEVICE CONFIRMATION MODAL -->
+<Dialog
+  open={Boolean(revokeTarget)}
+  role="alertdialog"
+  title="Revoke device access"
+  maxWidth="440px"
+  onClose={() => !revokeBusy && (revokeTarget = null)}
+>
+  <div class="card-body">
+    <p class="dialog-copy">
+      Revoke access for <strong>{revokeTarget?.name || revokeTarget?.device_id}</strong>?
+      This disconnects the device immediately and invalidates its pairing credentials. You will need to pair it again to reconnect.
+    </p>
+    <div class="dialog-actions">
+      <button type="button" class="btn btn-sm" disabled={revokeBusy} onclick={() => (revokeTarget = null)}>
+        Cancel
+      </button>
+      <button type="button" class="btn btn-sm btn-danger" disabled={revokeBusy} onclick={confirmRevoke}>
+        {revokeBusy ? 'Revoking…' : 'Revoke access'}
+      </button>
+    </div>
+  </div>
+</Dialog>
 
 <!-- Clean Monochrome Mobile Bottom Navigation -->
 <nav class="mobile-bar" aria-label="Console navigation">
-  <button class:active={activeTab === 'fleet'} aria-current={activeTab === 'fleet' ? 'page' : undefined} onclick={() => { activeTab = 'fleet'; selectedDeviceId = null; }}>
+  <button class:active={activeTab === 'fleet'} aria-current={activeTab === 'fleet' ? 'page' : undefined} onclick={() => switchTab('fleet')}>
     <Monitor size={18} strokeWidth={2} aria-hidden="true" />
     <span>Machines</span>
   </button>
-  <button class:active={activeTab === 'jobs'} aria-current={activeTab === 'jobs' ? 'page' : undefined} onclick={() => { activeTab = 'jobs'; selectedDeviceId = null; }}>
+  <button class:active={activeTab === 'jobs'} aria-current={activeTab === 'jobs' ? 'page' : undefined} onclick={() => switchTab('jobs')}>
     <ListChecks size={18} strokeWidth={2} aria-hidden="true" />
     <span>Jobs</span>
   </button>

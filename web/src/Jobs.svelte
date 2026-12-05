@@ -1,9 +1,17 @@
 <script>
+  import { onMount } from 'svelte';
   import {
+    AlertTriangle,
+    ArrowLeft,
+    Ban,
+    CheckCircle2,
+    Clock,
     File,
     ListChecks,
     LoaderCircle,
     RefreshCw,
+    SlidersHorizontal,
+    XCircle,
   } from '@lucide/svelte';
   import Artifacts from './Artifacts.svelte';
 
@@ -15,10 +23,31 @@
   let error = $state('');
   let statusFilter = $state('all');
   let targetFilter = $state('all');
+  let filtersOpen = $state(false);
   let cancelling = $state('');
-  let artifactJob = $state('');
   let runEvents = $state({});
-  let openRun = $state('');
+  let loadingDetail = $state('');
+  let openJobKey = $state('');
+
+  const STATUS_META = {
+    queued: { label: 'Queued', attention: false },
+    dispatching: { label: 'Dispatching', attention: false },
+    running: { label: 'Running', attention: false },
+    retrying: { label: 'Retrying', attention: true },
+    cancelling: { label: 'Cancelling', attention: true },
+    completed: { label: 'Completed', attention: false },
+    cancelled: { label: 'Cancelled', attention: true },
+    interrupted: { label: 'Interrupted', attention: true },
+    unknown: { label: 'Unknown', attention: true },
+    failed: { label: 'Failed', attention: true },
+  };
+
+  function statusMeta(status) {
+    return STATUS_META[status] || {
+      label: status ? status[0].toUpperCase() + status.slice(1) : 'Unknown',
+      attention: false,
+    };
+  }
 
   const machineNames = $derived(
     Object.fromEntries(machines.map((m) => [m.device_id, m.name || m.device_id]))
@@ -37,6 +66,7 @@
       stage: j.stage,
       progress: j.progress ?? 0,
       created_at: j.created_at,
+      updated_at: j.updated_at || j.created_at,
     })),
     ...runs.map((r) => ({
       key: `run:${r.id}`,
@@ -50,6 +80,8 @@
       stage: r.external_id ? `run #${r.external_id}` : r.correlation_id,
       progress: null,
       created_at: r.created_at,
+      updated_at: r.updated_at || r.created_at,
+      external_url: r.external_url || '',
     })),
   ].sort((a, b) => new Date(b.created_at) - new Date(a.created_at)));
 
@@ -64,6 +96,38 @@
       return true;
     })
   );
+
+  const activeFilterCount = $derived(
+    (statusFilter !== 'all' ? 1 : 0) + (targetFilter !== 'all' ? 1 : 0)
+  );
+
+  const selectedItem = $derived(
+    openJobKey ? allItems.find((item) => item.key === openJobKey) || null : null
+  );
+
+  function readUrlState() {
+    const params = new URLSearchParams(window.location.search);
+    statusFilter = params.get('status') || 'all';
+    targetFilter = params.get('target') || 'all';
+    openJobKey = params.get('job') || '';
+  }
+
+  function writeUrlState(push = false) {
+    const params = new URLSearchParams(window.location.search);
+    params.set('tab', 'jobs');
+    if (statusFilter !== 'all') params.set('status', statusFilter);
+    else params.delete('status');
+    if (targetFilter !== 'all') params.set('target', targetFilter);
+    else params.delete('target');
+    if (openJobKey) params.set('job', openJobKey);
+    else params.delete('job');
+    const qs = params.toString();
+    const next = qs ? `${window.location.pathname}?${qs}` : window.location.pathname;
+    if (window.location.pathname + window.location.search !== next) {
+      if (push) window.history.pushState({}, '', next);
+      else window.history.replaceState({}, '', next);
+    }
+  }
 
   async function load(signal) {
     try {
@@ -87,12 +151,8 @@
     }
   }
 
-  async function toggleRunDetail(id) {
-    if (openRun === id) {
-      openRun = '';
-      return;
-    }
-    openRun = id;
+  async function fetchRunEvents(id) {
+    loadingDetail = id;
     try {
       const res = await fetch(`/api/runs/${encodeURIComponent(id)}`, {
         headers: { Authorization: `Bearer ${token}` },
@@ -101,7 +161,30 @@
         const data = await res.json();
         runEvents = { ...runEvents, [id]: data.events || [] };
       }
-    } catch {}
+    } catch {
+      // Keep existing events if refresh fails
+    } finally {
+      if (loadingDetail === id) loadingDetail = '';
+    }
+  }
+
+  async function openDetail(item) {
+    openJobKey = item.key;
+    writeUrlState(true);
+    if (item.kind === 'run') {
+      await fetchRunEvents(item.id);
+    }
+  }
+
+  function closeDetail() {
+    openJobKey = '';
+    writeUrlState(true);
+  }
+
+  function clearFilters() {
+    statusFilter = 'all';
+    targetFilter = 'all';
+    writeUrlState(false);
   }
 
   async function cancel(item) {
@@ -122,9 +205,27 @@
       error = exception.message;
     } finally {
       await load();
+      if (item.kind === 'run' && openJobKey === item.key) {
+        await fetchRunEvents(item.id);
+      }
       cancelling = '';
     }
   }
+
+  onMount(() => {
+    readUrlState();
+    if (openJobKey.startsWith('run:')) {
+      fetchRunEvents(openJobKey.slice(4));
+    }
+    const onPop = () => {
+      readUrlState();
+      if (openJobKey.startsWith('run:')) {
+        fetchRunEvents(openJobKey.slice(4));
+      }
+    };
+    window.addEventListener('popstate', onPop);
+    return () => window.removeEventListener('popstate', onPop);
+  });
 
   $effect(() => {
     const controller = new AbortController();
@@ -137,187 +238,399 @@
   });
 </script>
 
-<section class="card fleet-card" aria-labelledby="jobs-heading">
-  <div class="fleet-toolbar">
-    <h2 id="jobs-heading">Jobs</h2>
-    <div class="fleet-tools">
-      {#if allItems.length > 0}
-        <select class="select" bind:value={statusFilter} aria-label="Filter jobs by status">
-          <option value="all">All statuses</option>
-          <option value="queued">Queued</option>
-          <option value="dispatching">Dispatching</option>
-          <option value="running">Running</option>
-          <option value="retrying">Retrying</option>
-          <option value="cancelling">Cancelling</option>
-          <option value="completed">Completed</option>
-          <option value="cancelled">Cancelled</option>
-          <option value="interrupted">Interrupted</option>
-          <option value="unknown">Unknown</option>
-          <option value="failed">Failed</option>
-        </select>
-        <select class="select" bind:value={targetFilter} aria-label="Filter jobs by target">
-          <option value="all">All targets</option>
-          {#each targets as id (id)}
-            <option value={id}>{machineNames[id] || id}</option>
-          {/each}
-        </select>
-        {#if statusFilter !== 'all' || targetFilter !== 'all'}
+{#if selectedItem}
+  {@const meta = statusMeta(selectedItem.status)}
+  <section class="card jobs-detail-card" aria-labelledby="job-detail-heading">
+    <div class="jobs-detail-head">
+      <button type="button" class="btn btn-sm" onclick={closeDetail}>
+        <ArrowLeft size={15} strokeWidth={2} aria-hidden="true" />
+        Back to Jobs
+      </button>
+      <div class="jobs-detail-actions">
+        {#if ['queued', 'retrying', 'dispatching', 'running'].includes(selectedItem.status)}
           <button
             type="button"
             class="btn btn-sm"
-            onclick={() => {
-              statusFilter = 'all';
-              targetFilter = 'all';
-            }}
+            onclick={() => cancel(selectedItem)}
+            disabled={cancelling !== ''}
           >
-            Clear filters
+            Cancel
           </button>
         {/if}
+        <button
+          type="button"
+          class="icon-btn"
+          onclick={() => {
+            load();
+            if (selectedItem.kind === 'run') fetchRunEvents(selectedItem.id);
+          }}
+          aria-label="Refresh job"
+          title="Refresh job"
+        >
+          <RefreshCw size={15} strokeWidth={2} aria-hidden="true" />
+        </button>
+      </div>
+    </div>
+
+    <div class="jobs-detail-summary">
+      <div>
+        <div class="jobs-detail-kicker">{selectedItem.provider} · {selectedItem.targetLabel}</div>
+        <h2 id="job-detail-heading" class="jobs-detail-title">{selectedItem.title}</h2>
+      </div>
+      <span class="job-status job-status-{selectedItem.status}" class:job-status-attention={meta.attention}>
+        {#if selectedItem.status === 'completed'}
+          <CheckCircle2 size={15} strokeWidth={2.2} aria-hidden="true" />
+        {:else if selectedItem.status === 'failed'}
+          <XCircle size={15} strokeWidth={2.2} aria-hidden="true" />
+        {:else if ['unknown', 'interrupted', 'retrying'].includes(selectedItem.status)}
+          <AlertTriangle size={15} strokeWidth={2.2} aria-hidden="true" />
+        {:else if ['cancelled', 'cancelling'].includes(selectedItem.status)}
+          <Ban size={15} strokeWidth={2.2} aria-hidden="true" />
+        {:else if ['running', 'dispatching'].includes(selectedItem.status)}
+          <LoaderCircle size={15} strokeWidth={2.2} class="spin" aria-hidden="true" />
+        {:else}
+          <Clock size={15} strokeWidth={2.2} aria-hidden="true" />
+        {/if}
+        <span>{meta.label}</span>
+        {#if selectedItem.stage && selectedItem.stage !== selectedItem.status}
+          <span class="job-stage">
+            · {selectedItem.stage}{selectedItem.progress !== null ? ` (${selectedItem.progress}%)` : ''}
+          </span>
+        {/if}
+      </span>
+    </div>
+
+    <div class="jobs-detail-meta">
+      <div>
+        <span class="field-label">Started</span>
+        <time datetime={selectedItem.created_at}>
+          {new Date(selectedItem.created_at).toLocaleString()}
+        </time>
+      </div>
+      <div>
+        <span class="field-label">Updated</span>
+        <time datetime={selectedItem.updated_at}>
+          {new Date(selectedItem.updated_at).toLocaleString()}
+        </time>
+      </div>
+      <div>
+        <span class="field-label">ID</span>
+        <code>{selectedItem.id}</code>
+      </div>
+    </div>
+
+    {#if error}
+      <p class="jobs-error" role="alert">{error}</p>
+    {/if}
+
+    <div class="jobs-detail-section">
+      <h3>Run history</h3>
+      {#if selectedItem.kind === 'run'}
+        {#if loadingDetail === selectedItem.id && !(runEvents[selectedItem.id]?.length)}
+          <p class="jobs-muted">Loading run history…</p>
+        {:else if (runEvents[selectedItem.id] || []).length === 0}
+          <p class="jobs-muted">No status transitions recorded yet.</p>
+        {:else}
+          <ul class="run-events">
+            {#each runEvents[selectedItem.id] || [] as ev (ev.id)}
+              {@const evMeta = statusMeta(ev.status)}
+              <li>
+                <time datetime={ev.created_at}>{new Date(ev.created_at).toLocaleString()}</time>
+                <strong>{evMeta.label}</strong>
+                <span>{ev.detail}</span>
+              </li>
+            {/each}
+          </ul>
+        {/if}
+      {:else}
+        <ul class="run-events">
+          <li>
+            <time datetime={selectedItem.created_at}>{new Date(selectedItem.created_at).toLocaleString()}</time>
+            <strong>{meta.label}</strong>
+            <span>{selectedItem.stage || 'Device job recorded'}</span>
+          </li>
+        </ul>
       {/if}
-      <button
-        type="button"
-        class="btn btn-sm fleet-refresh"
-        onclick={() => load()}
-        aria-label="Refresh jobs"
-        title="Refresh jobs"
-      >
-        <RefreshCw size={15} strokeWidth={2} aria-hidden="true" />
-      </button>
     </div>
-  </div>
 
-  {#if error}
-    <p class="jobs-error" role="alert">{error}</p>
-  {/if}
+    <div class="jobs-detail-section">
+      <h3>Artifacts</h3>
+      {#if selectedItem.kind === 'device'}
+        <Artifacts {token} jobId={selectedItem.id} />
+      {:else}
+        <p class="jobs-muted">
+          Artifacts for GitHub Actions runs are stored on the workflow run.
+        </p>
+      {/if}
+    </div>
+  </section>
+{:else}
+  <section class="card fleet-card" aria-labelledby="jobs-heading">
+    <div class="jobs-toolbar">
+      <div class="jobs-toolbar-top">
+        <h2 id="jobs-heading">Jobs</h2>
+        <div class="jobs-toolbar-actions">
+          {#if allItems.length > 0}
+            <div class="jobs-desktop-filters">
+              <select
+                class="select"
+                bind:value={statusFilter}
+                onchange={() => writeUrlState(false)}
+                aria-label="Filter jobs by status"
+              >
+                <option value="all">All statuses</option>
+                <option value="queued">Queued</option>
+                <option value="dispatching">Dispatching</option>
+                <option value="running">Running</option>
+                <option value="retrying">Retrying</option>
+                <option value="cancelling">Cancelling</option>
+                <option value="completed">Completed</option>
+                <option value="cancelled">Cancelled</option>
+                <option value="interrupted">Interrupted</option>
+                <option value="unknown">Unknown</option>
+                <option value="failed">Failed</option>
+              </select>
+              <select
+                class="select"
+                bind:value={targetFilter}
+                onchange={() => writeUrlState(false)}
+                aria-label="Filter jobs by target"
+              >
+                <option value="all">All targets</option>
+                {#each targets as id (id)}
+                  <option value={id}>{machineNames[id] || id}</option>
+                {/each}
+              </select>
+              {#if activeFilterCount > 0}
+                <button type="button" class="btn btn-sm" onclick={clearFilters}>
+                  Clear filters
+                </button>
+              {/if}
+            </div>
+            <button
+              type="button"
+              class="btn btn-sm jobs-filter-toggle"
+              aria-expanded={filtersOpen}
+              onclick={() => (filtersOpen = !filtersOpen)}
+            >
+              <SlidersHorizontal size={14} strokeWidth={2} aria-hidden="true" />
+              <span>Filter</span>
+              {#if activeFilterCount > 0}
+                <span class="jobs-filter-badge" aria-label={`${activeFilterCount} active filters`}>
+                  {activeFilterCount}
+                </span>
+              {/if}
+            </button>
+          {/if}
+          <button
+            type="button"
+            class="icon-btn jobs-refresh"
+            onclick={() => load()}
+            aria-label="Refresh jobs"
+            title="Refresh jobs"
+          >
+            <RefreshCw size={15} strokeWidth={2} aria-hidden="true" />
+          </button>
+        </div>
+      </div>
 
-  {#if loading}
-    <div class="empty-state" role="status">
-      <LoaderCircle size={24} strokeWidth={1.8} class="spin" aria-hidden="true" />
-      <strong>Loading jobs…</strong>
+      {#if allItems.length > 0 && filtersOpen}
+        <div class="jobs-filter-drawer">
+          <select
+            class="select"
+            bind:value={statusFilter}
+            onchange={() => writeUrlState(false)}
+            aria-label="Filter jobs by status"
+          >
+            <option value="all">All statuses</option>
+            <option value="queued">Queued</option>
+            <option value="dispatching">Dispatching</option>
+            <option value="running">Running</option>
+            <option value="retrying">Retrying</option>
+            <option value="cancelling">Cancelling</option>
+            <option value="completed">Completed</option>
+            <option value="cancelled">Cancelled</option>
+            <option value="interrupted">Interrupted</option>
+            <option value="unknown">Unknown</option>
+            <option value="failed">Failed</option>
+          </select>
+          <select
+            class="select"
+            bind:value={targetFilter}
+            onchange={() => writeUrlState(false)}
+            aria-label="Filter jobs by target"
+          >
+            <option value="all">All targets</option>
+            {#each targets as id (id)}
+              <option value={id}>{machineNames[id] || id}</option>
+            {/each}
+          </select>
+          {#if activeFilterCount > 0}
+            <button type="button" class="btn btn-sm" onclick={clearFilters}>
+              Clear filters
+            </button>
+          {/if}
+        </div>
+      {/if}
     </div>
-  {:else if allItems.length === 0}
-    <div class="empty-state">
-      <ListChecks size={28} strokeWidth={1.6} aria-hidden="true" />
-      <strong>No jobs yet</strong>
-      <p>Open a machine to run an inspection job.</p>
-    </div>
-  {:else if visibleItems.length === 0}
-    <div class="empty-state">
-      <strong>No jobs match your filters</strong>
-      <button
-        type="button"
-        class="btn btn-sm"
-        onclick={() => {
-          statusFilter = 'all';
-          targetFilter = 'all';
-        }}
-      >
-        Clear filters
-      </button>
-    </div>
-  {:else}
-    <div class="jobs-wrap">
-      <table class="jobs-table">
-        <thead>
-          <tr>
-            <th>Job</th>
-            <th>Target</th>
-            <th>Status</th>
-            <th>Started</th>
-            <th>Actions</th>
-          </tr>
-        </thead>
-        <tbody>
-          {#each visibleItems as item (item.key)}
+
+    {#if error}
+      <p class="jobs-error" role="alert">{error}</p>
+    {/if}
+
+    {#if loading}
+      <div class="empty-state">
+        <LoaderCircle size={24} strokeWidth={1.8} class="spin" color="var(--text-muted)" aria-hidden="true" />
+        <strong>Loading jobs…</strong>
+      </div>
+    {:else if allItems.length === 0}
+      <div class="empty-state">
+        <ListChecks size={28} strokeWidth={1.6} color="var(--text-muted)" aria-hidden="true" />
+        <strong>No jobs yet</strong>
+        <span>Run a job from a machine workspace or submit a workflow run.</span>
+      </div>
+    {:else if visibleItems.length === 0}
+      <div class="empty-state">
+        <strong>No matching jobs</strong>
+        <button type="button" class="btn btn-sm" onclick={clearFilters}>
+          Clear filters
+        </button>
+      </div>
+    {:else}
+      <div class="jobs-wrap">
+        <table class="jobs-table">
+          <thead>
             <tr>
-              <td class="job-title-cell">
-                <strong>{item.title}</strong>
-                <span class="job-mobile-meta">
-                  {item.provider} · {item.targetLabel}
-                </span>
-              </td>
-              <td class="job-target-cell">
-                <span>{item.targetLabel}</span>
-                <small class="job-provider">{item.provider}</small>
-              </td>
-              <td>
-                <span class="job-status job-status-{item.status}">
-                  <span class="status-dot" data-state={item.status} role="img"
-                        aria-label={item.status} title={item.status}></span>
-                  {#if item.stage && item.stage !== item.status}
-                    <span>
-                      · {item.stage}{item.progress !== null ? ` (${item.progress}%)` : ''}
-                    </span>
-                  {/if}
-                </span>
-              </td>
-              <td>
-                <time datetime={item.created_at}>
-                  {new Date(item.created_at).toLocaleString()}
-                </time>
-              </td>
-              <td class="job-actions-cell">
-                {#if ['queued', 'retrying', 'dispatching', 'running'].includes(item.status)}
-                  <button
-                    type="button"
-                    class="btn btn-sm"
-                    onclick={() => cancel(item)}
-                    disabled={cancelling !== ''}
-                  >
-                    Cancel
+              <th>Job</th>
+              <th>Target</th>
+              <th>Status</th>
+              <th>Started</th>
+              <th>Actions</th>
+            </tr>
+          </thead>
+          <tbody>
+            {#each visibleItems as item (item.key)}
+              {@const meta = statusMeta(item.status)}
+              <tr>
+                <td>
+                  <button type="button" class="job-title-btn" onclick={() => openDetail(item)}>
+                    {item.title}
                   </button>
-                {/if}
-                {#if item.kind === 'device'}
+                  <span class="job-mobile-meta">{item.provider} · {item.targetLabel}</span>
+                </td>
+                <td class="job-target-cell">
+                  <span>{item.targetLabel}</span>
+                  <span class="job-provider">{item.provider}</span>
+                </td>
+                <td>
+                  <span class="job-status job-status-{item.status}" class:job-status-attention={meta.attention}>
+                    {#if item.status === 'completed'}
+                      <CheckCircle2 size={14} strokeWidth={2.2} aria-hidden="true" />
+                    {:else if item.status === 'failed'}
+                      <XCircle size={14} strokeWidth={2.2} aria-hidden="true" />
+                    {:else if ['unknown', 'interrupted', 'retrying'].includes(item.status)}
+                      <AlertTriangle size={14} strokeWidth={2.2} aria-hidden="true" />
+                    {:else if ['cancelled', 'cancelling'].includes(item.status)}
+                      <Ban size={14} strokeWidth={2.2} aria-hidden="true" />
+                    {:else if ['running', 'dispatching'].includes(item.status)}
+                      <LoaderCircle size={14} strokeWidth={2.2} class="spin" aria-hidden="true" />
+                    {:else}
+                      <Clock size={14} strokeWidth={2.2} aria-hidden="true" />
+                    {/if}
+                    <span class="job-status-label">{meta.label}</span>
+                    {#if item.stage && item.stage !== item.status}
+                      <span class="job-stage">
+                        · {item.stage}{item.progress !== null ? ` (${item.progress}%)` : ''}
+                      </span>
+                    {/if}
+                  </span>
+                </td>
+                <td>
+                  <time datetime={item.created_at}>
+                    {new Date(item.created_at).toLocaleString()}
+                  </time>
+                </td>
+                <td class="job-actions-cell">
+                  {#if ['queued', 'retrying', 'dispatching', 'running'].includes(item.status)}
+                    <button
+                      type="button"
+                      class="btn btn-sm"
+                      onclick={() => cancel(item)}
+                      disabled={cancelling !== ''}
+                    >
+                      Cancel
+                    </button>
+                  {/if}
                   <button
                     type="button"
                     class="btn btn-sm"
-                    aria-expanded={artifactJob === item.id}
-                    onclick={() => (artifactJob = artifactJob === item.id ? '' : item.id)}
+                    onclick={() => openDetail(item)}
                   >
                     <File size={14} strokeWidth={2} aria-hidden="true" />
-                    Artifacts
+                    Details
                   </button>
-                {:else}
-                  <button
-                    type="button"
-                    class="btn btn-sm"
-                    aria-expanded={openRun === item.id}
-                    onclick={() => toggleRunDetail(item.id)}
-                  >
-                    History
-                  </button>
-                {/if}
-              </td>
-            </tr>
-            {#if item.kind === 'device' && artifactJob === item.id}
-              <tr class="job-artifacts-row">
-                <td colspan="5">
-                  <Artifacts {token} jobId={item.id} />
                 </td>
               </tr>
-            {:else if item.kind === 'run' && openRun === item.id}
-              <tr class="job-artifacts-row">
-                <td colspan="5">
-                  <ul class="run-events">
-                    {#each runEvents[item.id] || [] as ev (ev.id)}
-                      <li>
-                        <time datetime={ev.created_at}>{new Date(ev.created_at).toLocaleTimeString()}</time>
-                        <strong>{ev.status}</strong>
-                        <span>{ev.detail}</span>
-                      </li>
-                    {/each}
-                  </ul>
-                </td>
-              </tr>
-            {/if}
-          {/each}
-        </tbody>
-      </table>
-    </div>
-  {/if}
-</section>
+            {/each}
+          </tbody>
+        </table>
+      </div>
+    {/if}
+  </section>
+{/if}
 
 <style>
+  .jobs-toolbar {
+    padding: 16px 20px;
+    display: grid;
+    gap: 12px;
+  }
+  .jobs-toolbar-top {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    min-width: 0;
+  }
+  .jobs-toolbar-top h2 {
+    margin: 0;
+    font-size: 1rem;
+    font-weight: 600;
+  }
+  .jobs-toolbar-actions {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-shrink: 0;
+  }
+  .jobs-desktop-filters {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+  .jobs-filter-toggle {
+    display: none;
+    align-items: center;
+    gap: 6px;
+    min-height: 36px;
+  }
+  .jobs-filter-badge {
+    display: inline-grid;
+    place-items: center;
+    min-width: 18px;
+    height: 18px;
+    padding: 0 5px;
+    border-radius: 999px;
+    background: var(--accent);
+    color: var(--bg);
+    font-size: 0.72rem;
+    font-weight: 700;
+  }
+  .jobs-filter-drawer {
+    display: none;
+    gap: 8px;
+    padding-top: 4px;
+  }
   .jobs-error {
     margin: 0 20px 12px;
     color: var(--rose);
@@ -345,6 +658,19 @@
     color: var(--text-muted);
     font-weight: 600;
   }
+  .job-title-btn {
+    background: transparent;
+    border: 0;
+    padding: 0;
+    color: var(--text);
+    font: inherit;
+    font-weight: 600;
+    text-align: left;
+    cursor: pointer;
+  }
+  .job-title-btn:hover {
+    text-decoration: underline;
+  }
   .job-mobile-meta {
     display: none;
     font-size: 0.82rem;
@@ -356,13 +682,28 @@
     align-items: center;
     gap: 6px;
     font-weight: 500;
-    text-transform: capitalize;
+    flex-wrap: wrap;
+  }
+  .job-status-attention {
+    padding: 2px 8px;
+    border-radius: 999px;
+    background: var(--surface-hover);
+    border: 1px solid var(--border);
+  }
+  .job-stage {
+    color: var(--text-secondary);
+    font-weight: 400;
+    font-size: 0.84rem;
   }
   .job-status-completed { color: var(--emerald); }
   .job-status-failed,
   .job-status-cancelled { color: var(--rose); }
   .job-status-interrupted,
-  .job-status-unknown { color: var(--amber, #d97706); }
+  .job-status-unknown,
+  .job-status-retrying,
+  .job-status-cancelling { color: var(--amber, #d97706); }
+  .job-status-running,
+  .job-status-dispatching { color: var(--accent); }
   .job-provider {
     display: block;
     font-size: 0.78rem;
@@ -373,8 +714,8 @@
     margin: 0;
     padding: 0;
     display: grid;
-    gap: 6px;
-    font-size: 0.85rem;
+    gap: 8px;
+    font-size: 0.88rem;
   }
   .run-events li {
     display: flex;
@@ -387,9 +728,67 @@
     flex-wrap: wrap;
     gap: 8px;
   }
-  .job-artifacts-row td {
-    background: var(--bg-subtle, rgba(128, 128, 128, 0.04));
-    padding: 14px 20px;
+  .jobs-detail-card {
+    padding: 20px;
+    display: grid;
+    gap: 18px;
+  }
+  .jobs-detail-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    flex-wrap: wrap;
+  }
+  .jobs-detail-actions {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+  .jobs-detail-summary {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 12px;
+    flex-wrap: wrap;
+    padding-bottom: 14px;
+    border-bottom: 1px solid var(--border);
+  }
+  .jobs-detail-kicker {
+    font-size: 0.8rem;
+    color: var(--text-muted);
+    margin-bottom: 4px;
+  }
+  .jobs-detail-title {
+    margin: 0;
+    font-size: 1.15rem;
+    font-weight: 600;
+  }
+  .jobs-detail-meta {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(160px, 1fr));
+    gap: 12px;
+    font-size: 0.88rem;
+  }
+  .jobs-detail-meta .field-label {
+    display: block;
+    margin-bottom: 2px;
+  }
+  .jobs-detail-section {
+    display: grid;
+    gap: 10px;
+    padding-top: 12px;
+    border-top: 1px solid var(--border);
+  }
+  .jobs-detail-section h3 {
+    margin: 0;
+    font-size: 0.92rem;
+    font-weight: 600;
+  }
+  .jobs-muted {
+    margin: 0;
+    font-size: 0.88rem;
+    color: var(--text-muted);
   }
   :global(.spin) {
     animation: spin 1s linear infinite;
@@ -401,6 +800,19 @@
     :global(.spin) { animation: none; }
   }
   @media (max-width: 720px) {
+    .jobs-toolbar {
+      padding: 14px 16px;
+    }
+    .jobs-desktop-filters {
+      display: none;
+    }
+    .jobs-filter-toggle {
+      display: inline-flex;
+    }
+    .jobs-filter-drawer {
+      display: grid;
+      grid-template-columns: 1fr;
+    }
     .jobs-table thead { display: none; }
     .jobs-table,
     .jobs-table tbody,
