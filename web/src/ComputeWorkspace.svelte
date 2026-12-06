@@ -15,6 +15,9 @@
 
   let { token, onSubmitted, onOpenConnections } = $props();
 
+  let provider = $state('kaggle');
+  let subTab = $state('run'); // 'run' | 'notebooks'
+
   let kaggleConns = $state([]);
   let githubConns = $state([]);
   let loading = $state(true);
@@ -22,7 +25,6 @@
   // Source (GitHub)
   let selectedGhId = $state('');
   let ghRepos = $state([]);
-  let ghLoading = $state(false);
   let sourceRepo = $state('solaemanachmad/pluxa');
   let sourcePath = $state('notebooks/train.ipynb');
   let gitBranch = $state('main');
@@ -89,7 +91,6 @@
 
   async function fetchRepos(connId) {
     if (!connId) return;
-    ghLoading = true;
     try {
       const res = await fetch(`/api/github/connections/${encodeURIComponent(connId)}/repos`, {
         headers: { Authorization: 'Bearer ' + token },
@@ -97,9 +98,7 @@
       const data = await res.json();
       if (res.ok) ghRepos = data.repos || [];
     } catch {
-      // Keep manual repo entry available
-    } finally {
-      ghLoading = false;
+      // Manual repo entry remains available
     }
   }
 
@@ -190,10 +189,11 @@
     targets = targets.filter((t) => t.key !== key);
   }
 
-  function pickNotebookForFirstTarget(ref) {
+  function useNotebookInRun(ref) {
     targets = targets.map((t, i) =>
       i === 0 ? { ...t, connection_id: browseConnId, target: ref, action: 'push' } : t
     );
+    subTab = 'run';
   }
 
   async function launchRuns(e) {
@@ -242,33 +242,76 @@
   onMount(loadAll);
 </script>
 
-{#if loading}
-  <section class="card">
-    <div class="empty-state"><strong>Loading Kaggle workspace…</strong></div>
-  </section>
-{:else if kaggleConns.length === 0}
-  <section class="card">
-    <div class="empty-state">
-      <Cpu size={28} strokeWidth={1.6} color="var(--text-muted)" aria-hidden="true" />
-      <strong>No Kaggle accounts connected</strong>
-      <span>Connect one or more Kaggle accounts first, then return here to launch single or parallel runs.</span>
-      <button type="button" class="btn btn-sm btn-primary" onclick={onOpenConnections}>
-        Connect Kaggle in Account
+<div class="compute-shell">
+  <!-- Extensible Provider & View Navigation -->
+  <div class="compute-bar">
+    <div class="compute-providers" role="tablist" aria-label="Compute providers">
+      <button
+        type="button"
+        role="tab"
+        aria-selected={provider === 'kaggle'}
+        class="compute-provider-pill"
+        class:active={provider === 'kaggle'}
+        onclick={() => (provider = 'kaggle')}
+      >
+        <Cpu size={14} aria-hidden="true" />
+        <span>Kaggle</span>
       </button>
     </div>
-  </section>
-{:else}
-  <div class="kg-grid">
-    <!-- Left: Parallel Run Composer -->
-    <section class="card" aria-labelledby="kg-composer-heading">
+
+    {#if kaggleConns.length > 0}
+      <div class="mode-segment compute-subtabs" role="tablist" aria-label="Kaggle workspace views">
+        <button
+          type="button"
+          role="tab"
+          aria-selected={subTab === 'run'}
+          class="mode-opt"
+          class:active={subTab === 'run'}
+          onclick={() => (subTab = 'run')}
+        >
+          <Layers size={13} aria-hidden="true" />
+          <span>Run</span>
+        </button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={subTab === 'notebooks'}
+          class="mode-opt"
+          class:active={subTab === 'notebooks'}
+          onclick={() => (subTab = 'notebooks')}
+        >
+          <BookOpen size={13} aria-hidden="true" />
+          <span>Notebooks</span>
+        </button>
+      </div>
+    {/if}
+  </div>
+
+  {#if loading}
+    <section class="card">
+      <div class="empty-state"><strong>Loading compute workspace…</strong></div>
+    </section>
+  {:else if kaggleConns.length === 0}
+    <section class="card">
+      <div class="empty-state">
+        <Cpu size={28} strokeWidth={1.6} color="var(--text-muted)" aria-hidden="true" />
+        <strong>No compute accounts connected</strong>
+        <span>Connect a Kaggle account in Integrations or Account → Connections to launch runs.</span>
+        <button type="button" class="btn btn-sm btn-primary" onclick={onOpenConnections}>
+          Connect account
+        </button>
+      </div>
+    </section>
+  {:else if subTab === 'run'}
+    <section class="card" aria-labelledby="compute-run-heading">
       <div class="card-head">
-        <h2 id="kg-composer-heading"><Layers size={16} aria-hidden="true" /> Run Workspace</h2>
+        <h2 id="compute-run-heading"><Layers size={16} aria-hidden="true" /> Launch Kaggle Run</h2>
         <button type="button" class="btn btn-sm" onclick={onOpenConnections}>Manage accounts</button>
       </div>
       <div class="card-body">
-        <form class="kg-form" onsubmit={launchRuns}>
-          <div class="kg-section">
-            <div class="kg-section-head">
+        <form class="compute-form" onsubmit={launchRuns}>
+          <div class="compute-section">
+            <div class="compute-section-head">
               <h3><GitBranch size={14} aria-hidden="true" /> 1. Source Code (GitHub)</h3>
               {#if githubConns.length > 0}
                 <select
@@ -339,9 +382,9 @@
             </div>
           </div>
 
-          <div class="kg-section">
-            <div class="kg-section-head">
-              <h3><Cpu size={14} aria-hidden="true" /> 2. Kaggle Targets ({targets.length})</h3>
+          <div class="compute-section">
+            <div class="compute-section-head">
+              <h3><Cpu size={14} aria-hidden="true" /> 2. Execution Targets ({targets.length})</h3>
               <button
                 type="button"
                 class="btn btn-sm"
@@ -352,9 +395,9 @@
               </button>
             </div>
 
-            <div class="kg-targets">
+            <div class="compute-targets">
               {#each targets as item, idx (item.key)}
-                <div class="kg-target-row">
+                <div class="compute-target-row">
                   <select
                     class="select"
                     bind:value={item.connection_id}
@@ -405,8 +448,8 @@
             </div>
           </div>
 
-          <div class="kg-submit-bar">
-            <span class="kg-hint">
+          <div class="compute-submit-bar">
+            <span class="compute-hint">
               {targets.length > 1
                 ? `Will dispatch ${targets.length} parallel runs to Kaggle.`
                 : 'Runs are tracked in Jobs with output files and W&B links.'}
@@ -417,17 +460,16 @@
                 ? 'Submitting…'
                 : targets.length > 1
                   ? `Launch ${targets.length} Parallel Runs`
-                  : 'Launch Kaggle Run'}
+                  : 'Launch Run'}
             </button>
           </div>
         </form>
       </div>
     </section>
-
-    <!-- Right: Account-Scoped Notebook Browser -->
-    <section class="card" aria-labelledby="kg-browser-heading">
+  {:else}
+    <section class="card" aria-labelledby="compute-nb-heading">
       <div class="card-head">
-        <h2 id="kg-browser-heading"><BookOpen size={16} aria-hidden="true" /> Notebooks</h2>
+        <h2 id="compute-nb-heading"><BookOpen size={16} aria-hidden="true" /> Kaggle Notebooks</h2>
         <select
           class="select"
           bind:value={browseConnId}
@@ -442,45 +484,50 @@
         </select>
       </div>
       <div class="card-body">
-        <div class="kg-browser-tools">
+        <div class="compute-browser-tools">
           <input class="input" type="search" bind:value={nbSearch} placeholder="Search owned notebooks…" />
           <button type="button" class="btn btn-sm" onclick={() => fetchNotebooks(browseConnId, 1)} disabled={nbLoading}>
-            <RefreshCw size={13} aria-hidden="true" />
+            <RefreshCw size={13} aria-hidden="true" /> Refresh
           </button>
         </div>
 
         {#if nbLoading}
-          <p class="kg-muted">Loading notebooks…</p>
+          <p class="compute-muted">Loading notebooks…</p>
         {:else if notebooks.length === 0}
-          <p class="kg-muted">No owned notebooks found on page {nbPage}.</p>
+          <p class="compute-muted">No owned notebooks found on page {nbPage}.</p>
         {:else}
-          <div class="kg-nb-list">
+          <div class="compute-nb-list">
             {#each notebooks as nb (nb.reference)}
-              <button
-                type="button"
-                class="kg-nb-row"
-                onclick={() => pickNotebookForFirstTarget(nb.reference)}
-              >
-                <span class="kg-nb-title">{nb.title || nb.reference}</span>
-                <span class="mono kg-nb-ref">{nb.reference}</span>
-              </button>
+              <div class="compute-nb-row">
+                <div class="compute-nb-info">
+                  <span class="compute-nb-title">{nb.title || nb.reference}</span>
+                  <span class="mono compute-nb-ref">{nb.reference}</span>
+                </div>
+                <button
+                  type="button"
+                  class="btn btn-sm"
+                  onclick={() => useNotebookInRun(nb.reference)}
+                >
+                  Use in Run
+                </button>
+              </div>
             {/each}
           </div>
-          <div class="kg-pager">
+          <div class="compute-pager">
             <button type="button" class="btn btn-sm" disabled={nbPage <= 1 || nbLoading} onclick={() => fetchNotebooks(browseConnId, nbPage - 1)}>Prev</button>
             <span>Page {nbPage}</span>
             <button type="button" class="btn btn-sm" disabled={notebooks.length < 20 || nbLoading} onclick={() => fetchNotebooks(browseConnId, nbPage + 1)}>Next</button>
           </div>
         {/if}
 
-        <form class="kg-shared" onsubmit={inspectShared}>
-          <input class="input" type="text" bind:value={sharedRef} placeholder="Inspect shared (owner/slug)" />
+        <form class="compute-shared" onsubmit={inspectShared}>
+          <input class="input" type="text" bind:value={sharedRef} placeholder="Inspect shared notebook (owner/slug)" />
           <button type="submit" class="btn btn-sm" disabled={nbLoading || !sharedRef.trim()}>Inspect</button>
         </form>
 
         {#if inspected}
-          <div class="kg-inspect">
-            <div style="display:flex;justify-content:space-between;align-items:center;gap:8px">
+          <div class="compute-inspect">
+            <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap">
               <strong class="mono">{inspected.reference}</strong>
               <span class="badge">{inspected.status}</span>
             </div>
@@ -493,39 +540,73 @@
         {/if}
       </div>
     </section>
-  </div>
-{/if}
+  {/if}
+</div>
 
 <style>
-  .kg-grid {
+  .compute-shell {
     display: grid;
-    grid-template-columns: minmax(0, 1.45fr) minmax(0, 1fr);
-    gap: 16px;
-    align-items: start;
+    gap: 14px;
+    max-width: 960px;
   }
-  .kg-grid h2 {
+  .compute-bar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    flex-wrap: wrap;
+  }
+  .compute-providers {
     display: flex;
     align-items: center;
     gap: 8px;
   }
-  .kg-form {
+  .compute-provider-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    padding: 7px 14px;
+    border-radius: 999px;
+    border: 1px solid var(--border);
+    background: var(--surface);
+    color: var(--text-secondary);
+    font: inherit;
+    font-size: 13px;
+    font-weight: 500;
+    cursor: pointer;
+  }
+  .compute-provider-pill.active {
+    border-color: var(--emerald);
+    color: var(--text);
+    background: var(--surface-raised);
+  }
+  .compute-subtabs {
+    width: auto;
+    grid-template-columns: repeat(2, minmax(92px, 1fr));
+  }
+  .compute-shell h2 {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+  .compute-form {
     display: grid;
     gap: 18px;
   }
-  .kg-section {
+  .compute-section {
     display: grid;
     gap: 10px;
     padding-bottom: 14px;
     border-bottom: 1px solid var(--border);
   }
-  .kg-section-head {
+  .compute-section-head {
     display: flex;
     align-items: center;
     justify-content: space-between;
     gap: 8px;
     flex-wrap: wrap;
   }
-  .kg-section-head h3 {
+  .compute-section-head h3 {
     margin: 0;
     font-size: 13.5px;
     font-weight: 600;
@@ -533,79 +614,78 @@
     align-items: center;
     gap: 6px;
   }
-  .kg-targets {
+  .compute-targets {
     display: grid;
     gap: 8px;
   }
-  .kg-target-row {
+  .compute-target-row {
     display: grid;
-    grid-template-columns: minmax(110px, 1fr) 115px minmax(140px, 1.3fr) 82px auto;
-    gap: 6px;
+    grid-template-columns: minmax(120px, 1fr) 118px minmax(160px, 1.4fr) 84px auto;
+    gap: 8px;
     align-items: center;
   }
-  .kg-submit-bar {
+  .compute-submit-bar {
     display: flex;
     align-items: center;
     justify-content: space-between;
     gap: 12px;
     flex-wrap: wrap;
   }
-  .kg-hint, .kg-muted {
+  .compute-hint, .compute-muted {
     font-size: 12.5px;
     color: var(--text-muted);
     margin: 0;
   }
-  .kg-browser-tools {
+  .compute-browser-tools {
     display: flex;
     gap: 8px;
     margin-bottom: 12px;
   }
-  .kg-browser-tools .input { flex: 1; }
-  .kg-nb-list {
+  .compute-browser-tools .input { flex: 1; }
+  .compute-nb-list {
     display: grid;
-    gap: 6px;
+    gap: 8px;
   }
-  .kg-nb-row {
+  .compute-nb-row {
     display: flex;
     justify-content: space-between;
     align-items: center;
-    gap: 8px;
-    padding: 8px 10px;
+    gap: 12px;
+    padding: 10px 12px;
     border: 1px solid var(--border);
     border-radius: 8px;
-    background: transparent;
-    color: var(--text);
-    font: inherit;
-    font-size: 13px;
-    text-align: left;
-    cursor: pointer;
   }
-  .kg-nb-row:hover { background: var(--surface-hover); }
-  .kg-nb-title {
+  .compute-nb-info {
+    display: grid;
+    gap: 2px;
+    min-width: 0;
+  }
+  .compute-nb-title {
+    font-size: 13.5px;
     font-weight: 500;
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
   }
-  .kg-nb-ref { font-size: 11.5px; color: var(--text-muted); flex-shrink: 0; }
-  .kg-pager {
+  .compute-nb-ref { font-size: 12px; color: var(--text-muted); }
+  .compute-pager {
     display: flex;
     align-items: center;
     gap: 8px;
-    margin-top: 10px;
+    margin-top: 12px;
     font-size: 12.5px;
     color: var(--text-secondary);
   }
-  .kg-shared {
+  .compute-shared {
     display: flex;
     gap: 8px;
-    margin-top: 14px;
+    margin-top: 16px;
     padding-top: 14px;
     border-top: 1px solid var(--border);
   }
-  .kg-shared .input { flex: 1; }
-  .kg-inspect {
-    margin-top: 10px;
+  .compute-shared .input { flex: 1; }
+  .compute-inspect {
+    margin-top: 12px;
     padding: 10px 12px;
     border: 1px solid var(--border);
     border-radius: 8px;
@@ -613,11 +693,8 @@
     gap: 6px;
     font-size: 13px;
   }
-  @media (max-width: 980px) {
-    .kg-grid { grid-template-columns: 1fr; }
-  }
-  @media (max-width: 680px) {
-    .kg-target-row {
+  @media (max-width: 720px) {
+    .compute-target-row {
       grid-template-columns: 1fr 1fr;
       padding: 10px;
       border: 1px solid var(--border);

@@ -4,7 +4,7 @@
   import AccountMenu from './AccountMenu.svelte';
   import KaggleConnections from './KaggleConnections.svelte';
   import GitHubConnections from './GitHubConnections.svelte';
-  import KaggleWorkspace from './KaggleWorkspace.svelte';
+  import ComputeWorkspace from './ComputeWorkspace.svelte';
   import { onMount, tick } from 'svelte';
   import InteractiveTerminal from './InteractiveTerminal.svelte';
   import Artifacts from './Artifacts.svelte';
@@ -311,7 +311,7 @@
   const tabTitles = {
     fleet: 'Machines',
     jobs: 'Jobs',
-    kaggle: 'Kaggle',
+    compute: 'Compute',
     files: 'Files',
     enroll: 'Add machine',
     extensions: 'Integrations',
@@ -476,7 +476,7 @@
     await fetchExtensions();
   }
 
-  const VALID_TABS = new Set(['fleet', 'jobs', 'kaggle', 'enroll', 'extensions', 'console', 'audit', 'account']);
+  const VALID_TABS = new Set(['fleet', 'jobs', 'compute', 'enroll', 'extensions', 'console', 'audit', 'account']);
 
   function syncConsoleUrl(push = false) {
     const params = new URLSearchParams(window.location.search);
@@ -525,7 +525,8 @@
 
   function applyConsoleUrl() {
     const params = new URLSearchParams(window.location.search);
-    const tabParam = params.get('tab');
+    const rawTab = params.get('tab');
+    const tabParam = rawTab === 'kaggle' ? 'compute' : rawTab;
     const nextTab = tabParam && VALID_TABS.has(tabParam) ? tabParam : 'fleet';
     activeTab = nextTab;
     screenAuto = false;
@@ -1804,10 +1805,10 @@
           </span>
         </button>
 
-        <button class="side-item" class:active={activeTab === 'kaggle'} aria-current={activeTab === 'kaggle' ? 'page' : undefined} onclick={() => switchTab('kaggle')} title="Kaggle">
+        <button class="side-item" class:active={activeTab === 'compute'} aria-current={activeTab === 'compute' ? 'page' : undefined} onclick={() => switchTab('compute')} title="Compute">
           <span class="side-item-left">
             <Cpu size={16} strokeWidth={2} aria-hidden="true" />
-            {#if !sidebarCollapsed}<span>Kaggle</span>{/if}
+            {#if !sidebarCollapsed}<span>Compute</span>{/if}
           </span>
         </button>
 
@@ -2968,8 +2969,8 @@
         </div>
       {/if}
 
-      {#if activeTab === 'kaggle'}
-        <KaggleWorkspace
+      {#if activeTab === 'compute'}
+        <ComputeWorkspace
           token={sessionToken}
           onSubmitted={() => switchTab('jobs')}
           onOpenConnections={() => {
@@ -2991,8 +2992,8 @@
 
           {#if accountTab === 'connections'}
             <div style="display:flex;justify-content:flex-end;margin-bottom:12px">
-              <button type="button" class="btn btn-sm btn-primary" onclick={() => switchTab('kaggle')}>
-                <Cpu size={14} aria-hidden="true" /> Open Kaggle Workspace
+              <button type="button" class="btn btn-sm btn-primary" onclick={() => switchTab('compute')}>
+                <Cpu size={14} aria-hidden="true" /> Open Compute
               </button>
             </div>
             <GitHubConnections token={sessionToken} />

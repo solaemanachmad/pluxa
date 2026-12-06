@@ -2097,7 +2097,7 @@ pub async fn mcp_prepare_run(
 
     Ok(json!({
         "requires_console_approval": true,
-        "console_url": format!("{}/console?tab=kaggle", state.config.public_url),
+        "console_url": format!("{}/console?tab=compute", state.config.public_url),
         "summary": {
             "connection_id": req.connection_id,
             "kaggle_username": kaggle_username,
