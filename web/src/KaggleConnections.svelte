@@ -401,7 +401,7 @@
                 Notebook path &amp; revision
                 <div style="display:grid;grid-template-columns:2fr 1fr;gap:6px">
                   <input class="input mono" type="text" bind:value={sourcePath} placeholder="notebooks/run.ipynb" required />
-                  <input class="input mono" type="text" bind:value={revision} placeholder="40-character commit SHA" pattern="[0-9a-fA-F]{40}" required />
+                  <input class="input mono" type="text" bind:value={revision} placeholder="40-character commit SHA" pattern={'[0-9a-fA-F]{40}'} required />
                 </div>
               </label>
             </div>
