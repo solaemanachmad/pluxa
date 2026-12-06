@@ -1236,7 +1236,7 @@
 
   $effect(() => {
     const device = selectedDevice?.device_id;
-    if (!device || inspectorTab !== 'shell') return;
+    if (!device || inspectorTab !== 'shell' || activeCapabilities.interactiveTerminal) return;
     const controller = new AbortController();
     terminalJobs = [];
     terminalHistoryError = '';

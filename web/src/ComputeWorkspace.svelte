@@ -387,11 +387,13 @@
               <h3><Cpu size={14} aria-hidden="true" /> 2. Execution Targets{targets.length > 1 ? ` (${targets.length})` : ''}</h3>
               <button
                 type="button"
-                class="btn btn-sm"
+                class="icon-btn btn-primary"
                 onclick={addParallelTarget}
                 disabled={targets.length >= 8}
+                aria-label="Add parallel account"
+                title="Add parallel account"
               >
-                <Plus size={14} aria-hidden="true" /> Add parallel account
+                <Plus size={16} aria-hidden="true" />
               </button>
             </div>
 
@@ -438,6 +440,7 @@
                       type="button"
                       class="icon-btn danger"
                       aria-label="Remove target"
+                      title="Remove target"
                       onclick={() => removeTarget(item.key)}
                     >
                       <Trash2 size={14} aria-hidden="true" />
@@ -454,13 +457,14 @@
                 ? `Will dispatch ${targets.length} parallel runs to Kaggle.`
                 : 'Runs are tracked in Jobs with output files and W&B links.'}
             </span>
-            <button type="submit" class="btn btn-primary" disabled={submitBusy}>
-              <Play size={14} aria-hidden="true" />
-              {submitBusy
-                ? 'Submitting…'
-                : targets.length > 1
-                  ? `Launch ${targets.length} Parallel Runs`
-                  : 'Launch Run'}
+            <button
+              type="submit"
+              class="icon-btn btn-primary"
+              disabled={submitBusy}
+              aria-label={submitBusy ? 'Submitting…' : targets.length > 1 ? `Launch ${targets.length} Parallel Runs` : 'Launch Run'}
+              title={submitBusy ? 'Submitting…' : targets.length > 1 ? `Launch ${targets.length} Parallel Runs` : 'Launch Run'}
+            >
+              <Play size={16} aria-hidden="true" />
             </button>
           </div>
         </form>

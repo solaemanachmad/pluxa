@@ -80,7 +80,18 @@
     terminal.parser.registerOscHandler(52, () => true);
     terminal.parser.registerOscHandler(8, () => true);
     fit.fit();
-    const observer = new ResizeObserver(() => fit.fit());
+    let lastWidth = surface.clientWidth;
+    let lastHeight = surface.clientHeight;
+    const observer = new ResizeObserver(() => {
+      if (!surface || disposed) return;
+      const w = surface.clientWidth;
+      const h = surface.clientHeight;
+      if (w > 0 && h > 0 && (w !== lastWidth || h !== lastHeight)) {
+        lastWidth = w;
+        lastHeight = h;
+        fit.fit();
+      }
+    });
     observer.observe(surface);
     const resize = terminal.onResize(({ rows, cols }) => {
       if (active) api(active, { action: 'resize', rows, cols }).catch(error => { notify(error.message, 'error'); });
@@ -162,7 +173,7 @@
   });
 </script>
 
-<section class="card">
+<div class="interactive-terminal-wrap">
   <div class="card-body">
     <button class="btn btn-primary" onclick={open} disabled={busy}>Open interactive terminal</button>
     <select aria-label="Terminal session" class="input" value={active} onchange={event => attach(event.currentTarget.value)}>
@@ -174,7 +185,7 @@
     <button class="btn" onclick={close} disabled={busy || !active}>Close session</button>
     <div bind:this={surface} class="interactive-terminal" aria-label="Interactive terminal"></div>
   </div>
-</section>
+</div>
 
 <style>
   .interactive-terminal {
