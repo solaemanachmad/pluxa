@@ -581,6 +581,15 @@
                       </span>
                       <button
                         type="button"
+                        class="icon-btn job-mobile-detail"
+                        aria-label="Details"
+                        title="Details"
+                        onclick={() => openDetail(item)}
+                      >
+                        <File size={14} strokeWidth={2} aria-hidden="true" />
+                      </button>
+                      <button
+                        type="button"
                         class="icon-btn job-mobile-expand"
                         aria-expanded={expandedMobileKey === item.key}
                         aria-label={expandedMobileKey === item.key ? 'Hide job details' : 'Show job details'}
@@ -627,7 +636,7 @@
                   {/if}
                   <button
                     type="button"
-                    class="btn btn-sm"
+                    class="btn btn-sm job-desktop-detail"
                     onclick={() => openDetail(item)}
                   >
                     <File size={14} strokeWidth={2} aria-hidden="true" />
@@ -917,9 +926,12 @@
       gap: 6px;
       flex: none;
     }
+    .job-mobile-detail,
     .job-mobile-expand {
       width: 32px;
       height: 32px;
+    }
+    .job-mobile-expand {
       transition: transform 0.15s ease;
     }
     tr.mobile-expanded .job-mobile-expand {
@@ -927,18 +939,15 @@
     }
     .job-target-cell,
     .job-status-cell,
-    .job-time-cell,
     .job-actions-cell,
-    .job-mobile-meta {
+    .job-mobile-meta,
+    .job-desktop-detail {
       display: none;
     }
-    tr.mobile-expanded .job-mobile-meta,
-    tr.mobile-expanded .job-status-cell,
-    tr.mobile-expanded .job-time-cell,
-    tr.mobile-expanded .job-actions-cell {
+    tr.mobile-expanded .job-mobile-meta {
       display: block;
     }
-    tr.mobile-expanded .job-actions-cell {
+    tr.mobile-expanded .job-actions-cell:has(button:not(.job-desktop-detail)) {
       display: flex;
       gap: 8px;
       padding-top: 6px;

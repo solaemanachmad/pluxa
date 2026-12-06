@@ -380,7 +380,7 @@
 
           <div class="compute-section">
             <div class="compute-section-head">
-              <h3><Cpu size={14} aria-hidden="true" /> 2. Execution Targets ({targets.length})</h3>
+              <h3><Cpu size={14} aria-hidden="true" /> 2. Execution Targets{targets.length > 1 ? ` (${targets.length})` : ''}</h3>
               <button
                 type="button"
                 class="btn btn-sm"
