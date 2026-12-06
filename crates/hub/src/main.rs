@@ -3,6 +3,7 @@ mod auth;
 mod config;
 mod db;
 mod ext;
+mod github_conn;
 mod jobs;
 mod kaggle;
 mod mail;
@@ -145,6 +146,23 @@ async fn main() -> anyhow::Result<()> {
         .route("/api/kaggle/connections/:id/datasets", get(kaggle::datasets))
         .route("/api/kaggle/approvals", post(kaggle::create_approval))
         .route("/api/kaggle/runs", post(kaggle::submit_run))
+        .route("/api/kaggle/runs/batch", post(kaggle::submit_batch))
+        .route(
+            "/api/github/connections",
+            get(github_conn::list).post(github_conn::create),
+        )
+        .route(
+            "/api/github/connections/:id",
+            delete(github_conn::disconnect),
+        )
+        .route(
+            "/api/github/connections/:id/repos",
+            get(github_conn::repos),
+        )
+        .route(
+            "/api/github/connections/:id/ref",
+            get(github_conn::resolve_repo_ref),
+        )
         .route("/api/jobs", get(jobs::list).post(jobs::submit))
         .route("/api/jobs/:id/cancel", post(jobs::cancel))
         .route("/api/runs", get(runs::list).post(runs::submit))

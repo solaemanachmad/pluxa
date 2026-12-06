@@ -23,9 +23,12 @@ fn default_annotations(name: &str) -> Value {
         | "desktop_windows"
         | "jobs_status"
         | "artifacts_list"
+        | "kaggle_list_connections"
         | "kaggle_list_notebooks"
         | "kaggle_prepare_run"
-        | "kaggle_get_run" => json!({
+        | "kaggle_get_run"
+        | "github_list_repos"
+        | "github_get_repo_ref" => json!({
             "readOnlyHint": true,
             "destructiveHint": false,
             "idempotentHint": true,
@@ -134,8 +137,14 @@ pub async fn mcp_handler(
                     annotations: Some(default_annotations("jobs_status")),
                 },
                 ToolSpec {
+                    name: "kaggle_list_connections".into(),
+                    description: "List verified Kaggle accounts connected to the caller's Pluxa account.".into(),
+                    input_schema: json!({ "type": "object", "properties": {} }),
+                    annotations: Some(default_annotations("kaggle_list_connections")),
+                },
+                ToolSpec {
                     name: "kaggle_list_notebooks".into(),
-                    description: "List owned Kaggle notebooks for a verified account connection or inspect an authorized notebook reference.".into(),
+                    description: "List owned Kaggle notebooks for an account connection (auto-selects if only 1 exists) or inspect an authorized notebook reference.".into(),
                     input_schema: json!({
                         "type": "object",
                         "properties": {
@@ -143,8 +152,7 @@ pub async fn mcp_handler(
                             "page": { "type": "integer", "minimum": 1 },
                             "search": { "type": "string" },
                             "notebook": { "type": "string" }
-                        },
-                        "required": ["connection_id"]
+                        }
                     }),
                     annotations: Some(default_annotations("kaggle_list_notebooks")),
                 },
@@ -162,7 +170,7 @@ pub async fn mcp_handler(
                             "revision": { "type": "string" },
                             "accelerator": { "type": "string", "enum": ["cpu", "gpu", "tpu"] }
                         },
-                        "required": ["connection_id", "action", "target", "revision", "accelerator"]
+                        "required": ["action", "target", "revision", "accelerator"]
                     }),
                     annotations: Some(default_annotations("kaggle_prepare_run")),
                 },
@@ -196,6 +204,33 @@ pub async fn mcp_handler(
                     }),
                     annotations: Some(default_annotations("kaggle_get_run")),
                 },
+                ToolSpec {
+                    name: "github_list_repos".into(),
+                    description: "List GitHub repositories accessible via the caller's connected GitHub account.".into(),
+                    input_schema: json!({
+                        "type": "object",
+                        "properties": {
+                            "connection_id": { "type": "string" },
+                            "page": { "type": "integer", "minimum": 1 },
+                            "search": { "type": "string" }
+                        }
+                    }),
+                    annotations: Some(default_annotations("github_list_repos")),
+                },
+                ToolSpec {
+                    name: "github_get_repo_ref".into(),
+                    description: "Resolve a GitHub branch or tag to its exact commit SHA for reproducible Kaggle runs.".into(),
+                    input_schema: json!({
+                        "type": "object",
+                        "properties": {
+                            "connection_id": { "type": "string" },
+                            "repo": { "type": "string" },
+                            "ref": { "type": "string" }
+                        },
+                        "required": ["repo"]
+                    }),
+                    annotations: Some(default_annotations("github_get_repo_ref")),
+                },
             ];
 
             let devices = state
@@ -207,10 +242,13 @@ pub async fn mcp_handler(
             seen.insert("jobs_status".to_string());
             seen.insert("artifacts_list".to_string());
             seen.insert("transfer".to_string());
+            seen.insert("kaggle_list_connections".to_string());
             seen.insert("kaggle_list_notebooks".to_string());
             seen.insert("kaggle_prepare_run".to_string());
             seen.insert("kaggle_submit_run".to_string());
             seen.insert("kaggle_get_run".to_string());
+            seen.insert("github_list_repos".to_string());
+            seen.insert("github_get_repo_ref".to_string());
 
             for dev in devices {
                 for spec in &dev.tools {
@@ -338,6 +376,10 @@ async fn dispatch_tool(
                 ToolResult::error("Could not read device jobs.")
             }
         },
+        "kaggle_list_connections" => match crate::kaggle::mcp_list_connections(state, principal).await {
+            Ok(val) => ToolResult::text(val.to_string()),
+            Err(err) => ToolResult::error(err.to_string()),
+        },
         "kaggle_list_notebooks" => match crate::kaggle::mcp_list_notebooks(state, principal, &args).await {
             Ok(val) => ToolResult::text(val.to_string()),
             Err(err) => ToolResult::error(err.to_string()),
@@ -351,6 +393,14 @@ async fn dispatch_tool(
             Err(err) => ToolResult::error(err.to_string()),
         },
         "kaggle_get_run" => match crate::kaggle::mcp_get_run(state, principal, &args).await {
+            Ok(val) => ToolResult::text(val.to_string()),
+            Err(err) => ToolResult::error(err.to_string()),
+        },
+        "github_list_repos" => match crate::github_conn::mcp_list_repos(state, principal, &args).await {
+            Ok(val) => ToolResult::text(val.to_string()),
+            Err(err) => ToolResult::error(err.to_string()),
+        },
+        "github_get_repo_ref" => match crate::github_conn::mcp_get_repo_ref(state, principal, &args).await {
             Ok(val) => ToolResult::text(val.to_string()),
             Err(err) => ToolResult::error(err.to_string()),
         },

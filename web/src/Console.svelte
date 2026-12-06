@@ -3,6 +3,8 @@
   import ThemeToggle from './ThemeToggle.svelte';
   import AccountMenu from './AccountMenu.svelte';
   import KaggleConnections from './KaggleConnections.svelte';
+  import GitHubConnections from './GitHubConnections.svelte';
+  import KaggleWorkspace from './KaggleWorkspace.svelte';
   import { onMount, tick } from 'svelte';
   import InteractiveTerminal from './InteractiveTerminal.svelte';
   import Artifacts from './Artifacts.svelte';
@@ -14,6 +16,7 @@
   import Dialog from './Dialog.svelte';
   import {
     Check,
+    Cpu,
     Ellipsis,
     FolderOpen,
     History,
@@ -308,6 +311,7 @@
   const tabTitles = {
     fleet: 'Machines',
     jobs: 'Jobs',
+    kaggle: 'Kaggle',
     files: 'Files',
     enroll: 'Add machine',
     extensions: 'Integrations',
@@ -472,7 +476,7 @@
     await fetchExtensions();
   }
 
-  const VALID_TABS = new Set(['fleet', 'jobs', 'enroll', 'extensions', 'console', 'audit', 'account']);
+  const VALID_TABS = new Set(['fleet', 'jobs', 'kaggle', 'enroll', 'extensions', 'console', 'audit', 'account']);
 
   function syncConsoleUrl(push = false) {
     const params = new URLSearchParams(window.location.search);
@@ -1800,6 +1804,13 @@
           </span>
         </button>
 
+        <button class="side-item" class:active={activeTab === 'kaggle'} aria-current={activeTab === 'kaggle' ? 'page' : undefined} onclick={() => switchTab('kaggle')} title="Kaggle">
+          <span class="side-item-left">
+            <Cpu size={16} strokeWidth={2} aria-hidden="true" />
+            {#if !sidebarCollapsed}<span>Kaggle</span>{/if}
+          </span>
+        </button>
+
         <button class="side-item" class:active={activeTab === 'extensions'}
                 aria-current={activeTab === 'extensions' ? 'page' : undefined}
                 aria-label="Integrations" title="Integrations" onclick={openIntegrations}>
@@ -2666,6 +2677,7 @@
       <!-- 2.5 PLUGGABLE EXTENSIONS (CABUT-COLOK MCP MODULES) -->
       {#if activeTab === 'extensions'}
         <div class="integrations-page">
+          <GitHubConnections token={sessionToken} />
           <KaggleConnections token={sessionToken} />
           <div class="card">
             <div class="card-head extensions-toolbar">
@@ -2956,16 +2968,36 @@
         </div>
       {/if}
 
+      {#if activeTab === 'kaggle'}
+        <KaggleWorkspace
+          token={sessionToken}
+          onSubmitted={() => switchTab('jobs')}
+          onOpenConnections={() => {
+            switchTab('account');
+            accountTab = 'connections';
+          }}
+        />
+      {/if}
+
       <!-- 5. BALANCED TABBED ACCOUNT SETTINGS -->
       {#if activeTab === 'account'}
         <div class="narrow-stack">
-          <div class="mode-segment" style="max-width:360px">
+          <div class="mode-segment" style="max-width:480px;grid-template-columns:repeat(4,1fr)">
             <button type="button" class="mode-opt" class:active={accountTab === 'profile'} onclick={() => (accountTab = 'profile')}>Profile</button>
+            <button type="button" class="mode-opt" class:active={accountTab === 'connections'} onclick={() => (accountTab = 'connections')}>Connections</button>
             <button type="button" class="mode-opt" class:active={accountTab === 'security'} onclick={() => (accountTab = 'security')}>Security</button>
             <button type="button" class="mode-opt" class:active={accountTab === 'sessions'} onclick={() => { accountTab = 'sessions'; fetchSessions(); }}>Sessions</button>
           </div>
 
-          {#if accountTab === 'profile'}
+          {#if accountTab === 'connections'}
+            <div style="display:flex;justify-content:flex-end;margin-bottom:12px">
+              <button type="button" class="btn btn-sm btn-primary" onclick={() => switchTab('kaggle')}>
+                <Cpu size={14} aria-hidden="true" /> Open Kaggle Workspace
+              </button>
+            </div>
+            <GitHubConnections token={sessionToken} />
+            <KaggleConnections token={sessionToken} />
+          {:else if accountTab === 'profile'}
             <div class="card">
               <div class="card-head">
                 <h2>Profile</h2>

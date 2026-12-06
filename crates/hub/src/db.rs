@@ -387,6 +387,18 @@ impl Db {
             r#"ALTER TABLE runs ADD COLUMN IF NOT EXISTS wandb_url TEXT"#,
             r#"ALTER TABLE runs ADD COLUMN IF NOT EXISTS wandb_status TEXT"#,
             r#"ALTER TABLE runs ADD COLUMN IF NOT EXISTS output_files JSONB"#,
+            r#"CREATE TABLE IF NOT EXISTS github_connections (
+                id TEXT PRIMARY KEY,
+                user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                label TEXT NOT NULL,
+                github_username TEXT NOT NULL,
+                sealed_token BYTEA NOT NULL,
+                checked_at TIMESTAMPTZ,
+                created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+                updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+                UNIQUE (user_id, label)
+            )"#,
+            r#"CREATE INDEX IF NOT EXISTS idx_github_connections_user ON github_connections (user_id, created_at DESC)"#,
         ];
 
         let mut transaction = self.pool.begin().await?;

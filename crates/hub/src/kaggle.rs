@@ -1891,18 +1891,139 @@ async fn finish_kaggle_run(
     Ok(())
 }
 
+#[derive(Deserialize)]
+pub struct SubmitBatchItem {
+    pub connection_id: String,
+    pub action: String,
+    pub target: String,
+    #[serde(default)]
+    pub source_repo: String,
+    #[serde(default)]
+    pub source_path: String,
+    pub revision: String,
+    #[serde(default = "default_cpu")]
+    pub accelerator: String,
+}
+
+#[derive(Deserialize)]
+pub struct SubmitBatchRequest {
+    pub idempotency_key: String,
+    pub items: Vec<SubmitBatchItem>,
+}
+
+pub async fn submit_batch(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(batch): Json<SubmitBatchRequest>,
+) -> Response {
+    let Some(user) = owner(&state, &headers).await else {
+        return error(StatusCode::UNAUTHORIZED, "Sign in to submit Kaggle runs.");
+    };
+    if batch.items.is_empty() || batch.items.len() > 8 {
+        return error(StatusCode::BAD_REQUEST, "Provide between 1 and 8 parallel run targets.");
+    }
+    if batch.idempotency_key.trim().is_empty() || batch.idempotency_key.len() > 96 {
+        return error(StatusCode::BAD_REQUEST, "Invalid batch idempotency_key.");
+    }
+    let mut runs = Vec::with_capacity(batch.items.len());
+    for (idx, item) in batch.items.into_iter().enumerate() {
+        let req = SubmitKaggleRun {
+            connection_id: item.connection_id,
+            action: item.action,
+            target: item.target,
+            source_repo: item.source_repo,
+            source_path: item.source_path,
+            revision: item.revision,
+            accelerator: item.accelerator,
+            idempotency_key: format!("{}:{}", batch.idempotency_key.trim(), idx),
+            approval_id: None,
+        };
+        match submit_run_core(&state, &user, &req, false).await {
+            Ok(run) => runs.push(run),
+            Err((code, msg)) => return error(code, &msg),
+        }
+    }
+    (StatusCode::ACCEPTED, Json(json!({ "ok": true, "runs": runs })))
+}
+
+async fn resolve_default_connection_id(
+    state: &AppState,
+    user_id: &str,
+    provided: Option<&str>,
+) -> Result<String> {
+    if let Some(id) = provided.map(str::trim).filter(|s| !s.is_empty()) {
+        return Ok(id.to_string());
+    }
+    let rows = query(
+        "SELECT id, label, kaggle_username FROM kaggle_connections WHERE user_id = $1 ORDER BY label ASC",
+    )
+    .bind(user_id)
+    .fetch_all(state.db.pool())
+    .await?;
+    ensure!(
+        !rows.is_empty(),
+        "No Kaggle account connected. Add one in Account → Connections."
+    );
+    if rows.len() == 1 {
+        return Ok(rows[0].get("id"));
+    }
+    let choices: Vec<String> = rows
+        .into_iter()
+        .map(|r| {
+            let id: String = r.get("id");
+            let label: String = r.get("label");
+            let uname: String = r.try_get("kaggle_username").unwrap_or_default();
+            if uname.is_empty() {
+                format!("{label} ({id})")
+            } else {
+                format!("@{uname} / {label} ({id})")
+            }
+        })
+        .collect();
+    Err(anyhow!(
+        "Multiple Kaggle accounts connected; specify connection_id from: {}",
+        choices.join(", ")
+    ))
+}
+
+pub async fn mcp_list_connections(
+    state: &AppState,
+    principal: &AuthPrincipal,
+) -> Result<Value> {
+    let rows = query(
+        "SELECT id, label, notebook, kaggle_username, checked_at
+         FROM kaggle_connections WHERE user_id = $1 ORDER BY label ASC",
+    )
+    .bind(&principal.user_id)
+    .fetch_all(state.db.pool())
+    .await?;
+    let connections: Vec<Value> = rows
+        .into_iter()
+        .map(|r| {
+            json!({
+                "id": r.get::<String, _>("id"),
+                "label": r.get::<String, _>("label"),
+                "kaggle_username": r.try_get::<String, _>("kaggle_username").unwrap_or_default(),
+                "default_notebook": r.get::<String, _>("notebook"),
+                "checked_at": r.get::<Option<DateTime<Utc>>, _>("checked_at"),
+            })
+        })
+        .collect();
+    Ok(json!({ "connections": connections }))
+}
+
 pub async fn mcp_list_notebooks(
     state: &AppState,
     principal: &AuthPrincipal,
     args: &Value,
 ) -> Result<Value> {
-    let conn_id = args
-        .get("connection_id")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .ok_or_else(|| anyhow!("connection_id is required"))?;
-    let (kaggle_username, creds, _) = load_connection_creds(state, &principal.user_id, conn_id)
+    let conn_id = resolve_default_connection_id(
+        state,
+        &principal.user_id,
+        args.get("connection_id").and_then(Value::as_str),
+    )
+    .await?;
+    let (kaggle_username, creds, _) = load_connection_creds(state, &principal.user_id, &conn_id)
         .await
         .map_err(|(_, msg)| anyhow!(msg))?;
     let client = &state
@@ -1942,8 +2063,18 @@ pub async fn mcp_prepare_run(
     principal: &AuthPrincipal,
     args: &Value,
 ) -> Result<Value> {
-    let req: ApprovalRequest = serde_json::from_value(args.clone()).map_err(|_| {
-        anyhow!("Provide connection_id, action, target, revision, and accelerator.")
+    let conn_id = resolve_default_connection_id(
+        state,
+        &principal.user_id,
+        args.get("connection_id").and_then(Value::as_str),
+    )
+    .await?;
+    let mut normalized = args.clone();
+    if let Some(obj) = normalized.as_object_mut() {
+        obj.insert("connection_id".to_string(), json!(conn_id));
+    }
+    let req: ApprovalRequest = serde_json::from_value(normalized).map_err(|_| {
+        anyhow!("Provide action, target, revision, and accelerator (plus connection_id if multiple accounts exist).")
     })?;
     let (kaggle_username, _, _) =
         load_connection_creds(state, &principal.user_id, &req.connection_id)
@@ -1966,7 +2097,7 @@ pub async fn mcp_prepare_run(
 
     Ok(json!({
         "requires_console_approval": true,
-        "console_url": format!("{}/console?tab=account", state.config.public_url),
+        "console_url": format!("{}/console?tab=kaggle", state.config.public_url),
         "summary": {
             "connection_id": req.connection_id,
             "kaggle_username": kaggle_username,
