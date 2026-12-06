@@ -14,6 +14,7 @@
     Check,
     Ellipsis,
     FolderOpen,
+    History,
     Package,
     Terminal,
     Search,
@@ -98,6 +99,7 @@
   let termBodyEl = $state(null);
   let quickShellLoading = $state(false);
   let terminalJobs = $state([]);
+  let showTerminalHistory = $state(false);
   let terminalHistoryError = $state("");
 
   // Cloud Files Drive state
@@ -2089,13 +2091,21 @@
                 <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg>
               </button>
 
-              <div class="breadcrumbs">
-                <button class="crumb" onclick={() => { driveNotice = ''; loadDriveDir('.'); }}>Root</button>
-                {#each driveBreadcrumbs as c}
-                  <span class="crumb-sep">/</span>
-                  <button class="crumb" onclick={() => { driveNotice = ''; loadDriveDir(c.path); }}>{c.label}</button>
+              <nav class="breadcrumbs" aria-label="Folder path">
+                {#if driveBreadcrumbs.length}
+                  <button type="button" class="crumb" onclick={() => { driveNotice = ''; loadDriveDir('.'); }}>Root</button>
+                {:else}
+                  <span class="crumb-current" aria-current="location">Root</span>
+                {/if}
+                {#each driveBreadcrumbs as part, index (part.path)}
+                  <span class="crumb-sep" aria-hidden="true">/</span>
+                  {#if index === driveBreadcrumbs.length - 1}
+                    <span class="crumb-current" aria-current="location">{part.label}</span>
+                  {:else}
+                    <button type="button" class="crumb" onclick={() => { driveNotice = ''; loadDriveDir(part.path); }}>{part.label}</button>
+                  {/if}
                 {/each}
-              </div>
+              </nav>
             </div>
 
             <div class="cloud-bar-right">
@@ -2222,7 +2232,7 @@
                     <span class="mono">{entry.type === 'dir' ? 'Folder' : formatBytes(entry.size)}</span>
                     {#if entry.type !== 'dir'}
                       <div class="cloud-card-acts">
-                        <button class="file-copy-btn" onclick={(e) => copyDriveFile(entry, e)} title="Copy to transfer">
+                        <button class="file-copy-btn" onclick={(e) => copyDriveFile(entry, e)} aria-label="Copy file" title="Copy">
                           <svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
                         </button>
                         <button class="file-copy-btn" onclick={(e) => downloadDriveFile(entry, e)} title="Download">
@@ -2299,7 +2309,7 @@
                               copyDriveFile(entry, e);
                             }}
                           >
-                            Copy to transfer
+                            Copy
                           </button>
                         {/if}
                       </div>
@@ -2324,20 +2334,30 @@
               <InteractiveTerminal token={sessionToken} device={selectedDevice.device_id} />
             {/key}
           {:else if inspectorTab === 'shell'}
-            <details class="term-welcome">
-              <summary>Recent terminal jobs</summary>
-              {#if terminalHistoryError}
-                <p role="status">{terminalHistoryError}</p>
-              {:else if terminalJobs.length === 0}
-                <p>No terminal jobs yet.</p>
-              {:else}
-                <ul>
-                  {#each terminalJobs as job (job.id)}
-                    <li>{new Date(job.started_at).toLocaleString()} · {job.status}{job.exit_code !== null ? ` · Exit ${job.exit_code}` : ''}</li>
-                  {/each}
-                </ul>
-              {/if}
-            </details>
+            {#if terminalJobs.length || terminalHistoryError}
+              <div class="terminal-utility">
+                <button class="icon-btn" type="button" aria-label="Terminal history" title="Terminal history"
+                        aria-haspopup="dialog" onclick={() => (showTerminalHistory = true)}>
+                  <History size={16} aria-hidden="true" />
+                </button>
+              </div>
+            {/if}
+            <Dialog open={showTerminalHistory} title="Terminal history" onClose={() => (showTerminalHistory = false)}>
+              <div class="card-body terminal-history">
+                {#if terminalHistoryError}
+                  <p role="status">{terminalHistoryError}</p>
+                {:else}
+                  <ul>
+                    {#each terminalJobs as job (job.id)}
+                      <li>
+                        <time datetime={job.started_at}>{new Date(job.started_at).toLocaleString()}</time>
+                        <span>{job.status}{job.exit_code !== null ? ' · Exit ' + job.exit_code : ''}</span>
+                      </li>
+                    {/each}
+                  </ul>
+                {/if}
+              </div>
+            </Dialog>
             <div class="ws-term-wrap">
               <div class="term-live ws-term" bind:this={termBodyEl} role="presentation" onclick={() => termInputEl?.focus()}>
                 {#if termLines.length === 0}
@@ -2400,7 +2420,7 @@
                     </button>
                   {/if}
                   <button class="btn btn-sm" type="button" aria-expanded={showScreenSizing}
-                          aria-controls="screen-sizing" onclick={() => (showScreenSizing = !showScreenSizing)}>
+                          aria-haspopup="dialog" onclick={() => (showScreenSizing = true)}>
                     <SlidersHorizontal size={15} aria-hidden="true" /> Options
                   </button>
                   <button class="icon-btn" type="button" onclick={toggleScreenFullscreen} disabled={!screenImg}
@@ -2415,7 +2435,9 @@
                 </div>
               </div>
 
-              <div class="screen-sizing" id="screen-sizing" hidden={!showScreenSizing}>
+              <Dialog open={showScreenSizing} title="Screen options" maxWidth="860px"
+                      onClose={() => (showScreenSizing = false)}>
+                <div class="screen-sizing">
                 <fieldset class="screen-option-group">
                   <legend>Display</legend>
                   <label class="screen-height-label">
@@ -2475,7 +2497,8 @@
                     {/if}
                   </fieldset>
                 {/if}
-              </div>
+                </div>
+              </Dialog>
 
               {#if screenError}
                 <div class="empty-state" style="padding:48px 16px">

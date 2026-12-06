@@ -62,6 +62,7 @@
       targetId: j.device_id,
       targetLabel: machineNames[j.device_id] || j.device_id,
       provider: 'Device',
+      result: j.result,
       status: j.status,
       stage: j.stage,
       progress: j.progress ?? 0,
@@ -313,15 +314,34 @@
           {new Date(selectedItem.updated_at).toLocaleString()}
         </time>
       </div>
-      <div>
-        <span class="field-label">ID</span>
-        <code>{selectedItem.id}</code>
-      </div>
     </div>
 
     {#if error}
       <p class="jobs-error" role="alert">{error}</p>
     {/if}
+
+    {#if selectedItem.kind === 'device' && selectedItem.status === 'completed'}
+      <div class="jobs-detail-section">
+        <h3>Inspection result</h3>
+        {#if selectedItem.result}
+          <dl class="inspection-result">
+            <div><dt>Operating system</dt><dd>{selectedItem.result.os || 'Unavailable'}</dd></div>
+            <div><dt>Architecture</dt><dd>{selectedItem.result.arch || 'Unavailable'}</dd></div>
+            <div><dt>Access mode</dt><dd>{selectedItem.result.mode || 'Unavailable'}</dd></div>
+            {#if selectedItem.result.entries != null}
+              <div><dt>Workspace entries</dt><dd>{selectedItem.result.entries}</dd></div>
+            {/if}
+          </dl>
+        {:else}
+          <p class="jobs-muted">This inspection completed without a saved summary.</p>
+        {/if}
+      </div>
+    {/if}
+
+    <details class="job-reference">
+      <summary>Job reference</summary>
+      <code>{selectedItem.id}</code>
+    </details>
 
     <div class="jobs-detail-section">
       <h3>Run history</h3>
@@ -838,4 +858,10 @@
     .job-target-cell { display: none; }
     .job-mobile-meta { display: block; }
   }
+  .inspection-result { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 130px), 1fr)); gap: 12px; margin: 0; }
+  .inspection-result dt { color: var(--text-secondary); font-size: 12px; }
+  .inspection-result dd { margin: 3px 0 0; font-weight: 600; }
+  .job-reference { margin: 0 20px 12px; color: var(--text-secondary); font-size: 13px; }
+  .job-reference summary { width: fit-content; cursor: pointer; }
+  .job-reference code { display: block; margin-top: 5px; overflow-wrap: anywhere; }
 </style>

@@ -37,7 +37,7 @@
     <section id="files" aria-labelledby="files-title">
       <h2 id="files-title">Work with files and transfer between machines</h2>
       <p>Open a machine and choose <strong>Files</strong>. Open a folder to browse it or use <strong>Upload</strong> to choose local files if the destination permits writing.</p>
-      <p>To send a file between paired machines, open the file’s <strong>⋯</strong> menu and choose <strong>Copy to transfer</strong>. Switch to the destination machine and folder, then choose <strong>Paste Here</strong>. The destination must be online and allow writes. The system clipboard is a separate feature and depends on the device’s clipboard permission.</p>
+      <p>To send a file between paired machines, open the file’s <strong>⋯</strong> menu and choose <strong>Copy</strong>. Switch to the destination machine and folder, then choose <strong>Paste Here</strong>. The destination must be online and allow writes. The system clipboard is a separate feature and depends on the device’s clipboard permission.</p>
     </section>
     <section id="jobs" aria-labelledby="jobs-title">
       <h2 id="jobs-title">Use Jobs to track work and Artifacts to retrieve results</h2>
