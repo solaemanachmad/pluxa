@@ -7,9 +7,12 @@ import json
 import os
 import re
 import subprocess
+import tempfile
+from dataclasses import dataclass, field
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from urllib.parse import quote
 
+ACCOUNT_PATTERN = r"[a-z][a-z0-9-]{0,31}"
 NOTEBOOK_PATTERN = r"[a-z0-9][a-z0-9_-]{0,63}/[a-z0-9][a-z0-9_-]{0,127}"
 MAX_REQUEST_BYTES = 8192
 MAX_OUTPUT_BYTES = 64 * 1024
@@ -23,7 +26,14 @@ TOOLS = [
         "description": description,
         "inputSchema": {
             "type": "object",
-            "properties": {"notebook": {"type": "string", "pattern": f"^{NOTEBOOK_PATTERN}$"}},
+            "properties": {
+                "notebook": {"type": "string", "pattern": f"^{NOTEBOOK_PATTERN}$"},
+                "account": {
+                    "type": "string",
+                    "pattern": f"^{ACCOUNT_PATTERN}$",
+                    "description": "Account alias. Required when multiple accounts are configured.",
+                },
+            },
             "required": ["notebook"],
             "additionalProperties": False,
         },
@@ -32,24 +42,106 @@ TOOLS = [
     for name, description in TOOL_DESCRIPTIONS.items()
 ]
 
+ACCOUNT_TOOL = {
+    "name": "accounts",
+    "description": "List configured Kaggle account aliases and notebook counts.",
+    "inputSchema": {"type": "object", "additionalProperties": False},
+    "annotations": {"readOnlyHint": True},
+}
 
-def read_notebook(name, arguments, allowed):
+
+@dataclass(frozen=True)
+class Account:
+    notebooks: frozenset[str]
+    token: str = field(repr=False, default="")
+
+
+def allowlist(notebooks):
+    if not isinstance(notebooks, list) or not 1 <= len(notebooks) <= 200 or any(
+        not isinstance(item, str) or not re.fullmatch(NOTEBOOK_PATTERN, item) for item in notebooks
+    ):
+        raise ValueError("Configure exact owner/slug notebook references.")
+    return frozenset(notebooks)
+
+
+def load_accounts(environ):
+    config = environ.get("PLUXA_KAGGLE_ACCOUNTS")
+    if config is None:
+        notebooks = [item.strip() for item in environ.get("PLUXA_KAGGLE_NOTEBOOKS", "").split(",") if item.strip()]
+        return {"default": Account(allowlist(notebooks))}
+    try:
+        profiles = json.loads(config, object_pairs_hook=unique_object)
+    except ValueError:
+        raise ValueError("Configure valid Kaggle account JSON with unique aliases.") from None
+    if not isinstance(profiles, dict) or not 1 <= len(profiles) <= 32:
+        raise ValueError("Configure between 1 and 32 Kaggle account aliases.")
+    accounts = {}
+    used_tokens = set()
+    for alias, notebooks in profiles.items():
+        if not re.fullmatch(ACCOUNT_PATTERN, alias):
+            raise ValueError("Invalid Kaggle account alias.")
+        variable = "PLUXA_KAGGLE_TOKEN_" + alias.upper().replace("-", "_")
+        token = environ.get(variable, "")
+        if not token or token.strip() != token or any(ch.isspace() for ch in token):
+            raise ValueError(f"Configure a valid secret in {variable}.")
+        if token in used_tokens:
+            raise ValueError("Use a distinct Kaggle token for each account alias.")
+        used_tokens.add(token)
+        accounts[alias] = Account(allowlist(notebooks), token)
+    return accounts
+
+
+def unique_object(pairs):
+    result = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError("Duplicate alias")
+        result[key] = value
+    return result
+
+
+def run_cli(command, token):
+    env = {key: val for key, val in os.environ.items() if not key.startswith("PLUXA_KAGGLE_")}
+    if not token:
+        return subprocess.run(
+            command, stdin=subprocess.DEVNULL, capture_output=True, check=True, timeout=15, env=env
+        ).stdout
+
+    env = {key: val for key, val in env.items() if not key.startswith("KAGGLE_")}
+    with tempfile.TemporaryDirectory(prefix="pluxa-kaggle-") as config_dir:
+        env.update(KAGGLE_API_TOKEN=token, KAGGLE_CONFIG_DIR=config_dir)
+        return subprocess.run(
+            command, stdin=subprocess.DEVNULL, capture_output=True, check=True, timeout=15, env=env
+        ).stdout
+
+
+def read_notebook(name, arguments, accounts):
+    if name == "accounts":
+        if arguments not in (None, {}):
+            raise ValueError("Account listing accepts no arguments.")
+        return {"accounts": [
+            {"alias": alias, "notebook_count": len(profile.notebooks)}
+            for alias, profile in sorted(accounts.items())
+        ]}
     if name not in TOOL_DESCRIPTIONS:
         raise ValueError("Unknown Kaggle tool.")
-    if not isinstance(arguments, dict) or set(arguments) != {"notebook"}:
-        raise ValueError("Provide a notebook in owner/slug format.")
+    if not isinstance(arguments, dict) or "notebook" not in arguments or set(arguments) - {"notebook", "account"}:
+        raise ValueError("Provide a notebook in owner/slug format and, when required, an account alias.")
+
+    alias = arguments.get("account", next(iter(accounts)) if len(accounts) == 1 else None)
+    if not isinstance(alias, str) or alias not in accounts:
+        raise ValueError("Choose a configured account alias using the accounts tool.")
+    account = accounts[alias]
     notebook = arguments["notebook"]
-    if not isinstance(notebook, str) or notebook not in allowed:
-        raise ValueError("This notebook is outside the configured allowlist.")
+    if not isinstance(notebook, str) or notebook not in account.notebooks:
+        raise ValueError("This notebook is outside the account's configured allowlist.")
 
     command = ["kaggle", "kernels", name, notebook]
     if name == "files":
         command.extend(["--csv", "--page-size", "50"])
 
     try:
-        output = subprocess.run(
-            command, stdin=subprocess.DEVNULL, capture_output=True, check=True, timeout=15
-        ).stdout
+        output = run_cli(command, account.token)
     except FileNotFoundError as exc:
         raise ValueError("Kaggle CLI is unavailable on the extension host.") from exc
     except subprocess.TimeoutExpired as exc:
@@ -60,7 +152,7 @@ def read_notebook(name, arguments, allowed):
     if len(output) > MAX_OUTPUT_BYTES:
         raise ValueError("Kaggle response exceeds the extension output limit.")
     text = output.decode("utf-8-sig")
-    result = {"notebook": notebook, "url": f"https://www.kaggle.com/code/{quote(notebook, safe='/')}"}
+    result = {"account": alias, "notebook": notebook, "url": f"https://www.kaggle.com/code/{quote(notebook, safe='/')}"}
     if name == "status":
         result["status_message"] = text.strip()
     else:
@@ -69,14 +161,14 @@ def read_notebook(name, arguments, allowed):
     return result
 
 
-def rpc_response(request, allowed):
+def rpc_response(request, accounts):
     if not isinstance(request, dict) or request.get("jsonrpc") != "2.0":
         return {"jsonrpc": "2.0", "id": None, "error": {"code": -32600, "message": "Invalid request."}}
 
     envelope = {"jsonrpc": "2.0", "id": request.get("id")}
     method = request.get("method")
     if method == "tools/list":
-        return {**envelope, "result": {"tools": TOOLS}}
+        return {**envelope, "result": {"tools": [ACCOUNT_TOOL, *TOOLS]}}
     if method != "tools/call":
         return {**envelope, "error": {"code": -32601, "message": "Method not found."}}
 
@@ -84,7 +176,7 @@ def rpc_response(request, allowed):
     try:
         if not isinstance(params, dict) or not isinstance(params.get("name"), str):
             raise ValueError("Provide a tool name and notebook arguments.")
-        result = read_notebook(params["name"], params.get("arguments"), allowed)
+        result = read_notebook(params["name"], params.get("arguments"), accounts)
         content = {"type": "text", "text": json.dumps(result, ensure_ascii=False)}
         return {**envelope, "result": {"content": [content]}}
     except ValueError as exc:
@@ -134,7 +226,7 @@ class KaggleHandler(BaseHTTPRequestHandler):
         except (ValueError, UnicodeError, TimeoutError):
             self.reply(400, {"error": "Invalid request body"})
             return
-        self.reply(200, rpc_response(request, self.server.allowed))
+        self.reply(200, rpc_response(request, self.server.accounts))
 
     def log_message(self, *_):
         # The Hub records tool outcomes. Do not log extension traffic or notebook references.
@@ -147,17 +239,16 @@ def main():
     parser.add_argument("--port", type=int, default=8710)
     args = parser.parse_args()
     token = os.environ.get("PLUXA_KAGGLE_EXTENSION_TOKEN", "")
-    allowed = frozenset(filter(None, (
-        item.strip() for item in os.environ.get("PLUXA_KAGGLE_NOTEBOOKS", "").split(",")
-    )))
-    if not re.fullmatch(r"[A-Za-z0-9_-]{32,256}", token) or not allowed or any(
-        not re.fullmatch(NOTEBOOK_PATTERN, notebook) for notebook in allowed
-    ):
-        parser.error("Configure a random extension token and an allowlist of owner/slug notebooks.")
+    if not re.fullmatch(r"[A-Za-z0-9_-]{32,256}", token):
+        parser.error("Configure a random extension bearer token.")
+    try:
+        accounts = load_accounts(os.environ)
+    except ValueError as exc:
+        parser.error(str(exc))
 
     with HTTPServer((args.bind, args.port), KaggleHandler) as server:
         server.authorization = f"Bearer {token}".encode("ascii")
-        server.allowed = allowed
+        server.accounts = accounts
         server.serve_forever()
 
 

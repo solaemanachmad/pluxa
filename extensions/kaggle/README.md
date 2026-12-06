@@ -1,14 +1,27 @@
 # Kaggle extension for Pluxa
 
-This read-only extension reports the latest run status and the first 50 output-file entries for explicitly allowed Kaggle notebooks. The Hub exposes these as `kaggle-status` and `kaggle-files`. Private notebook metadata is available to Pluxa administrators when registered under the reserved slug `kaggle`.
+Deploy the Kaggle adapter beside the Pluxa Hub as a separate, private service. Register it once in **Integrations → Kaggle template** using the reserved slug `kaggle`. This keeps all Kaggle tools administrator-only. The adapter can hold several authorized Kaggle accounts and exposes `kaggle-accounts`, `kaggle-status`, and `kaggle-files`. It reads status and output-file metadata. Notebook execution and output import are separate features.
 
-## Development setup
+## Configure accounts
 
-- Install the official Kaggle CLI in the extension service's environment and provision Kaggle credentials to that service account using Kaggle's supported credential configuration. Grant only the notebook access it needs.
-- Configure `PLUXA_KAGGLE_NOTEBOOKS` as a comma-separated list of exact `owner/slug` references and `PLUXA_KAGGLE_EXTENSION_TOKEN` as a random URL-safe bearer token of at least 32 characters. Store both credentials in the service environment or secret store.
-- Start `python3 extensions/kaggle/server.py`. It listens on `127.0.0.1:8710` by default. For a containerized Hub, run the service on a private network reachable by the Hub and set `--bind` to the address inside that network. Use TLS if traffic crosses hosts.
-- In the Pluxa Console, register slug `kaggle` with name `Kaggle Research`, the service's `/mcp` and `/health` URLs, and the extension bearer token. Keep the Kaggle credential on the extension service. Use the reserved slug to enforce the Hub's administrator-only policy.
+Generate one service credential per approved account using [Kaggle API Settings](https://www.kaggle.com/settings/api). With two accounts, an example service environment is:
 
-The extension reads notebook status and output-file metadata. It does not submit or run notebooks, download output content, or save Pluxa artifacts.
+| Key | Example or source |
+| --- | --- |
+| `PLUXA_KAGGLE_ACCOUNTS` | `{"lab-a":["team-a/baseline"],"lab-b":["team-b/validation"]}` |
+| `PLUXA_KAGGLE_TOKEN_LAB_A` | Kaggle API token for `lab-a` |
+| `PLUXA_KAGGLE_TOKEN_LAB_B` | Kaggle API token for `lab-b` |
+| `PLUXA_KAGGLE_EXTENSION_TOKEN` | Separate random URL-safe bearer token with at least 32 characters |
 
-[Kaggle CLI notebook command reference](https://github.com/Kaggle/kaggle-cli/blob/main/docs/kernels.md)
+Aliases use lower-case letters, digits and hyphens and start with a letter. The token key is derived by uppercasing the alias and replacing hyphens with underscores. Each alias has its own exact `owner/slug` allowlist. Calls with multiple accounts require an explicit alias. A missing secret prevents startup. Rotate credentials in the adapter's secret store and restart the adapter. The MCP account list returns aliases and notebook counts.
+
+Existing single-account installs can continue to use `PLUXA_KAGGLE_NOTEBOOKS` and the standard Kaggle CLI credentials. The implicit alias in this mode is `default`.
+
+## Oracle development
+
+1. Install the official Kaggle CLI in the adapter runtime. Run the adapter under a dedicated service identity or in a separate non-root container. Store credentials in a protected secret store or a root-owned environment file with mode `0600`. Give each Kaggle account access to the minimum necessary notebooks.
+2. Attach the adapter to a private Podman network accessible from the Hub. Permit outbound Kaggle API access and avoid publishing an ingress port. The adapter defaults to `127.0.0.1:8710`. For a private container network, bind inside the container with `python3 extensions/kaggle/server.py --bind 0.0.0.0`. Use TLS for cross-host traffic. The adapter needs writable temporary storage for per-call Kaggle configuration.
+3. Register one entry in Pluxa with name **Kaggle Research**, slug `kaggle`, the private service's `/mcp` and `/health` URLs, and the extension bearer token. No public `kaggle.pluxa.tech` hostname is required. Kaggle account tokens stay with the adapter.
+4. In MCP diagnostics as an admin, run `kaggle-accounts`, then `kaggle-status` with `{"account":"lab-a","notebook":"team-a/baseline"}`. Confirm the same notebook is denied under another alias and that a standard Pluxa account cannot discover the extension. `/health` checks adapter availability. Test an authorized notebook to verify the Kaggle credential.
+
+[Official Kaggle authentication](https://github.com/Kaggle/kaggle-cli/blob/main/docs/README.md#authentication) · [Notebook commands](https://github.com/Kaggle/kaggle-cli/blob/main/docs/kernels.md)
