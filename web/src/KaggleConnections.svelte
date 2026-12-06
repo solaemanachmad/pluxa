@@ -1,12 +1,13 @@
 <script>
   import { onMount } from 'svelte';
-  import { Check, Plug, Plus, Trash2 } from '@lucide/svelte';
+  import { Check, Pencil, Plug, Plus, Trash2 } from '@lucide/svelte';
 
   let { token } = $props();
   let available = $state(false);
   let connections = $state([]);
   let loading = $state(true);
   let adding = $state(false);
+  let editingId = $state('');
   let busy = $state(false);
   let label = $state('');
   let notebook = $state('');
@@ -29,7 +30,7 @@
     const result = await response.json();
     if (!response.ok) {
       if (response.status === 422 && suffix.endsWith('/check')) {
-        throw new Error('Kaggle could not verify access. Open the notebook in the account that generated this token and check that it has a saved run. If the token is expired or revoked, reconnect with a new one.');
+        throw new Error('Kaggle could not verify access. Open the notebook link and confirm it exists and has a saved run. Use Edit to correct the link or replace the token.');
       }
       throw new Error(result.error || 'Could not update Kaggle connections.');
     }
@@ -63,15 +64,28 @@
     }
   }
 
+  function openForm(connection) {
+    adding = true;
+    editingId = connection?.id ?? '';
+    label = connection?.label ?? '';
+    notebook = connection?.notebook ?? '';
+    credential = message = failure = '';
+  }
+
   function save(event) {
     event.preventDefault();
     perform(async () => {
       try {
-        await request('', 'POST', { label, notebook: notebookReference(notebook), token: credential.trim() });
+        const token = credential.trim();
+        const data = { label, notebook: notebookReference(notebook) };
+        if (token) data.token = token;
+        const updating = Boolean(editingId);
+        await request(updating ? '/' + encodeURIComponent(editingId) : '', updating ? 'PATCH' : 'POST', data);
         label = '';
         notebook = '';
         adding = false;
-        return 'Connection saved. Test it to verify notebook access.';
+        editingId = '';
+        return updating ? 'Connection updated.' : 'Connection saved. Test it to verify notebook access.';
       } finally {
         credential = '';
       }
@@ -101,7 +115,7 @@
     <h2 id="kaggle-heading"><Plug size={17} aria-hidden="true" /> Kaggle accounts</h2>
     {#if available}
       <button type="button" class="btn btn-sm" class:btn-primary={!adding} aria-expanded={adding}
-              disabled={busy} onclick={() => { adding = !adding; credential = ''; }}>
+              disabled={busy} onclick={() => { if (adding) { adding = false; credential = ''; } else { openForm(); } }}>
         {#if !adding}<Plus size={15} aria-hidden="true" />{/if}
         {adding ? 'Close form' : 'Add account'}
       </button>
@@ -115,13 +129,14 @@
     {/if}
     {#if adding}
       <form class="connection-form" onsubmit={save}>
+        {#if editingId}<h3>Edit connection</h3>{/if}
         <label>Connection name <input class="input" bind:value={label} maxlength="64" required /></label>
         <label>Notebook <input class="input" bind:value={notebook} placeholder="Kaggle notebook URL or owner/slug" maxlength="512" required /></label>
         <label>API token <input class="input" type="password" bind:value={credential}
-                                maxlength="512" autocomplete="off" aria-describedby="kaggle-token-help" required /></label>
-        <p id="kaggle-token-help">Generate a new API token while signed in to the Kaggle account that can access this notebook. Only the token is required to authenticate with Kaggle.</p>
+                                maxlength="512" autocomplete="off" aria-describedby="kaggle-token-help" required={!editingId} /></label>
+        <p id="kaggle-token-help">{editingId ? 'Leave the token field blank to keep the saved token.' : 'Generate a new API token from the Kaggle account that can access this notebook.'}</p>
         <a href="https://www.kaggle.com/settings/api" target="_blank" rel="noreferrer">Open Kaggle API settings</a>
-        <button type="submit" class="btn btn-primary" disabled={busy}>Save connection</button>
+        <button type="submit" class="btn btn-primary" disabled={busy}>{editingId ? 'Save changes' : 'Save connection'}</button>
       </form>
     {/if}
     {#if failure}<p class="connection-error" role="alert">{failure}</p>{/if}
@@ -132,7 +147,7 @@
           <li>
             <div class="connection-info">
               <strong>{connection.label}</strong>
-              <span>{connection.notebook}</span>
+              <a href={'https://www.kaggle.com/code/' + connection.notebook} target="_blank" rel="noreferrer">{connection.notebook}</a>
               {#if connection.checked_at}
                 <span>Last verified <time datetime={connection.checked_at}>{new Date(connection.checked_at).toLocaleString()}</time></span>
               {:else}
@@ -140,6 +155,9 @@
               {/if}
             </div>
             <div class="connection-actions">
+              <button type="button" class="btn btn-sm" onclick={() => openForm(connection)} disabled={busy || !available}>
+                <Pencil size={15} aria-hidden="true" /> Edit
+              </button>
               <button type="button" class="btn btn-sm" onclick={() => test(connection.id)} disabled={busy || !available}>
                 <Check size={15} aria-hidden="true" /> Test connection
               </button>
@@ -167,7 +185,7 @@
   li { display: flex; justify-content: space-between; flex-wrap: wrap; gap: 10px; padding-block: 12px; border-bottom: 1px solid var(--border); }
   li:last-child { border-bottom: 0; }
   .connection-info { display: grid; gap: 3px; min-width: 0; overflow-wrap: anywhere; }
-  .connection-info span, p { color: var(--text-secondary); font-size: 13px; }
+  .connection-info span, .connection-info a, p { color: var(--text-secondary); font-size: 13px; }
   .connection-actions :is(.btn, .icon-btn) { min-height: 36px; }
   .connection-error { color: var(--red); }
   @media (max-width: 720px) { .connection-actions :is(.btn, .icon-btn) { min-height: 44px; } }

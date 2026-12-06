@@ -134,7 +134,15 @@ fn disabled() -> Response {
 pub struct ConnectionInput {
     label: String,
     notebook: String,
-    token: String,
+    token: Option<String>,
+}
+
+fn valid_token(token: &str) -> bool {
+    (16..=512).contains(&token.len()) && token.bytes().all(|b| b.is_ascii_graphic())
+}
+
+fn valid_label(label: &str) -> bool {
+    !label.is_empty() && label.len() <= 64 && !label.chars().any(char::is_control)
 }
 
 fn valid_notebook(value: &str) -> bool {
@@ -193,14 +201,8 @@ pub async fn create(
     };
     let label = input.label.trim();
     let notebook = input.notebook.trim();
-    let token = input.token.trim();
-    if label.is_empty()
-        || label.len() > 64
-        || label.chars().any(char::is_control)
-        || !valid_notebook(notebook)
-        || !(16..=512).contains(&token.len())
-        || !token.bytes().all(|b| b.is_ascii_graphic())
-    {
+    let token = input.token.as_deref().unwrap_or_default().trim();
+    if !valid_label(label) || !valid_notebook(notebook) || !valid_token(token) {
         return error(
             StatusCode::BAD_REQUEST,
             "Provide a name, an owner/slug notebook, and a Kaggle API token.",
@@ -233,6 +235,64 @@ pub async fn create(
         ),
         Ok(_) if tx.commit().await.is_ok() => (StatusCode::CREATED, Json(json!({"id": id}))),
         _ => database_error(),
+    }
+}
+
+pub async fn update(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    Json(input): Json<ConnectionInput>,
+) -> Response {
+    let Some(user) = owner(&state, &headers).await else {
+        return error(
+            StatusCode::UNAUTHORIZED,
+            "Sign in to edit a Kaggle connection.",
+        );
+    };
+    let Some(service) = &state.kaggle else {
+        return disabled();
+    };
+    let label = input.label.trim();
+    let notebook = input.notebook.trim();
+    let token = input.token.as_deref().map(str::trim);
+    if !valid_label(label)
+        || !valid_notebook(notebook)
+        || token.is_some_and(|token| !valid_token(token))
+    {
+        return error(
+            StatusCode::BAD_REQUEST,
+            "Provide a name, an owner/slug notebook, and a valid replacement token if needed.",
+        );
+    }
+    let sealed = match token
+        .map(|token| seal(&service.0.key, &user, &id, token))
+        .transpose()
+    {
+        Ok(sealed) => sealed,
+        Err(_) => return database_error(),
+    };
+    match query(
+        "UPDATE kaggle_connections
+         SET label = $3, notebook = $4, sealed_token = COALESCE($5, sealed_token),
+             checked_at = CASE WHEN notebook <> $4 OR $5 IS NOT NULL THEN NULL ELSE checked_at END
+         WHERE id = $1 AND user_id = $2",
+    )
+    .bind(id)
+    .bind(user)
+    .bind(label)
+    .bind(notebook)
+    .bind(sealed)
+    .execute(state.db.pool())
+    .await
+    {
+        Ok(result) if result.rows_affected() == 1 => (StatusCode::OK, Json(json!({"ok": true}))),
+        Ok(_) => error(StatusCode::NOT_FOUND, "Connection not found."),
+        Err(sqlx_core::error::Error::Database(err)) if err.is_unique_violation() => error(
+            StatusCode::CONFLICT,
+            "This connection name is already in use.",
+        ),
+        Err(_) => database_error(),
     }
 }
 
@@ -295,7 +355,8 @@ pub async fn check(
             "Connection tests are busy. Try again shortly.",
         );
     };
-    let Ok(token) = unseal(&service.0.key, &user, &id, row.get("sealed_token")) else {
+    let sealed: Vec<u8> = row.get("sealed_token");
+    let Ok(token) = unseal(&service.0.key, &user, &id, sealed.clone()) else {
         return database_error();
     };
     let notebook: String = row.get("notebook");
@@ -322,14 +383,16 @@ pub async fn check(
             )
         }
     }
-    match query("UPDATE kaggle_connections SET checked_at = NOW() WHERE id = $1 AND user_id = $2")
+    match query("UPDATE kaggle_connections SET checked_at = NOW() WHERE id = $1 AND user_id = $2 AND notebook = $3 AND sealed_token = $4")
         .bind(id)
         .bind(user)
+        .bind(notebook)
+        .bind(sealed)
         .execute(state.db.pool())
         .await
     {
         Ok(result) if result.rows_affected() == 1 => (StatusCode::OK, Json(json!({"ok": true}))),
-        Ok(_) => error(StatusCode::NOT_FOUND, "Connection not found."),
+        Ok(_) => error(StatusCode::CONFLICT, "The connection changed during the test. Test it again."),
         Err(_) => database_error(),
     }
 }
