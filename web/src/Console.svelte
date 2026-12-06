@@ -36,6 +36,7 @@
     PanelLeftOpen,
     Plus,
     Plug,
+    QrCode,
     RefreshCw,
   } from '@lucide/svelte';
 
@@ -3240,6 +3241,20 @@
     <Monitor size={18} strokeWidth={2} aria-hidden="true" />
     <span>Machines</span>
   </button>
+  <button class:active={activeTab === 'compute'} aria-current={activeTab === 'compute' ? 'page' : undefined} onclick={() => switchTab('compute')}>
+    <Cpu size={18} strokeWidth={2} aria-hidden="true" />
+    <span>Compute</span>
+  </button>
+  <button
+    class="mobile-bar-center"
+    class:active={activeTab === 'enroll'}
+    aria-current={activeTab === 'enroll' ? 'page' : undefined}
+    aria-label="Pair machine"
+    title="Pair machine"
+    onclick={() => switchTab('enroll')}
+  >
+    <QrCode size={20} strokeWidth={2.2} aria-hidden="true" />
+  </button>
   <button class:active={activeTab === 'jobs'} aria-current={activeTab === 'jobs' ? 'page' : undefined} onclick={() => switchTab('jobs')}>
     <ListChecks size={18} strokeWidth={2} aria-hidden="true" />
     <span>Jobs</span>
@@ -3248,5 +3263,4 @@
     <Plug size={18} strokeWidth={2} aria-hidden="true" />
     <span>Integrations</span>
   </button>
-  {@render accountMenu(true)}
 </nav>

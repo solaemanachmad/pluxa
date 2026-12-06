@@ -1924,22 +1924,22 @@ html, body {
   display: none;
   position: fixed;
   bottom: calc(12px + env(safe-area-inset-bottom, 0px));
-  left: 16px;
-  right: 16px;
-  max-width: 420px;
+  left: 12px;
+  right: 12px;
+  max-width: 440px;
   margin-inline: auto;
-  height: 58px;
-  background: color-mix(in srgb, var(--surface) 86%, transparent);
+  height: 60px;
+  background: color-mix(in srgb, var(--surface) 88%, transparent);
   backdrop-filter: blur(18px) saturate(160%);
   -webkit-backdrop-filter: blur(18px) saturate(160%);
   border: 1px solid var(--border-strong);
-  border-radius: 20px;
+  border-radius: 22px;
   box-shadow: 0 12px 32px rgba(0, 0, 0, 0.24);
   z-index: 60;
   justify-content: space-around;
   align-items: center;
-  padding: 4px 8px;
-  gap: 4px;
+  padding: 4px 6px;
+  gap: 2px;
 }
 
 .mobile-bar > button {
@@ -1947,7 +1947,7 @@ html, body {
   border: none;
   color: var(--text-secondary);
   font-family: inherit;
-  font-size: 11px;
+  font-size: 10.5px;
   font-weight: 500;
   display: flex;
   flex-direction: column;
@@ -1957,16 +1957,42 @@ html, body {
   flex: 1;
   min-width: 0;
   min-height: 46px;
-  padding: 5px 10px;
+  padding: 4px 4px;
   border-radius: 14px;
   cursor: pointer;
-  transition: background-color 0.15s ease, color 0.15s ease;
+  transition: background-color 0.15s ease, color 0.15s ease, transform 0.15s ease;
+}
+
+.mobile-bar > button span {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .mobile-bar > button.active {
   color: var(--text);
   background: var(--surface-raised);
   font-weight: 600;
+}
+
+.mobile-bar > button.mobile-bar-center {
+  flex: 0 0 50px;
+  width: 50px;
+  height: 50px;
+  min-height: 50px;
+  border-radius: 16px;
+  background: var(--emerald);
+  color: #062116;
+  box-shadow: 0 6px 18px rgba(16, 185, 129, 0.35);
+  transform: translateY(-6px);
+}
+
+.mobile-bar > button.mobile-bar-center.active {
+  background: var(--emerald);
+  color: #062116;
+  outline: 2px solid var(--text);
+  outline-offset: 2px;
 }
 
 @media (max-width: 960px) {
