@@ -1,6 +1,7 @@
 <script>
   import ThemeToggle from './ThemeToggle.svelte';
   import AccountMenu from './AccountMenu.svelte';
+  import KaggleConnections from './KaggleConnections.svelte';
   import { onMount, tick } from 'svelte';
   import InteractiveTerminal from './InteractiveTerminal.svelte';
   import Artifacts from './Artifacts.svelte';
@@ -2696,6 +2697,7 @@
       <!-- 2.5 PLUGGABLE EXTENSIONS (CABUT-COLOK MCP MODULES) -->
       {#if activeTab === 'extensions'}
         <div class="integrations-page">
+          <KaggleConnections token={sessionToken} />
           <div class="card">
             <div class="card-head extensions-toolbar">
               <div class="extensions-title">

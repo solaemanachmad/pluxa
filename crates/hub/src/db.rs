@@ -169,6 +169,16 @@ impl Db {
                 role TEXT NOT NULL DEFAULT 'user',
                 created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
             )"#,
+            r#"CREATE TABLE IF NOT EXISTS kaggle_connections (
+                id TEXT PRIMARY KEY,
+                user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                label TEXT NOT NULL,
+                notebook TEXT NOT NULL,
+                sealed_token BYTEA NOT NULL,
+                created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+                checked_at TIMESTAMPTZ,
+                UNIQUE (user_id, label)
+            )"#,
             r#"CREATE TABLE IF NOT EXISTS sessions (
                 token TEXT PRIMARY KEY,
                 user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,

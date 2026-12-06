@@ -4,6 +4,7 @@ mod config;
 mod db;
 mod ext;
 mod jobs;
+mod kaggle;
 mod mail;
 mod mcp;
 mod oauth;
@@ -37,6 +38,8 @@ pub struct AppState {
     pub db: Db,
     pub pairs: PairStore,
     pub registry: Registry,
+    pub kaggle: Option<kaggle::Service>,
+    pub kaggle_limit: RateLimit,
 }
 
 #[tokio::main]
@@ -50,11 +53,14 @@ async fn main() -> anyhow::Result<()> {
     let db = Db::connect(&config.database_url).await?;
     info!("PostgreSQL connected and migrations verified.");
 
+    let kaggle = kaggle::Service::from_env()?;
     let state = AppState {
         config,
         db,
         pairs: PairStore::new(),
         registry: Registry::new(),
+        kaggle,
+        kaggle_limit: RateLimit::new(),
     };
 
     tokio::spawn(jobs::worker(state.clone()));
@@ -129,6 +135,9 @@ async fn main() -> anyhow::Result<()> {
             get(pty::list).post(pty::create),
         )
         .route("/api/pty/:device/sessions/:id", post(pty::control))
+        .route("/api/kaggle/connections", get(kaggle::list).post(kaggle::create))
+        .route("/api/kaggle/connections/:id", delete(kaggle::disconnect))
+        .route("/api/kaggle/connections/:id/check", post(kaggle::check))
         .route("/api/jobs", get(jobs::list).post(jobs::submit))
         .route("/api/jobs/:id/cancel", post(jobs::cancel))
         .route("/api/runs", get(runs::list).post(runs::submit))
