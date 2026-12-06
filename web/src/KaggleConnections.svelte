@@ -14,6 +14,12 @@
   let message = $state('');
   let failure = $state('');
 
+  function notebookReference(value) {
+    const trimmed = value.trim();
+    const link = trimmed.match(/^https:\/\/(?:www\.)?kaggle\.com\/code\/([^/?#]+)\/([^/?#]+)\/?(?:[?#].*)?$/i);
+    return (link ? `${link[1]}/${link[2]}` : trimmed).toLowerCase();
+  }
+
   async function request(suffix = '', method = 'GET', data) {
     const response = await fetch('/api/kaggle/connections' + suffix, {
       method,
@@ -21,7 +27,12 @@
       body: data ? JSON.stringify(data) : undefined,
     });
     const result = await response.json();
-    if (!response.ok) throw new Error(result.error || 'Could not update Kaggle connections.');
+    if (!response.ok) {
+      if (response.status === 422 && suffix.endsWith('/check')) {
+        throw new Error('Kaggle could not verify access. Open the notebook in the account that generated this token and check that it has a saved run. If the token is expired or revoked, reconnect with a new one.');
+      }
+      throw new Error(result.error || 'Could not update Kaggle connections.');
+    }
     return result;
   }
 
@@ -56,7 +67,7 @@
     event.preventDefault();
     perform(async () => {
       try {
-        await request('', 'POST', { label, notebook, token: credential });
+        await request('', 'POST', { label, notebook: notebookReference(notebook), token: credential.trim() });
         label = '';
         notebook = '';
         adding = false;
@@ -105,10 +116,11 @@
     {#if adding}
       <form class="connection-form" onsubmit={save}>
         <label>Connection name <input class="input" bind:value={label} maxlength="64" required /></label>
-        <label>Notebook <input class="input" bind:value={notebook} placeholder="owner/notebook" maxlength="193" required /></label>
+        <label>Notebook <input class="input" bind:value={notebook} placeholder="Kaggle notebook URL or owner/slug" maxlength="512" required /></label>
         <label>API token <input class="input" type="password" bind:value={credential}
-                                maxlength="512" autocomplete="off" required /></label>
-        <a href="https://www.kaggle.com/settings/api" target="_blank" rel="noreferrer">Get a Kaggle API token</a>
+                                maxlength="512" autocomplete="off" aria-describedby="kaggle-token-help" required /></label>
+        <p id="kaggle-token-help">Generate a new API token while signed in to the Kaggle account that can access this notebook. Only the token is required to authenticate with Kaggle.</p>
+        <a href="https://www.kaggle.com/settings/api" target="_blank" rel="noreferrer">Open Kaggle API settings</a>
         <button type="submit" class="btn btn-primary" disabled={busy}>Save connection</button>
       </form>
     {/if}
