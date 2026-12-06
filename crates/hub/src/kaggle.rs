@@ -26,58 +26,34 @@ use uuid::Uuid;
 type Response = (StatusCode, Json<Value>);
 const ALLOWED_ACCELERATORS: &[&str] = &["cpu", "gpu", "tpu"];
 const MAX_OUTPUT_FILES: usize = 50;
+const KAGGLE_MCP_URL: &str = "https://www.kaggle.com/mcp";
+const MAX_PROVIDER_BYTES: usize = 8 * 1024 * 1024;
 
 #[derive(Clone)]
 pub struct Service(Arc<ServiceInner>);
 
 struct ServiceInner {
-    endpoint: reqwest::Url,
-    bearer: String,
     key: LessSafeKey,
-    client: reqwest::Client,
+    client: KaggleClient,
     check_slots: tokio::sync::Semaphore,
 }
 
 impl Service {
     pub fn from_env() -> anyhow::Result<Option<Self>> {
-        let Ok(raw_endpoint) = std::env::var("PLUXA_KAGGLE_CHECK_URL") else {
+        let Ok(storage_key) = std::env::var("PLUXA_KAGGLE_STORAGE_KEY") else {
             return Ok(None);
         };
-        let endpoint = reqwest::Url::parse(&raw_endpoint)
-            .map_err(|_| anyhow::anyhow!("Invalid Kaggle check URL"))?;
-        anyhow::ensure!(
-            matches!(endpoint.scheme(), "http" | "https")
-                && endpoint.host_str().is_some()
-                && endpoint.username().is_empty()
-                && endpoint.password().is_none()
-                && endpoint.path() == "/connection/check"
-                && endpoint.query().is_none()
-                && endpoint.fragment().is_none(),
-            "Invalid Kaggle check URL"
-        );
-        let bearer = std::env::var("PLUXA_KAGGLE_CONNECTION_BEARER").unwrap_or_default();
-        anyhow::ensure!(
-            (32..=256).contains(&bearer.len())
-                && bearer
-                    .bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || b"-_".contains(&b)),
-            "Set a valid PLUXA_KAGGLE_CONNECTION_BEARER"
-        );
         let raw_key = STANDARD
-            .decode(std::env::var("PLUXA_KAGGLE_STORAGE_KEY").unwrap_or_default())
-            .map_err(|_| anyhow::anyhow!("Invalid PLUXA_KAGGLE_STORAGE_KEY"))?;
+            .decode(storage_key)
+            .map_err(|_| anyhow!("Invalid PLUXA_KAGGLE_STORAGE_KEY"))?;
         let key = LessSafeKey::new(
             UnboundKey::new(&AES_256_GCM, &raw_key)
                 .map_err(|_| anyhow::anyhow!("Invalid PLUXA_KAGGLE_STORAGE_KEY"))?,
         );
-        let client = reqwest::Client::builder()
-            .redirect(reqwest::redirect::Policy::none())
-            .no_proxy()
-            .timeout(Duration::from_secs(18))
-            .build()?;
+        let endpoint =
+            std::env::var("PLUXA_KAGGLE_MCP_URL").unwrap_or_else(|_| KAGGLE_MCP_URL.to_string());
+        let client = KaggleClient::new(&endpoint)?;
         Ok(Some(Self(Arc::new(ServiceInner {
-            endpoint,
-            bearer,
             key,
             client,
             check_slots: tokio::sync::Semaphore::new(2),
@@ -170,19 +146,6 @@ fn valid_notebook(value: &str) -> bool {
         .is_some_and(|(owner, slug)| valid_part(owner, 64) && valid_part(slug, 128))
 }
 
-fn storage_key(state: &AppState) -> LessSafeKey {
-    if let Some(service) = &state.kaggle {
-        if let Ok(raw) = STANDARD.decode(std::env::var("PLUXA_KAGGLE_STORAGE_KEY").unwrap_or_default()) {
-            if let Ok(unbound) = UnboundKey::new(&AES_256_GCM, &raw) {
-                return LessSafeKey::new(unbound);
-            }
-        }
-        let _ = service;
-    }
-    let digest = Sha256::digest(state.config.master_token.as_bytes());
-    LessSafeKey::new(UnboundKey::new(&AES_256_GCM, &digest).expect("sha256 is 32 bytes"))
-}
-
 pub async fn list(State(state): State<AppState>, headers: HeaderMap) -> Response {
     let Some(user) = owner(&state, &headers).await else {
         return error(
@@ -234,15 +197,21 @@ pub async fn create(
     let label = input.label.trim();
     let notebook = input.notebook.trim();
     let token = input.token.as_deref().unwrap_or_default().trim();
-    if !valid_label(label) || (!notebook.is_empty() && !valid_notebook(notebook)) || !valid_token(token) {
+    if !valid_label(label)
+        || (!notebook.is_empty() && !valid_notebook(notebook))
+        || !valid_token(token)
+    {
         return error(
             StatusCode::BAD_REQUEST,
             "Provide a connection name, a Kaggle API token, and optionally an owner/slug notebook.",
         );
     }
-    let key = storage_key(&state);
+    let Some(service) = &state.kaggle else {
+        return disabled();
+    };
+    let key = &service.0.key;
     let id = Uuid::new_v4().to_string();
-    let Ok(sealed) = seal(&key, &user, &id, token) else {
+    let Ok(sealed) = seal(key, &user, &id, token) else {
         return database_error();
     };
     let Ok(mut tx) = state.db.pool().begin().await else {
@@ -295,11 +264,11 @@ pub async fn update(
             "Provide a name, an optional owner/slug notebook, and a valid replacement token if needed.",
         );
     }
-    let key = storage_key(&state);
-    let sealed = match token
-        .map(|token| seal(&key, &user, &id, token))
-        .transpose()
-    {
+    let Some(service) = &state.kaggle else {
+        return disabled();
+    };
+    let key = &service.0.key;
+    let sealed = match token.map(|token| seal(key, &user, &id, token)).transpose() {
         Ok(sealed) => sealed,
         Err(_) => return database_error(),
     };
@@ -307,6 +276,7 @@ pub async fn update(
         "UPDATE kaggle_connections
          SET label = $3, notebook = $4, sealed_token = COALESCE($5, sealed_token),
              checked_at = CASE WHEN notebook <> $4 OR $5 IS NOT NULL THEN NULL ELSE checked_at END,
+             kaggle_username = CASE WHEN $5 IS NOT NULL THEN '' ELSE kaggle_username END,
              updated_at = NOW()
          WHERE id = $1 AND user_id = $2",
     )
@@ -392,28 +362,17 @@ pub async fn check(
         return database_error();
     };
     let notebook: String = row.get("notebook");
-    let response = service
+    let creds = match KaggleCredentials::from_token(&token) {
+        Ok(creds) => creds,
+        Err(err) => return error(StatusCode::UNPROCESSABLE_ENTITY, &err.to_string()),
+    };
+    if let Err(err) = service
         .0
         .client
-        .post(service.0.endpoint.clone())
-        .bearer_auth(&service.0.bearer)
-        .json(&json!({"notebook": notebook, "token": token}))
-        .send()
-        .await;
-    match response {
-        Ok(reply) if reply.status() == StatusCode::UNPROCESSABLE_ENTITY => {
-            return error(
-                StatusCode::UNPROCESSABLE_ENTITY,
-                "Kaggle could not read that notebook using this connection.",
-            )
-        }
-        Ok(reply) if reply.status() == StatusCode::OK => {}
-        _ => {
-            return error(
-                StatusCode::BAD_GATEWAY,
-                "Kaggle connection test is unavailable.",
-            )
-        }
+        .notebook_status(&creds, &notebook, None)
+        .await
+    {
+        return error(StatusCode::UNPROCESSABLE_ENTITY, &err.to_string());
     }
     match query("UPDATE kaggle_connections SET checked_at = NOW() WHERE id = $1 AND user_id = $2 AND notebook = $3 AND sealed_token = $4")
         .bind(id)
@@ -427,14 +386,6 @@ pub async fn check(
         Ok(_) => error(StatusCode::CONFLICT, "The connection changed during the test. Test it again."),
         Err(_) => database_error(),
     }
-}
-
-fn api_base() -> String {
-    std::env::var("PLUXA_KAGGLE_API")
-        .ok()
-        .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| "https://www.kaggle.com/api/v1".to_string())
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -519,12 +470,7 @@ fn valid_accelerator(accel: &str) -> bool {
 }
 
 fn valid_revision(rev: &str) -> bool {
-    let trimmed = rev.trim();
-    !trimmed.is_empty()
-        && trimmed.len() <= 64
-        && trimmed
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_' | b'/'))
+    rev.len() == 40 && rev.bytes().all(|byte| byte.is_ascii_hexdigit())
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -536,65 +482,107 @@ pub enum KaggleSubmitOutcome {
 }
 
 pub struct KaggleClient {
-    base: Url,
+    endpoint: Url,
     http: reqwest::Client,
 }
 
+#[derive(Debug)]
+enum McpError {
+    LegacyCredential,
+    Unauthorized,
+    NotFound,
+    Throttled,
+    Rejected,
+    Transport,
+}
+
+impl std::fmt::Display for McpError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::LegacyCredential => "Generate a Kaggle API token (KGAT) for MCP access.",
+            Self::Unauthorized => "Kaggle rejected the token or denied access to this resource.",
+            Self::NotFound => "The requested Kaggle resource was not found.",
+            Self::Throttled => "Kaggle is rate limiting requests.",
+            Self::Rejected => "Kaggle MCP rejected this operation.",
+            Self::Transport => "Kaggle MCP is unavailable or returned an unexpected response.",
+        })
+    }
+}
+
+impl std::error::Error for McpError {}
+
 impl KaggleClient {
-    pub fn new(base: &str) -> Result<Self> {
-        let normalized = if base.ends_with('/') {
-            base.to_string()
-        } else {
-            format!("{base}/")
-        };
-        let url = Url::parse(&normalized)?;
+    fn new(endpoint: &str) -> Result<Self> {
+        let url = Url::parse(endpoint)?;
+        let loopback = url.host_str().is_some_and(|host| host == "127.0.0.1");
+        ensure!(
+            endpoint == KAGGLE_MCP_URL
+                || (loopback
+                    && url.scheme() == "http"
+                    && url.path() == "/mcp"
+                    && url.username().is_empty()
+                    && url.password().is_none()
+                    && url.query().is_none()
+                    && url.fragment().is_none()),
+            "Invalid Kaggle MCP endpoint."
+        );
         let http = reqwest::Client::builder()
-            .timeout(Duration::from_secs(20))
+            .timeout(Duration::from_secs(15))
+            .redirect(reqwest::redirect::Policy::none())
+            .no_proxy()
             .user_agent("Pluxa-Hub/0.2")
             .build()?;
-        Ok(Self { base: url, http })
+        Ok(Self {
+            endpoint: url,
+            http,
+        })
     }
 
-    fn apply_auth(
+    async fn call(
         &self,
-        req: reqwest::RequestBuilder,
         creds: &KaggleCredentials,
-    ) -> reqwest::RequestBuilder {
-        if creds.username.is_empty() || creds.key.starts_with("KGAT_") {
-            req.bearer_auth(&creds.key)
-        } else {
-            req.basic_auth(&creds.username, Some(&creds.key))
+        name: &str,
+        args: Value,
+    ) -> Result<Value, McpError> {
+        if !creds.key.starts_with("KGAT_") {
+            return Err(McpError::LegacyCredential);
         }
+        let id = Uuid::new_v4().to_string();
+        let response = self
+            .http
+            .post(self.endpoint.clone())
+            .bearer_auth(&creds.key)
+            .header("accept", "application/json, text/event-stream")
+            .header("mcp-protocol-version", crate::ext::PROTOCOL_VERSION)
+            .json(&json!({
+                "jsonrpc": "2.0", "id": id, "method": "tools/call",
+                "params": {"name": name, "arguments": {"request": args}}
+            }))
+            .send()
+            .await
+            .map_err(|_| McpError::Transport)?;
+        match response.status() {
+            ReqStatus::UNAUTHORIZED | ReqStatus::FORBIDDEN => return Err(McpError::Unauthorized),
+            ReqStatus::TOO_MANY_REQUESTS => return Err(McpError::Throttled),
+            status if !status.is_success() => return Err(McpError::Transport),
+            _ => {}
+        }
+        let bytes = read_limited(response)
+            .await
+            .map_err(|_| McpError::Transport)?;
+        decode_mcp_result(&bytes, &id)
     }
 
     pub async fn verify_identity(&self, creds: &KaggleCredentials) -> Result<String> {
-        let mut url = self.base.join("kernels/list")?;
-        url.query_pairs_mut()
-            .append_pair("mine", "true")
-            .append_pair("page", "1")
-            .append_pair("pageSize", "1");
-        let resp = self
-            .apply_auth(self.http.get(url), creds)
-            .send()
-            .await
-            .map_err(|_| anyhow!("Could not reach Kaggle API."))?;
-        if resp.status() == ReqStatus::UNAUTHORIZED || resp.status() == ReqStatus::FORBIDDEN {
-            return Err(anyhow!("Kaggle rejected the provided credentials."));
-        }
-        ensure!(
-            resp.status().is_success(),
-            "Kaggle returned HTTP {} during verification.",
-            resp.status()
-        );
-        let items: Value = resp.json().await.unwrap_or(Value::Null);
-        let author = items
-            .as_array()
-            .and_then(|arr| arr.first())
-            .and_then(|item| item.get("author").and_then(Value::as_str))
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(|s| s.to_lowercase());
-        Ok(author.unwrap_or_else(|| creds.username.to_lowercase()))
+        let notebooks = self.list_owned_notebooks(creds, 1, 1, "").await?;
+        let notebook = notebooks.first().ok_or_else(|| {
+            anyhow!("Kaggle MCP did not return an owned notebook to verify your username.")
+        })?;
+        let (username, _) = notebook
+            .reference
+            .split_once('/')
+            .ok_or_else(|| anyhow!("Kaggle returned an invalid notebook reference."))?;
+        Ok(username.to_string())
     }
 
     pub async fn list_owned_notebooks(
@@ -604,210 +592,371 @@ impl KaggleClient {
         page_size: u32,
         search: &str,
     ) -> Result<Vec<NotebookSummary>> {
-        let mut url = self.base.join("kernels/list")?;
-        let capped_size = page_size.clamp(1, 50);
-        url.query_pairs_mut()
-            .append_pair("mine", "true")
-            .append_pair("page", &page.max(1).to_string())
-            .append_pair("pageSize", &capped_size.to_string());
+        let mut args =
+            json!({"group":"PROFILE", "page":page.max(1), "pageSize":page_size.clamp(1,50)});
         if !search.trim().is_empty() {
-            url.query_pairs_mut().append_pair("search", search.trim());
+            args["search"] = json!(search.trim());
         }
-        let resp = self.apply_auth(self.http.get(url), creds).send().await?;
-        if resp.status() == ReqStatus::UNAUTHORIZED || resp.status() == ReqStatus::FORBIDDEN {
-            return Err(anyhow!("Kaggle authorization failed."));
+        let body = self.call(creds, "search_notebooks", args).await?;
+        let list = body.get("kernels").and_then(Value::as_array);
+        if list.is_none()
+            && body
+                .as_object()
+                .is_none_or(|object| object.keys().any(|key| key != "next_page_token"))
+        {
+            return Err(McpError::Transport.into());
         }
-        ensure!(
-            resp.status().is_success(),
-            "Kaggle notebook list returned HTTP {}",
-            resp.status()
-        );
-        let list: Vec<Value> = resp.json().await.unwrap_or_default();
         Ok(list
             .into_iter()
+            .flatten()
             .filter_map(|item| {
                 let reference = item.get("ref")?.as_str()?.to_string();
-                let title = item
-                    .get("title")
-                    .and_then(Value::as_str)
-                    .unwrap_or(&reference)
-                    .to_string();
-                let author = item
-                    .get("author")
-                    .and_then(Value::as_str)
-                    .unwrap_or("")
-                    .to_string();
-                let last_run_time = item
-                    .get("lastRunTime")
-                    .and_then(Value::as_str)
-                    .map(ToString::to_string);
-                let is_private = item.get("isPrivate").and_then(Value::as_bool);
+                if !valid_notebook(&reference) {
+                    return None;
+                }
                 Some(NotebookSummary {
+                    title: item
+                        .get("title")
+                        .and_then(Value::as_str)
+                        .unwrap_or(&reference)
+                        .to_string(),
+                    author: item
+                        .get("author")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .to_string(),
+                    last_run_time: item
+                        .get("last_run_time")
+                        .and_then(Value::as_str)
+                        .map(ToString::to_string),
+                    is_private: item.get("is_private").and_then(Value::as_bool),
                     reference,
-                    title,
-                    author,
-                    last_run_time,
-                    is_private,
                 })
             })
             .collect())
     }
 
-    pub async fn inspect_notebook(&self, creds: &KaggleCredentials, reference: &str) -> Result<Value> {
-        ensure!(valid_notebook(reference), "Invalid notebook reference.");
-        let (owner_name, slug) = reference
-            .split_once('/')
-            .ok_or_else(|| anyhow!("Invalid notebook reference."))?;
-        let mut status_url = self.base.join("kernels/status")?;
-        status_url
-            .query_pairs_mut()
-            .append_pair("userName", owner_name)
-            .append_pair("kernelSlug", slug);
-        let status_resp = self.apply_auth(self.http.get(status_url), creds).send().await?;
-        if status_resp.status() == ReqStatus::NOT_FOUND {
-            return Err(anyhow!("Notebook not found or not accessible."));
-        }
-        ensure!(
-            status_resp.status().is_success(),
-            "Kaggle status returned HTTP {}",
-            status_resp.status()
-        );
-        let status_json: Value = status_resp.json().await.unwrap_or_else(|_| json!({}));
+    async fn notebook_status(
+        &self,
+        creds: &KaggleCredentials,
+        reference: &str,
+        version: Option<&str>,
+    ) -> Result<Value> {
+        Ok(self
+            .call(
+                creds,
+                "get_notebook_session_status",
+                notebook_args(reference, version)?,
+            )
+            .await?)
+    }
 
-        let mut out_url = self.base.join("kernels/output")?;
-        out_url
-            .query_pairs_mut()
-            .append_pair("userName", owner_name)
-            .append_pair("kernelSlug", slug);
-        let files = match self.apply_auth(self.http.get(out_url), creds).send().await {
-            Ok(r) if r.status().is_success() => {
-                let body: Value = r.json().await.unwrap_or_else(|_| json!({}));
-                body.get("files")
-                    .and_then(Value::as_array)
-                    .map(|arr| arr.iter().take(MAX_OUTPUT_FILES).cloned().collect::<Vec<_>>())
-                    .unwrap_or_default()
-            }
-            _ => Vec::new(),
-        };
-
+    async fn inspect_notebook_version(
+        &self,
+        creds: &KaggleCredentials,
+        reference: &str,
+        version: Option<&str>,
+    ) -> Result<Value> {
+        let status = self.notebook_status(creds, reference, version).await?;
+        let mut args = notebook_args(reference, version)?;
+        args["pageSize"] = json!(MAX_OUTPUT_FILES);
+        let files = self
+            .call(creds, "list_notebook_session_output", args)
+            .await
+            .ok()
+            .and_then(|body| {
+                body.get("files").and_then(Value::as_array).map(|entries| {
+                    entries
+                        .iter()
+                        .take(MAX_OUTPUT_FILES)
+                        .filter_map(|entry| entry.get("file_name").and_then(Value::as_str))
+                        .map(|name| json!({"fileName": name}))
+                        .collect::<Vec<_>>()
+                })
+            });
         Ok(json!({
             "reference": reference,
             "url": format!("https://www.kaggle.com/code/{reference}"),
-            "status": status_json.get("status").and_then(Value::as_str).unwrap_or("unknown"),
-            "failure_message": status_json.get("failureMessage").and_then(Value::as_str),
+            "status": status.get("status").and_then(Value::as_str).unwrap_or("unknown"),
+            "failure_message": status.get("failure_message").and_then(Value::as_str).map(|message| message.chars().take(512).collect::<String>()),
             "files": files,
         }))
     }
 
-    pub async fn push_notebook(
+    pub async fn inspect_notebook(
+        &self,
+        creds: &KaggleCredentials,
+        reference: &str,
+    ) -> Result<Value> {
+        self.inspect_notebook_version(creds, reference, None).await
+    }
+
+    async fn search_datasets(
+        &self,
+        creds: &KaggleCredentials,
+        search: &str,
+        page: u32,
+    ) -> Result<Vec<Value>> {
+        let body = self
+            .call(
+                creds,
+                "search_datasets",
+                json!({"search": search, "page": page, "pageSize": 20}),
+            )
+            .await?;
+        let results = body.get("datasets").and_then(Value::as_array);
+        if results.is_none()
+            && body
+                .as_object()
+                .is_none_or(|object| object.keys().any(|key| key != "next_page_token"))
+        {
+            return Err(McpError::Transport.into());
+        }
+        Ok(results
+            .into_iter()
+            .flatten()
+            .take(20)
+            .filter_map(|dataset| {
+                let reference = dataset["ref"].as_str()?;
+                valid_notebook(reference).then(|| {
+                    json!({
+                        "reference": reference,
+                        "title": dataset.get("title").and_then(Value::as_str).unwrap_or(reference),
+                        "version": dataset.get("current_version_number").and_then(Value::as_u64),
+                        "url": format!("https://www.kaggle.com/datasets/{reference}"),
+                    })
+                })
+            })
+            .collect())
+    }
+
+    async fn push_notebook(
         &self,
         creds: &KaggleCredentials,
         target: &str,
-        title: &str,
+        action: &str,
         accelerator: &str,
-        source_repo: &str,
-        source_path: &str,
-        revision: &str,
-        correlation_id: &str,
-    ) -> Result<KaggleSubmitOutcome> {
-        ensure!(valid_notebook(target), "Invalid Kaggle notebook target.");
-        let (_, slug) = target.split_once('/').unwrap();
-        let url = self.base.join("kernels/push")?;
-        let notebook_code = json!({
-            "cells": [
+        source: String,
+    ) -> KaggleSubmitOutcome {
+        let (owner, slug) = target
+            .split_once('/')
+            .expect("validated notebook reference");
+        let mut request = json!({
+            "slug": target, "text": source, "language": "python", "kernelType": "notebook",
+            "isPrivate": true, "enableGpu": accelerator == "gpu",
+            "enableTpu": accelerator == "tpu", "enableInternet": false
+        });
+        let existing = self
+            .call(
+                creds,
+                "get_notebook_info",
+                json!({"userName":owner,"kernelSlug":slug}),
+            )
+            .await;
+        match (action, existing) {
+            ("create", Err(McpError::NotFound)) => {
+                request["newTitle"] = json!(slug);
+            }
+            ("push", Ok(body)) => {
+                let Some(metadata) = body.get("metadata") else {
+                    return KaggleSubmitOutcome::Rejected(
+                        "Kaggle did not return the existing notebook metadata.".into(),
+                    );
+                };
+                if metadata["ref"] != target
+                    || metadata["kernel_type"] != "notebook"
+                    || metadata["language"] != "python"
+                    || metadata["is_private"] != true
                 {
-                    "cell_type": "markdown",
-                    "metadata": {},
-                    "source": [
-                        "# Pluxa Managed Execution\n",
-                        format!("- Correlation: `{correlation_id}`\n"),
-                        format!("- Source: `{source_repo}` `{source_path}` @ `{revision}`\n")
-                    ]
-                },
-                {
-                    "cell_type": "code",
-                    "execution_count": null,
-                    "metadata": {},
-                    "outputs": [],
-                    "source": [
-                        format!("print('Pluxa run {correlation_id} ({accelerator})')\n")
-                    ]
+                    return KaggleSubmitOutcome::Rejected(
+                        "Only private Python notebooks owned by this account can be updated."
+                            .into(),
+                    );
                 }
-            ],
-            "metadata": {
-                "kernelspec": { "display_name": "Python 3", "language": "python", "name": "python3" },
-                "language_info": { "name": "python", "version": "3.10" }
-            },
-            "nbformat": 4,
-            "nbformat_minor": 5
-        });
-
-        let payload = json!({
-            "slug": target,
-            "newTitle": if title.trim().is_empty() { slug } else { title.trim() },
-            "text": notebook_code.to_string(),
-            "language": "python",
-            "kernelType": "notebook",
-            "isPrivate": true,
-            "enableGpu": accelerator == "gpu",
-            "enableTpu": accelerator == "tpu",
-            "enableInternet": false,
-            "datasetDataSources": [],
-            "competitionDataSources": [],
-            "kernelDataSources": []
-        });
-
-        let resp = match self
-            .apply_auth(self.http.post(url), creds)
-            .json(&payload)
-            .send()
-            .await
-        {
-            Ok(r) => r,
-            Err(_) => return Ok(KaggleSubmitOutcome::Ambiguous),
-        };
-
-        let status = resp.status();
-        if status == ReqStatus::TOO_MANY_REQUESTS {
-            return Ok(KaggleSubmitOutcome::Throttled);
+                let Some(id) = metadata["id"].as_u64().filter(|v| *v > 0) else {
+                    return KaggleSubmitOutcome::Rejected(
+                        "Kaggle did not return a notebook ID.".into(),
+                    );
+                };
+                request["id"] = json!(id);
+                for (from, to) in [
+                    ("title", "newTitle"),
+                    ("dataset_data_sources", "datasetDataSources"),
+                    ("competition_data_sources", "competitionDataSources"),
+                    ("kernel_data_sources", "kernelDataSources"),
+                    ("model_data_sources", "modelDataSources"),
+                    ("category_ids", "categoryIds"),
+                ] {
+                    if let Some(value) = metadata.get(from) {
+                        request[to] = value.clone();
+                    }
+                }
+            }
+            ("create", Ok(_)) => {
+                return KaggleSubmitOutcome::Rejected(
+                    "This Kaggle notebook already exists. Choose a new name.".into(),
+                )
+            }
+            (_, Err(err)) => return KaggleSubmitOutcome::Rejected(err.to_string()),
+            _ => return KaggleSubmitOutcome::Rejected("Unsupported notebook action.".into()),
         }
-        if status.is_server_error() {
-            return Ok(KaggleSubmitOutcome::Ambiguous);
-        }
-        if !status.is_success() {
-            let body: Value = resp.json().await.unwrap_or_else(|_| json!({}));
-            let msg = body
-                .get("message")
-                .or_else(|| body.get("error"))
-                .and_then(Value::as_str)
-                .unwrap_or("Kaggle rejected the notebook submission.");
-            return Ok(KaggleSubmitOutcome::Rejected(msg.to_string()));
-        }
-
-        let body: Value = resp.json().await.unwrap_or_else(|_| json!({}));
-        let ext_id = body
-            .get("versionNumber")
-            .and_then(|v| {
-                v.as_i64()
-                    .map(|n| n.to_string())
-                    .or_else(|| v.as_str().map(ToString::to_string))
-            })
-            .or_else(|| {
-                body.get("ref")
+        match self.call(creds, "save_notebook", request).await {
+            Ok(body)
+                if body
+                    .get("error")
                     .and_then(Value::as_str)
-                    .map(ToString::to_string)
-            })
-            .unwrap_or_else(|| correlation_id.to_string());
-        let remote_url = body
-            .get("url")
-            .and_then(Value::as_str)
-            .map(ToString::to_string)
-            .unwrap_or_else(|| format!("https://www.kaggle.com/code/{target}"));
-        Ok(KaggleSubmitOutcome::Accepted {
-            external_id: ext_id,
-            url: remote_url,
+                    .is_some_and(|message| !message.is_empty()) =>
+            {
+                KaggleSubmitOutcome::Rejected("Kaggle rejected the notebook submission.".into())
+            }
+            Ok(body) => match body
+                .get("version_number")
+                .and_then(Value::as_u64)
+                .filter(|v| *v > 0)
+            {
+                Some(version) => KaggleSubmitOutcome::Accepted {
+                    external_id: format!("v{version}"),
+                    url: format!("https://www.kaggle.com/code/{target}?scriptVersionId={version}"),
+                },
+                None => KaggleSubmitOutcome::Ambiguous,
+            },
+            Err(McpError::Throttled) => KaggleSubmitOutcome::Throttled,
+            Err(McpError::Transport | McpError::Rejected) => KaggleSubmitOutcome::Ambiguous,
+            Err(err) => KaggleSubmitOutcome::Rejected(err.to_string()),
+        }
+    }
+}
+
+fn notebook_args(reference: &str, version: Option<&str>) -> Result<Value> {
+    ensure!(valid_notebook(reference), "Invalid notebook reference.");
+    let (owner, slug) = reference
+        .split_once('/')
+        .expect("validated notebook reference");
+    let mut request = json!({"userName": owner, "kernelSlug": slug});
+    if let Some(version) = version {
+        request["versionLabel"] = json!(version);
+    }
+    Ok(request)
+}
+
+async fn read_limited(mut response: reqwest::Response) -> Result<Vec<u8>> {
+    let mut bytes = Vec::new();
+    while let Some(chunk) = response.chunk().await? {
+        ensure!(
+            bytes.len() + chunk.len() <= MAX_PROVIDER_BYTES,
+            "Provider response exceeds the size limit."
+        );
+        bytes.extend_from_slice(&chunk);
+    }
+    Ok(bytes)
+}
+
+fn decode_mcp_result(bytes: &[u8], id: &str) -> Result<Value, McpError> {
+    let text = std::str::from_utf8(bytes).map_err(|_| McpError::Transport)?;
+    let envelope = if text.trim_start().starts_with('{') {
+        serde_json::from_str::<Value>(text)
+            .ok()
+            .filter(|v| v["id"] == id)
+    } else {
+        text.replace("\r\n", "\n").split("\n\n").find_map(|event| {
+            let data = event
+                .lines()
+                .filter_map(|line| line.strip_prefix("data:").map(str::trim_start))
+                .collect::<Vec<_>>()
+                .join("\n");
+            serde_json::from_str::<Value>(&data)
+                .ok()
+                .filter(|v| v["id"] == id)
         })
     }
+    .ok_or(McpError::Transport)?;
+    let result = envelope.get("result").ok_or(McpError::Transport)?;
+    let payload = result
+        .get("content")
+        .and_then(Value::as_array)
+        .and_then(|items| {
+            items.iter().find_map(|item| {
+                (item["type"] == "text")
+                    .then(|| item["text"].as_str())
+                    .flatten()
+            })
+        })
+        .unwrap_or_default();
+    if result["isError"] == true {
+        let message = payload.trim().to_ascii_lowercase();
+        return Err(match message.as_str() {
+            "unauthenticated" | "permission denied" | "forbidden" => McpError::Unauthorized,
+            _ if message.contains("was denied") => McpError::Unauthorized,
+            _ if message.contains("not found") && !message.contains("permission") => {
+                McpError::NotFound
+            }
+            _ => McpError::Rejected,
+        });
+    }
+    if let Some(value) = result
+        .get("structuredContent")
+        .filter(|value| value.is_object())
+    {
+        return Ok(value.clone());
+    }
+    serde_json::from_str::<Value>(payload)
+        .ok()
+        .filter(Value::is_object)
+        .ok_or(McpError::Transport)
+}
+
+fn source_url(repo: &str, path: &str, revision: &str) -> Result<Url> {
+    let valid_part = |part: &str| {
+        !part.is_empty()
+            && part != "."
+            && part != ".."
+            && part
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b))
+    };
+    let (owner, repository) = repo
+        .split_once('/')
+        .ok_or_else(|| anyhow!("Provide a public GitHub repository as owner/repo."))?;
+    ensure!(
+        valid_part(owner) && valid_part(repository) && repo.len() <= 200,
+        "Invalid GitHub repository."
+    );
+    ensure!(
+        path.len() <= 512 && path.ends_with(".ipynb") && path.split('/').all(valid_part),
+        "Provide a GitHub .ipynb path."
+    );
+    ensure!(
+        valid_revision(revision),
+        "Provide an immutable 40-character Git commit SHA."
+    );
+    Ok(Url::parse(&format!(
+        "https://raw.githubusercontent.com/{repo}/{revision}/{path}"
+    ))?)
+}
+
+async fn fetch_notebook_source(
+    client: &reqwest::Client,
+    repo: &str,
+    path: &str,
+    revision: &str,
+) -> Result<String> {
+    let response = client
+        .get(source_url(repo, path, revision)?)
+        .send()
+        .await
+        .map_err(|_| anyhow!("Could not reach GitHub to fetch the notebook."))?;
+    ensure!(response.status().is_success(), "Could not read the notebook at that GitHub commit. Verify the repository is public and the path exists.");
+    let bytes = read_limited(response)
+        .await
+        .map_err(|_| anyhow!("Could not read the notebook source or it exceeds the size limit."))?;
+    let source = String::from_utf8(bytes).map_err(|_| anyhow!("Notebook source must be UTF-8."))?;
+    let notebook: Value =
+        serde_json::from_str(&source).map_err(|_| anyhow!("Invalid notebook JSON."))?;
+    ensure!(
+        notebook["nbformat"] == 4 && notebook["cells"].is_array(),
+        "Only nbformat 4 notebooks are supported."
+    );
+    Ok(source)
 }
 
 #[derive(Deserialize)]
@@ -875,7 +1024,13 @@ async fn load_connection_creds(
     state: &AppState,
     user_id: &str,
     connection_id: &str,
-) -> Result<(String, KaggleCredentials), (StatusCode, String)> {
+) -> Result<(String, KaggleCredentials, Vec<u8>), (StatusCode, String)> {
+    let service = state.kaggle.as_ref().ok_or_else(|| {
+        (
+            StatusCode::SERVICE_UNAVAILABLE,
+            "Kaggle connections are unavailable.".to_string(),
+        )
+    })?;
     let row = query(
         "SELECT kaggle_username, sealed_token FROM kaggle_connections WHERE id = $1 AND user_id = $2",
     )
@@ -888,11 +1043,15 @@ async fn load_connection_creds(
 
     let kaggle_username: String = row.try_get("kaggle_username").unwrap_or_default();
     let sealed: Vec<u8> = row.get("sealed_token");
-    let raw = unseal(&storage_key(state), user_id, connection_id, sealed)
-        .map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, "Could not decrypt token.".to_string()))?;
+    let raw = unseal(&service.0.key, user_id, connection_id, sealed.clone()).map_err(|_| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "Could not decrypt token.".to_string(),
+        )
+    })?;
     let creds = KaggleCredentials::from_token(&raw)
         .map_err(|e| (StatusCode::BAD_REQUEST, e.to_string()))?;
-    Ok((kaggle_username, creds))
+    Ok((kaggle_username, creds, sealed))
 }
 
 pub async fn verify(
@@ -901,16 +1060,19 @@ pub async fn verify(
     Path(id): Path<String>,
 ) -> Response {
     let Some(user) = owner(&state, &headers).await else {
-        return error(StatusCode::UNAUTHORIZED, "Sign in to verify a Kaggle account.");
+        return error(
+            StatusCode::UNAUTHORIZED,
+            "Sign in to verify a Kaggle account.",
+        );
     };
-    let (_, creds) = match load_connection_creds(&state, &user, &id).await {
+    let (_, creds, sealed) = match load_connection_creds(&state, &user, &id).await {
         Ok(pair) => pair,
         Err((code, msg)) => return error(code, &msg),
     };
-    let client = match KaggleClient::new(&api_base()) {
-        Ok(c) => c,
-        Err(err) => return error(StatusCode::INTERNAL_SERVER_ERROR, &err.to_string()),
+    let Some(service) = &state.kaggle else {
+        return disabled();
     };
+    let client = &service.0.client;
     let verified_username = match client.verify_identity(&creds).await {
         Ok(u) => u,
         Err(err) => return error(StatusCode::BAD_GATEWAY, &err.to_string()),
@@ -918,11 +1080,12 @@ pub async fn verify(
     match query(
         "UPDATE kaggle_connections
          SET kaggle_username = $1, checked_at = NOW(), updated_at = NOW()
-         WHERE id = $2 AND user_id = $3",
+         WHERE id = $2 AND user_id = $3 AND sealed_token = $4",
     )
     .bind(&verified_username)
     .bind(&id)
     .bind(&user)
+    .bind(sealed)
     .execute(state.db.pool())
     .await
     {
@@ -930,7 +1093,10 @@ pub async fn verify(
             StatusCode::OK,
             Json(json!({ "ok": true, "kaggle_username": verified_username })),
         ),
-        Ok(_) => error(StatusCode::NOT_FOUND, "Connection not found."),
+        Ok(_) => error(
+            StatusCode::CONFLICT,
+            "The connection changed during verification. Verify it again.",
+        ),
         Err(_) => database_error(),
     }
 }
@@ -942,18 +1108,26 @@ pub async fn notebooks(
     Query(q): Query<ListNotebooksQuery>,
 ) -> Response {
     let Some(user) = owner(&state, &headers).await else {
-        return error(StatusCode::UNAUTHORIZED, "Sign in to list Kaggle notebooks.");
+        return error(
+            StatusCode::UNAUTHORIZED,
+            "Sign in to list Kaggle notebooks.",
+        );
     };
-    let (kaggle_username, creds) = match load_connection_creds(&state, &user, &id).await {
+    let (kaggle_username, creds, _) = match load_connection_creds(&state, &user, &id).await {
         Ok(pair) => pair,
         Err((code, msg)) => return error(code, &msg),
     };
-    let client = match KaggleClient::new(&api_base()) {
-        Ok(c) => c,
-        Err(err) => return error(StatusCode::INTERNAL_SERVER_ERROR, &err.to_string()),
+    let Some(service) = &state.kaggle else {
+        return disabled();
     };
+    let client = &service.0.client;
 
-    if let Some(exact) = q.notebook.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+    if let Some(exact) = q
+        .notebook
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
         match client.inspect_notebook(&creds, exact).await {
             Ok(detail) => {
                 return (
@@ -991,6 +1165,54 @@ pub async fn notebooks(
     }
 }
 
+#[derive(Deserialize)]
+pub struct SearchDatasetsQuery {
+    search: String,
+    page: Option<u32>,
+}
+
+pub async fn datasets(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    Query(q): Query<SearchDatasetsQuery>,
+) -> Response {
+    let Some(user) = owner(&state, &headers).await else {
+        return error(
+            StatusCode::UNAUTHORIZED,
+            "Sign in to search Kaggle datasets.",
+        );
+    };
+    let search = q.search.trim();
+    if search.is_empty() || search.len() > 120 {
+        return error(
+            StatusCode::BAD_REQUEST,
+            "Enter a dataset search term between 1 and 120 characters.",
+        );
+    }
+    let Some(service) = &state.kaggle else {
+        return disabled();
+    };
+    let (_, creds, _) = match load_connection_creds(&state, &user, &id).await {
+        Ok(pair) => pair,
+        Err((code, msg)) => return error(code, &msg),
+    };
+    if !state.kaggle_limit.allow(&user, 20, 60).await {
+        return error(
+            StatusCode::TOO_MANY_REQUESTS,
+            "Wait before searching again.",
+        );
+    }
+    let page = q.page.unwrap_or(1).clamp(1, 100);
+    match service.0.client.search_datasets(&creds, search, page).await {
+        Ok(datasets) => (
+            StatusCode::OK,
+            Json(json!({"datasets": datasets, "page": page})),
+        ),
+        Err(err) => error(StatusCode::BAD_GATEWAY, &err.to_string()),
+    }
+}
+
 pub async fn update_preferences(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -1002,7 +1224,10 @@ pub async fn update_preferences(
     };
     for nb in &input.favorite_notebooks {
         if !valid_notebook(nb) {
-            return error(StatusCode::BAD_REQUEST, "Invalid notebook reference in favorites.");
+            return error(
+                StatusCode::BAD_REQUEST,
+                "Invalid notebook reference in favorites.",
+            );
         }
     }
     match query(
@@ -1030,7 +1255,10 @@ pub async fn create_approval(
         return error(StatusCode::UNAUTHORIZED, "Sign in to approve a Kaggle run.");
     };
     match issue_approval_core(&state, &user, &req).await {
-        Ok(approval) => (StatusCode::CREATED, Json(json!({ "ok": true, "approval": approval }))),
+        Ok(approval) => (
+            StatusCode::CREATED,
+            Json(json!({ "ok": true, "approval": approval })),
+        ),
         Err((code, msg)) => error(code, &msg),
     }
 }
@@ -1041,20 +1269,29 @@ async fn issue_approval_core(
     req: &ApprovalRequest,
 ) -> Result<KaggleApproval, (StatusCode, String)> {
     if !matches!(req.action.as_str(), "create" | "push") {
-        return Err((StatusCode::BAD_REQUEST, "Action must be create or push.".to_string()));
+        return Err((
+            StatusCode::BAD_REQUEST,
+            "Action must be create or push.".to_string(),
+        ));
     }
     if !valid_notebook(&req.target) {
-        return Err((StatusCode::BAD_REQUEST, "Target must be owner/slug.".to_string()));
+        return Err((
+            StatusCode::BAD_REQUEST,
+            "Target must be owner/slug.".to_string(),
+        ));
     }
     if !valid_accelerator(&req.accelerator) {
-        return Err((StatusCode::BAD_REQUEST, "Unsupported Kaggle accelerator.".to_string()));
+        return Err((
+            StatusCode::BAD_REQUEST,
+            "Unsupported Kaggle accelerator.".to_string(),
+        ));
     }
-    if !valid_revision(&req.revision) {
-        return Err((StatusCode::BAD_REQUEST, "Invalid source revision.".to_string()));
+    if let Err(err) = source_url(&req.source_repo, &req.source_path, &req.revision) {
+        return Err((StatusCode::BAD_REQUEST, err.to_string()));
     }
-    let (kaggle_username, _) = load_connection_creds(state, user_id, &req.connection_id).await?;
+    let (kaggle_username, _, _) = load_connection_creds(state, user_id, &req.connection_id).await?;
     let target_owner = req.target.split_once('/').map(|(o, _)| o).unwrap_or("");
-    if !kaggle_username.is_empty() && target_owner != kaggle_username {
+    if kaggle_username.is_empty() || target_owner != kaggle_username {
         return Err((
             StatusCode::FORBIDDEN,
             "Write target must belong to the verified Kaggle account.".to_string(),
@@ -1092,7 +1329,10 @@ pub async fn submit_run(
         return error(StatusCode::UNAUTHORIZED, "Sign in to submit a Kaggle run.");
     };
     match submit_run_core(&state, &user, &req, false).await {
-        Ok(run) => (StatusCode::ACCEPTED, Json(json!({ "ok": true, "run": run }))),
+        Ok(run) => (
+            StatusCode::ACCEPTED,
+            Json(json!({ "ok": true, "run": run })),
+        ),
         Err((code, msg)) => error(code, &msg),
     }
 }
@@ -1104,41 +1344,58 @@ async fn submit_run_core(
     require_approval: bool,
 ) -> Result<Run, (StatusCode, String)> {
     if !matches!(req.action.as_str(), "create" | "push") {
-        return Err((StatusCode::BAD_REQUEST, "Action must be create or push.".to_string()));
+        return Err((
+            StatusCode::BAD_REQUEST,
+            "Action must be create or push.".to_string(),
+        ));
     }
     if !valid_notebook(&req.target) {
-        return Err((StatusCode::BAD_REQUEST, "Target must be owner/slug.".to_string()));
+        return Err((
+            StatusCode::BAD_REQUEST,
+            "Target must be owner/slug.".to_string(),
+        ));
     }
     if !valid_accelerator(&req.accelerator) {
-        return Err((StatusCode::BAD_REQUEST, "Unsupported Kaggle accelerator.".to_string()));
+        return Err((
+            StatusCode::BAD_REQUEST,
+            "Unsupported Kaggle accelerator.".to_string(),
+        ));
     }
-    if !valid_revision(&req.revision) {
-        return Err((StatusCode::BAD_REQUEST, "Invalid source revision.".to_string()));
+    if let Err(err) = source_url(&req.source_repo, &req.source_path, &req.revision) {
+        return Err((StatusCode::BAD_REQUEST, err.to_string()));
     }
     if req.idempotency_key.trim().is_empty() || req.idempotency_key.len() > 128 {
-        return Err((StatusCode::BAD_REQUEST, "Invalid idempotency_key.".to_string()));
+        return Err((
+            StatusCode::BAD_REQUEST,
+            "Invalid idempotency_key.".to_string(),
+        ));
     }
 
-    let (kaggle_username, _) = load_connection_creds(state, user_id, &req.connection_id).await?;
+    let (kaggle_username, _, _) = load_connection_creds(state, user_id, &req.connection_id).await?;
     let target_owner = req.target.split_once('/').map(|(o, _)| o).unwrap_or("");
-    if !kaggle_username.is_empty() && target_owner != kaggle_username {
+    if kaggle_username.is_empty() || target_owner != kaggle_username {
         return Err((
             StatusCode::FORBIDDEN,
             "Target notebook must belong to the verified Kaggle account.".to_string(),
         ));
     }
 
-    let mut tx = state
-        .db
-        .pool()
-        .begin()
-        .await
-        .map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, "Database error.".to_string()))?;
+    let mut tx = state.db.pool().begin().await.map_err(|_| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "Database error.".to_string(),
+        )
+    })?;
     query("SELECT pg_advisory_xact_lock(hashtextextended($1, 20483))")
         .bind(user_id)
         .execute(&mut *tx)
         .await
-        .map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, "Database lock failed.".to_string()))?;
+        .map_err(|_| {
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "Database lock failed.".to_string(),
+            )
+        })?;
 
     let workflow = format!("{}:{}", req.action, req.source_path.trim());
     let mut hasher = Sha256::new();
@@ -1162,7 +1419,12 @@ async fn submit_run_core(
         .bind(&req.idempotency_key)
         .fetch_optional(&mut *tx)
         .await
-        .map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, "Idempotency check failed.".to_string()))?
+        .map_err(|_| {
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "Idempotency check failed.".to_string(),
+            )
+        })?
     {
         let prev_hash: String = prev.get("request_hash");
         if prev_hash != request_hash {
@@ -1213,11 +1475,17 @@ async fn submit_run_core(
         .bind(&req.accelerator)
         .fetch_optional(&mut *tx)
         .await
-        .map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, "Approval check failed.".to_string()))?;
+        .map_err(|_| {
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "Approval check failed.".to_string(),
+            )
+        })?;
         if consumed.is_none() {
             return Err((
                 StatusCode::FORBIDDEN,
-                "Approval is missing, expired, already used, or does not match parameters.".to_string(),
+                "Approval is missing, expired, already used, or does not match parameters."
+                    .to_string(),
             ));
         }
     }
@@ -1249,9 +1517,12 @@ async fn submit_run_core(
         .bind(format!("Admitted for Kaggle ({})", req.accelerator))
         .execute(&mut *tx)
         .await;
-    tx.commit()
-        .await
-        .map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, "Could not commit Kaggle run.".to_string()))?;
+    tx.commit().await.map_err(|_| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "Could not commit Kaggle run.".to_string(),
+        )
+    })?;
     Ok(Run::from_row(row))
 }
 
@@ -1268,7 +1539,10 @@ pub async fn link_wandb(
         return error(StatusCode::BAD_REQUEST, "Invalid W&B publication status.");
     }
     if let Some(url) = input.url.as_deref().filter(|s| !s.is_empty()) {
-        if Url::parse(url).map(|u| u.scheme() != "https").unwrap_or(true) {
+        if Url::parse(url)
+            .map(|u| u.scheme() != "https")
+            .unwrap_or(true)
+        {
             return error(StatusCode::BAD_REQUEST, "W&B URL must use https.");
         }
     }
@@ -1306,7 +1580,10 @@ pub async fn link_wandb(
                 ))
                 .execute(state.db.pool())
                 .await;
-            (StatusCode::OK, Json(json!({ "ok": true, "run": Run::from_row(r) })))
+            (
+                StatusCode::OK,
+                Json(json!({ "ok": true, "run": Run::from_row(r) })),
+            )
         }
         Ok(None) => error(StatusCode::NOT_FOUND, "Run not found."),
         Err(_) => database_error(),
@@ -1325,13 +1602,27 @@ pub async fn worker(state: AppState) {
 }
 
 async fn step(state: &AppState) -> Result<()> {
+    query(
+        "WITH expired AS (
+            UPDATE runs SET status = 'unknown', lease_token = NULL, lease_until = NULL,
+                finished_at = NOW(), error = 'Kaggle submission lease expired. Review the remote notebook before retrying.'
+            WHERE provider = 'kaggle' AND status = 'dispatching' AND lease_until <= NOW()
+            RETURNING id, error
+         )
+         INSERT INTO run_events (run_id, status, detail)
+         SELECT id, 'unknown', error FROM expired",
+    ).execute(state.db.pool()).await?;
+    query(
+        "UPDATE runs SET lease_token = NULL, lease_until = NULL
+         WHERE provider = 'kaggle' AND status IN ('running', 'reconciling') AND lease_until <= NOW()",
+    ).execute(state.db.pool()).await?;
     let lease = Uuid::new_v4().to_string();
     let Some(row) = query(
         "UPDATE runs
          SET status = CASE WHEN status = 'queued' THEN 'dispatching' ELSE status END,
              attempt = CASE WHEN status = 'queued' THEN attempt + 1 ELSE attempt END,
              lease_token = $1,
-             lease_until = NOW() + INTERVAL '30 seconds'
+             lease_until = NOW() + INTERVAL '75 seconds'
          WHERE id = (
              SELECT id FROM runs
              WHERE provider = 'kaggle'
@@ -1352,33 +1643,72 @@ async fn step(state: &AppState) -> Result<()> {
 
     let run = Run::from_row(row);
     let Some(conn_id) = run.connection_id.as_deref() else {
-        finish_kaggle_run(state, &run.id, &lease, "failed", None, Some("Missing connection_id"), None).await?;
+        finish_kaggle_run(
+            state,
+            &run.id,
+            &lease,
+            "failed",
+            None,
+            Some("Missing connection_id"),
+            None,
+        )
+        .await?;
         return Ok(());
     };
-    let (_, creds) = match load_connection_creds(state, &run.user_id, conn_id).await {
+    let (username, creds, _) = match load_connection_creds(state, &run.user_id, conn_id).await {
         Ok(pair) => pair,
         Err((_, msg)) => {
             finish_kaggle_run(state, &run.id, &lease, "failed", None, Some(&msg), None).await?;
             return Ok(());
         }
     };
-    let client = KaggleClient::new(&api_base())?;
+    let client = &state
+        .kaggle
+        .as_ref()
+        .ok_or_else(|| anyhow!("Kaggle connections are unavailable."))?
+        .0
+        .client;
 
     if run.status == "dispatching" {
         let (action, source_path) = run.workflow.split_once(':').unwrap_or(("push", ""));
         let accel = run.accelerator.as_deref().unwrap_or("cpu");
-        match client
-            .push_notebook(
-                &creds,
-                &run.target,
-                &format!("Pluxa {action}"),
-                accel,
-                &run.git_ref,
-                source_path,
-                &run.revision,
-                &run.correlation_id,
+        if username.is_empty()
+            || run.target.split_once('/').map(|(owner, _)| owner) != Some(username.as_str())
+        {
+            finish_kaggle_run(
+                state,
+                &run.id,
+                &lease,
+                "failed",
+                None,
+                Some("The target does not belong to the verified Kaggle connection."),
+                None,
             )
-            .await?
+            .await?;
+            return Ok(());
+        }
+        let source =
+            match fetch_notebook_source(&client.http, &run.git_ref, source_path, &run.revision)
+                .await
+            {
+                Ok(source) => source,
+                Err(error) => {
+                    finish_kaggle_run(
+                        state,
+                        &run.id,
+                        &lease,
+                        "failed",
+                        None,
+                        Some(&error.to_string()),
+                        None,
+                    )
+                    .await?;
+                    return Ok(());
+                }
+            };
+        match client
+            .push_notebook(&creds, &run.target, action, accel, source)
+            .await
         {
             KaggleSubmitOutcome::Accepted { external_id, .. } => {
                 update_kaggle_run(
@@ -1419,13 +1749,35 @@ async fn step(state: &AppState) -> Result<()> {
                 .await?;
             }
             KaggleSubmitOutcome::Rejected(reason) => {
-                finish_kaggle_run(state, &run.id, &lease, "failed", None, Some(&reason), None).await?;
+                finish_kaggle_run(state, &run.id, &lease, "failed", None, Some(&reason), None)
+                    .await?;
             }
         }
         return Ok(());
     }
 
-    match client.inspect_notebook(&creds, &run.target).await {
+    let Some(version) = run
+        .external_id
+        .as_deref()
+        .and_then(|value| value.strip_prefix('v').unwrap_or(value).parse::<u32>().ok())
+        .filter(|version| *version > 0)
+    else {
+        finish_kaggle_run(
+            state,
+            &run.id,
+            &lease,
+            "unknown",
+            None,
+            Some("Kaggle did not confirm the notebook version."),
+            None,
+        )
+        .await?;
+        return Ok(());
+    };
+    match client
+        .inspect_notebook_version(&creds, &run.target, Some(&format!("v{version}")))
+        .await
+    {
         Ok(detail) => {
             let raw_status = detail
                 .get("status")
@@ -1441,7 +1793,10 @@ async fn step(state: &AppState) -> Result<()> {
                     .and_then(Value::as_str)
                     .unwrap_or("Kaggle execution failed");
                 finish_kaggle_run(state, &run.id, &lease, "failed", None, Some(msg), files).await?;
-            } else if raw_status == "cancelled" || raw_status == "canceled" {
+            } else if matches!(
+                raw_status.as_str(),
+                "cancelled" | "canceled" | "cancel_acknowledged"
+            ) {
                 finish_kaggle_run(state, &run.id, &lease, "cancelled", None, None, files).await?;
             } else {
                 update_kaggle_run(state, &run.id, &lease, "running", None, None, 8, None).await?;
@@ -1547,11 +1902,21 @@ pub async fn mcp_list_notebooks(
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .ok_or_else(|| anyhow!("connection_id is required"))?;
-    let (kaggle_username, creds) = load_connection_creds(state, &principal.user_id, conn_id)
+    let (kaggle_username, creds, _) = load_connection_creds(state, &principal.user_id, conn_id)
         .await
         .map_err(|(_, msg)| anyhow!(msg))?;
-    let client = KaggleClient::new(&api_base())?;
-    if let Some(exact) = args.get("notebook").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()) {
+    let client = &state
+        .kaggle
+        .as_ref()
+        .ok_or_else(|| anyhow!("Kaggle connections are unavailable."))?
+        .0
+        .client;
+    if let Some(exact) = args
+        .get("notebook")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
         let detail = client.inspect_notebook(&creds, exact).await?;
         return Ok(json!({
             "connection_id": conn_id,
@@ -1561,7 +1926,9 @@ pub async fn mcp_list_notebooks(
     }
     let page = args.get("page").and_then(Value::as_u64).unwrap_or(1) as u32;
     let search = args.get("search").and_then(Value::as_str).unwrap_or("");
-    let notebooks = client.list_owned_notebooks(&creds, page, 20, search).await?;
+    let notebooks = client
+        .list_owned_notebooks(&creds, page, 20, search)
+        .await?;
     Ok(json!({
         "connection_id": conn_id,
         "kaggle_username": kaggle_username,
@@ -1575,18 +1942,26 @@ pub async fn mcp_prepare_run(
     principal: &AuthPrincipal,
     args: &Value,
 ) -> Result<Value> {
-    let req: ApprovalRequest = serde_json::from_value(args.clone())
-        .map_err(|_| anyhow!("Provide connection_id, action, target, revision, and accelerator."))?;
-    let (kaggle_username, _) = load_connection_creds(state, &principal.user_id, &req.connection_id)
-        .await
-        .map_err(|(_, msg)| anyhow!(msg))?;
-    ensure!(valid_notebook(&req.target), "Target must be in owner/slug format.");
+    let req: ApprovalRequest = serde_json::from_value(args.clone()).map_err(|_| {
+        anyhow!("Provide connection_id, action, target, revision, and accelerator.")
+    })?;
+    let (kaggle_username, _, _) =
+        load_connection_creds(state, &principal.user_id, &req.connection_id)
+            .await
+            .map_err(|(_, msg)| anyhow!(msg))?;
+    ensure!(
+        valid_notebook(&req.target),
+        "Target must be in owner/slug format."
+    );
     let target_owner = req.target.split_once('/').map(|(o, _)| o).unwrap_or("");
     ensure!(
         kaggle_username.is_empty() || target_owner == kaggle_username,
         "Target must belong to the selected Kaggle account."
     );
-    ensure!(valid_accelerator(&req.accelerator), "Unsupported accelerator.");
+    ensure!(
+        valid_accelerator(&req.accelerator),
+        "Unsupported accelerator."
+    );
     ensure!(valid_revision(&req.revision), "Invalid source revision.");
 
     Ok(json!({
@@ -1642,82 +2017,104 @@ pub async fn mcp_get_run(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use axum::{routing::{get, post}, Router};
+    use axum::{routing::post, Router};
     use tokio::net::TcpListener;
 
     #[tokio::test]
     async fn kaggle_client_verifies_lists_and_handles_ambiguous_push() {
-        let app = Router::new()
-            .route(
-                "/kernels/list",
-                get(|headers: HeaderMap| async move {
-                    let auth = headers.get("authorization").and_then(|v| v.to_str().ok()).unwrap_or("");
-                    if !auth.starts_with("Basic ") && !auth.starts_with("Bearer ") {
-                        return (StatusCode::UNAUTHORIZED, Json(json!({ "message": "Unauthorized" })));
+        let app = Router::new().route("/mcp", post(|headers: HeaderMap, Json(body): Json<Value>| async move {
+            assert_eq!(headers["authorization"], "Bearer KGAT_fixture");
+            assert_eq!(headers["accept"], "application/json, text/event-stream");
+            let request = &body["params"]["arguments"]["request"];
+            let output = match body["params"]["name"].as_str().unwrap() {
+                "search_notebooks" => {
+                    assert_eq!(request["group"], "PROFILE");
+                    json!({"kernels":[{"ref":"alice/train-one","author":"Alice Example"},{"ref":"alice/eval-two"}]})
+                }
+                "search_datasets" => json!({"datasets":[{"ref":"alice/input","title":"Input","current_version_number":2}]}),
+                "get_notebook_session_status" => {
+                    assert_eq!(request["versionLabel"], "v7");
+                    json!({"status":"COMPLETE"})
+                }
+                "list_notebook_session_output" => {
+                    assert_eq!(request["versionLabel"], "v7");
+                    json!({"files":[{"file_name":"metrics.json","url":"https://example.test/private"}]})
+                }
+                "get_notebook_info" => json!({"metadata":{
+                    "id": 10, "ref":"alice/train-one","title":"Train One","language":"python",
+                    "kernel_type":"notebook","is_private":true,"dataset_data_sources":["alice/input"]
+                }}),
+                "save_notebook" => {
+                    assert_eq!(request["id"], 10);
+                    assert_eq!(request["text"], "approved source");
+                    assert_eq!(request["datasetDataSources"], json!(["alice/input"]));
+                    if request["enableGpu"] == true {
+                        return (StatusCode::BAD_GATEWAY, [("content-type", "text/plain")], String::new());
                     }
-                    (
-                        StatusCode::OK,
-                        Json(json!([
-                            { "ref": "alice/train-one", "title": "Train One", "author": "alice", "isPrivate": true },
-                            { "ref": "alice/eval-two", "title": "Eval Two", "author": "alice", "isPrivate": true }
-                        ])),
-                    )
-                }),
-            )
-            .route(
-                "/kernels/status",
-                get(|| async { Json(json!({ "status": "complete" })) }),
-            )
-            .route(
-                "/kernels/output",
-                get(|| async { Json(json!({ "files": [{ "fileName": "metrics.json", "totalBytes": 42 }] })) }),
-            )
-            .route(
-                "/kernels/push",
-                post(|Json(body): Json<Value>| async move {
-                    if body.get("enableGpu").and_then(Value::as_bool) == Some(true) {
-                        return (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "message": "Timeout" })));
-                    }
-                    (
-                        StatusCode::OK,
-                        Json(json!({ "versionNumber": 7, "url": "https://www.kaggle.com/code/alice/train-one" })),
-                    )
-                }),
-            );
-
+                    json!({"version_number":7})
+                }
+                other => panic!("unexpected Kaggle tool {other}"),
+            };
+            let envelope = json!({"jsonrpc":"2.0","id":body["id"],
+                "result":{"isError":false,"content":[{"type":"text","text":output.to_string()}]}});
+            (StatusCode::OK, [("content-type", "text/event-stream")], format!("event: message\r\ndata: {envelope}\r\n\r\n"))
+        }));
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
-        tokio::spawn(async move {
-            let _ = axum::serve(listener, app).await;
-        });
-
-        let client = KaggleClient::new(&format!("http://{addr}")).unwrap();
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let client = KaggleClient::new(&format!("http://{addr}/mcp")).unwrap();
         let creds = KaggleCredentials {
-            username: "alice".to_string(),
-            key: "k-123".to_string(),
+            username: String::new(),
+            key: "KGAT_fixture".into(),
         };
-        let verified = client.verify_identity(&creds).await.unwrap();
-        assert_eq!(verified, "alice");
 
-        let list = client.list_owned_notebooks(&creds, 1, 20, "").await.unwrap();
-        assert_eq!(list.len(), 2);
-        assert_eq!(list[0].reference, "alice/train-one");
-
-        let detail = client.inspect_notebook(&creds, "alice/train-one").await.unwrap();
-        assert_eq!(detail["status"], "complete");
-        assert_eq!(detail["files"].as_array().unwrap().len(), 1);
-
-        let ok_push = client
-            .push_notebook(&creds, "alice/train-one", "Train One", "cpu", "org/repo", "nb.ipynb", "abc1234", "corr-1")
+        assert_eq!(client.verify_identity(&creds).await.unwrap(), "alice");
+        assert_eq!(
+            client
+                .list_owned_notebooks(&creds, 1, 20, "")
+                .await
+                .unwrap()
+                .len(),
+            2
+        );
+        assert_eq!(
+            client.search_datasets(&creds, "input", 1).await.unwrap()[0]["version"],
+            2
+        );
+        let detail = client
+            .inspect_notebook_version(&creds, "alice/train-one", Some("v7"))
             .await
             .unwrap();
-        assert!(matches!(ok_push, KaggleSubmitOutcome::Accepted { .. }));
+        assert_eq!(detail["status"], "COMPLETE");
+        assert_eq!(detail["files"], json!([{"fileName":"metrics.json"}]));
 
-        let ambig_push = client
-            .push_notebook(&creds, "alice/train-one", "Train One", "gpu", "org/repo", "nb.ipynb", "abc1234", "corr-2")
-            .await
-            .unwrap();
-        assert_eq!(ambig_push, KaggleSubmitOutcome::Ambiguous);
+        let submit = |accel| {
+            client.push_notebook(
+                &creds,
+                "alice/train-one",
+                "push",
+                accel,
+                "approved source".into(),
+            )
+        };
+        assert!(
+            matches!(submit("cpu").await, KaggleSubmitOutcome::Accepted { external_id, .. } if external_id == "v7")
+        );
+        assert_eq!(submit("gpu").await, KaggleSubmitOutcome::Ambiguous);
+    }
+
+    #[test]
+    fn notebook_sources_require_github_paths_and_immutable_revisions() {
+        let revision = "a".repeat(40);
+        assert_eq!(
+            source_url("org/repo", "src/test.ipynb", &revision)
+                .unwrap()
+                .host_str(),
+            Some("raw.githubusercontent.com")
+        );
+        assert!(source_url("org/repo", "../test.ipynb", &revision).is_err());
+        assert!(source_url("org/repo", "test.ipynb", "main").is_err());
+        assert!(source_url("org/repo", "%2f/test.ipynb", &revision).is_err());
     }
 
     #[test]

@@ -13,25 +13,33 @@ from urllib.request import Request, urlopen
 BASE = 'http://127.0.0.1:18447'
 PATH = '/api/kaggle/connections'
 NOTEBOOK = 'fixture-owner/private-notebook'
-TOKEN = secrets.token_urlsafe(24)
-NEW_TOKEN = secrets.token_urlsafe(24)
+TOKEN = 'KGAT_' + secrets.token_urlsafe(24)
+NEW_TOKEN = 'KGAT_' + secrets.token_urlsafe(24)
 NEW_NOTEBOOK = 'fixture-owner/corrected-notebook'
-SERVICE_TOKEN = secrets.token_urlsafe(32)
 
 
 class Adapter(http.server.BaseHTTPRequestHandler):
     def do_POST(self):
         received = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
+        params = received['params']
+        args = params['arguments']['request']
+        matching_token = dict([
+            (NOTEBOOK, TOKEN),
+            (NEW_NOTEBOOK, NEW_TOKEN),
+        ]).get(f"{args['userName']}/{args['kernelSlug']}")
         accepted = (
-            self.path == '/connection/check'
-            and self.headers.get('Authorization') == f'Bearer {SERVICE_TOKEN}'
-            and received in (
-                {'notebook': NOTEBOOK, 'token': TOKEN},
-                {'notebook': NEW_NOTEBOOK, 'token': NEW_TOKEN},
-            )
+            self.path == '/mcp'
+            and params['name'] == 'get_notebook_session_status'
+            and matching_token is not None
+            and self.headers.get('Authorization') == f'Bearer {matching_token}'
         )
-        self.send_response(200 if accepted else 422)
+        payload = json.dumps({'status': 'COMPLETE'}) if accepted else 'Unauthenticated'
+        self.send_response(200)
         self.end_headers()
+        self.wfile.write(json.dumps({
+            'jsonrpc': '2.0', 'id': received['id'],
+            'result': {'isError': not accepted, 'content': [{'type': 'text', 'text': payload}]},
+        }).encode())
 
     def log_message(self, *_):
         pass
@@ -62,8 +70,7 @@ def main():
                PLUXA_PUBLIC_URL=BASE,
                PLUXA_TOKEN=secrets.token_urlsafe(32),
                PLUXA_SIGNUP='true',
-               PLUXA_KAGGLE_CHECK_URL=f'http://127.0.0.1:{adapter.server_port}/connection/check',
-               PLUXA_KAGGLE_CONNECTION_BEARER=SERVICE_TOKEN,
+               PLUXA_KAGGLE_MCP_URL=f'http://127.0.0.1:{adapter.server_port}/mcp',
                PLUXA_KAGGLE_STORAGE_KEY=base64.b64encode(secrets.token_bytes(32)).decode())
     hub = subprocess.Popen([os.environ.get('PLUXA_TEST_HUB', 'target/debug/hub')], env=env)
     try:
