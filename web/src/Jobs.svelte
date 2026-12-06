@@ -937,9 +937,9 @@
     tr.mobile-expanded .job-mobile-expand {
       transform: rotate(180deg);
     }
-    .job-target-cell,
-    .job-status-cell,
-    .job-actions-cell,
+    .jobs-table td.job-target-cell,
+    .jobs-table td.job-status-cell,
+    .jobs-table td.job-actions-cell,
     .job-mobile-meta,
     .job-desktop-detail {
       display: none;
@@ -947,7 +947,7 @@
     tr.mobile-expanded .job-mobile-meta {
       display: block;
     }
-    tr.mobile-expanded .job-actions-cell:has(button:not(.job-desktop-detail)) {
+    .jobs-table tr.mobile-expanded td.job-actions-cell:has(button:not(.job-desktop-detail)) {
       display: flex;
       gap: 8px;
       padding-top: 6px;

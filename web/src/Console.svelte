@@ -2846,13 +2846,15 @@
                 class:active={integrationsTab === 'mcp'}
                 onclick={() => (integrationsTab = 'mcp')}
               >
-                MCP extensions
+                <span>MCP extensions</span>
+                {#if extensions.filter(e => e.enabled).length > 0}
+                  <span class="tab-count-badge">{extensions.filter(e => e.enabled).length}</span>
+                {/if}
               </button>
             </div>
 
             {#if integrationsTab === 'mcp'}
               <div class="header-actions">
-                <span class="badge">{extensions.filter(e => e.enabled).length} active</span>
                 <button type="button" class="btn btn-sm" onclick={() => switchTab('console')}>Diagnostics</button>
                 <button type="button" class="icon-btn toolbar-refresh" onclick={fetchExtensions} disabled={extLoading} aria-label="Refresh extensions" title="Refresh extensions">
                   <RefreshCw size={16} aria-hidden="true" />
