@@ -1149,6 +1149,7 @@ html, body {
 
 .file-list {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 4px;
   max-height: 290px;
   overflow-y: auto;
@@ -2803,6 +2804,13 @@ html, body {
 .file-row-icon.is-folder {
   color: var(--emerald);
 }
+.file-row-details {
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  align-items: baseline;
+  gap: 4px 10px;
+}
 .file-row-name {
   flex: 1;
   min-width: 0;
@@ -3038,3 +3046,19 @@ html, body {
 .cloud-subbar .clip-bar { min-width: 0; }
 .cloud-subbar .clip-bar-info { flex: 1; }
 .cloud-subbar .clip-bar-info svg { flex: none; }
+
+@media (max-width: 680px) {
+  .ws-shell .cloud-bar { padding-inline: 10px; }
+  .ws-shell .cloud-bar-left,
+  .ws-shell .cloud-bar-right { flex: 1 1 100%; min-width: 0; }
+  .ws-shell .cloud-bar-left { flex-wrap: nowrap; }
+  .ws-shell .cloud-bar-left > .icon-btn { flex: none; }
+  .ws-shell .cloud-bar .breadcrumbs { min-width: 0; }
+  .ws-shell .cloud-search { flex: 1 1 8rem; min-width: 0; }
+  .ws-shell .file-row { padding-inline: 10px; }
+  .ws-shell .file-row-details { display: grid; grid-template-columns: minmax(0, 1fr); gap: 2px; }
+  .ws-shell .file-row-actions > .icon-btn { width: 44px; height: 44px; }
+  .ws-shell .file-row-actions .row-menu button { min-height: 44px; }
+  .ws-shell .file-preview-bar { flex-wrap: wrap; }
+  .ws-shell .file-preview-bar .mono { overflow-wrap: anywhere; }
+}
