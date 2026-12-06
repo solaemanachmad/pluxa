@@ -1944,8 +1944,9 @@
                       aria-label="Refresh machines" title="Refresh machines">
                 <RefreshCw size={16} aria-hidden="true" />
               </button>
-              <button class="btn btn-sm btn-primary fleet-enroll" onclick={() => switchTab('enroll')}>
-                <Plus size={16} aria-hidden="true" /> Add machine
+              <button class="icon-btn btn-primary fleet-enroll" onclick={() => switchTab('enroll')}
+                      aria-label="Add machine" title="Add machine">
+                <Plus size={16} aria-hidden="true" />
               </button>
             </div>
           {/if}
@@ -2857,10 +2858,12 @@
                   <RefreshCw size={16} aria-hidden="true" />
                 </button>
                 {#if canManageExtensions}
-                  <button type="button" class="btn btn-sm" class:btn-primary={!showAddExt}
-                          aria-expanded={showAddExt} onclick={() => (showAddExt = !showAddExt)}>
-                    {#if !showAddExt}<Plus size={15} aria-hidden="true" />{/if}
-                    {showAddExt ? 'Close form' : 'Add extension'}
+                  <button type="button" class="icon-btn" class:btn-primary={!showAddExt}
+                          aria-expanded={showAddExt}
+                          aria-label={showAddExt ? 'Close form' : 'Add extension'}
+                          title={showAddExt ? 'Close form' : 'Add extension'}
+                          onclick={() => (showAddExt = !showAddExt)}>
+                    {#if showAddExt}<X size={16} aria-hidden="true" />{:else}<Plus size={16} aria-hidden="true" />{/if}
                   </button>
                 {/if}
               </div>

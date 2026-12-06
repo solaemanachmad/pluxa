@@ -10,6 +10,7 @@
     Play,
     Plus,
     RefreshCw,
+    Settings,
     Trash2,
   } from '@lucide/svelte';
 
@@ -287,7 +288,10 @@
             <span>Notebooks</span>
           </button>
         </div>
-        <button type="button" class="btn btn-sm" onclick={onOpenConnections}>Manage accounts</button>
+        <button type="button" class="icon-btn" onclick={onOpenConnections}
+                aria-label="Manage accounts" title="Manage accounts">
+          <Settings size={16} aria-hidden="true" />
+        </button>
       {/if}
     </div>
   </div>

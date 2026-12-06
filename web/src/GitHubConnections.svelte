@@ -91,16 +91,17 @@
     </button>
     <button
       type="button"
-      class="btn btn-sm btn-primary"
+      class="icon-btn btn-primary"
       disabled={busy}
+      aria-label="Add account"
+      title="Add account"
       onclick={() => {
         label = '';
         pat = '';
         adding = true;
       }}
     >
-      <Plus size={15} aria-hidden="true" />
-      Add account
+      <Plus size={16} aria-hidden="true" />
     </button>
   </div>
 

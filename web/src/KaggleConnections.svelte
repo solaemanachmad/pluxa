@@ -261,10 +261,12 @@
       <span class="badge">{connections.length}</span>
     </button>
     {#if available}
-      <button type="button" class="btn btn-sm btn-primary"
-              disabled={busy} onclick={() => openForm()}>
-        <Plus size={15} aria-hidden="true" />
-        Add account
+      <button type="button" class="icon-btn btn-primary"
+              disabled={busy}
+              aria-label="Add account"
+              title="Add account"
+              onclick={() => openForm()}>
+        <Plus size={16} aria-hidden="true" />
       </button>
     {/if}
   </div>

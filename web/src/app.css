@@ -3288,12 +3288,51 @@ textarea.textarea {
 .card {
   border-radius: 12px;
 }
+.icon-btn.btn-primary {
+  background: var(--primary);
+  border-color: var(--primary);
+  color: var(--primary-text);
+}
+.icon-btn.btn-primary:hover:not(:disabled) {
+  background: var(--primary);
+  border-color: var(--primary);
+  color: var(--primary-text);
+  opacity: 0.9;
+}
+.console-body .card > .card-head,
+.console-body .fleet-card > .fleet-toolbar,
+.console-body .fleet-card > .jobs-toolbar {
+  box-sizing: border-box;
+  min-height: 56px;
+  padding: 10px 20px;
+}
+.console-body .fleet-card > .fleet-toolbar {
+  grid-template-columns: minmax(0, 1fr) 36px 36px;
+  align-items: center;
+  gap: 8px;
+}
+.console-body .fleet-card > .fleet-toolbar .fleet-search-field,
+.console-body .fleet-card > .fleet-toolbar .fleet-refresh,
+.console-body .fleet-card > .fleet-toolbar .fleet-enroll {
+  min-height: 36px;
+  height: 36px;
+  width: auto;
+}
+.console-body .fleet-card > .fleet-toolbar .fleet-refresh,
+.console-body .fleet-card > .fleet-toolbar .fleet-enroll {
+  width: 36px;
+}
 @media (max-width: 720px) {
   .console-shell { --cloud-control-size: 36px; }
+  .console-body .card > .card-head,
+  .console-body .fleet-card > .fleet-toolbar,
+  .console-body .fleet-card > .jobs-toolbar {
+    padding: 10px 16px;
+  }
 }
 .card-head {
-  min-height: 54px;
-  padding: 12px 20px;
+  min-height: 56px;
+  padding: 10px 20px;
 }
 .card-body {
   padding: 20px;
