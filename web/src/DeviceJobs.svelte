@@ -187,15 +187,15 @@
   .job-start-btn {
     width: 38px;
     flex: none;
-    background: var(--primary);
-    border-color: var(--primary);
-    color: var(--primary-text);
+    background: transparent;
+    border: 0;
+    color: var(--accent);
   }
   .job-start-btn:hover:not(:disabled) {
-    background: var(--primary);
-    border-color: var(--primary);
-    color: var(--primary-text);
-    opacity: 0.9;
+    background: var(--accent-bg);
+    border: 0;
+    color: var(--accent);
+    opacity: 1;
   }
   .job-advanced summary { cursor: pointer; width: fit-content; color: var(--text-secondary); font-size: 13px; }
   .job-advanced > div { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 10px; }

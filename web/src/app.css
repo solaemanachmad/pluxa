@@ -189,8 +189,8 @@ html, body {
 }
 
 .icon-btn {
-  background: var(--surface);
-  border: 1px solid var(--border);
+  background: transparent;
+  border: 0;
   color: var(--text-secondary);
   width: 34px;
   height: 34px;
@@ -199,12 +199,11 @@ html, body {
   align-items: center;
   justify-content: center;
   cursor: pointer;
-  transition: all 0.14s ease;
+  transition: background-color 0.14s ease, color 0.14s ease;
 }
 
 .icon-btn:hover {
   color: var(--text);
-  border-color: var(--border-strong);
   background: var(--surface-hover);
 }
 
@@ -3289,15 +3288,15 @@ textarea.textarea {
   border-radius: 12px;
 }
 .icon-btn.btn-primary {
-  background: var(--primary);
-  border-color: var(--primary);
-  color: var(--primary-text);
+  background: transparent;
+  border: 0;
+  color: var(--accent);
 }
 .icon-btn.btn-primary:hover:not(:disabled) {
-  background: var(--primary);
-  border-color: var(--primary);
-  color: var(--primary-text);
-  opacity: 0.9;
+  background: var(--accent-bg);
+  border: 0;
+  color: var(--accent);
+  opacity: 1;
 }
 .console-body .card > .card-head,
 .console-body .fleet-card > .fleet-toolbar,
