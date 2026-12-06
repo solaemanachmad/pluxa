@@ -2730,9 +2730,6 @@
 
             <div class="extension-intro">
               <p>Connect an MCP server to expose its tools through Pluxa.</p>
-              {#if canManageExtensions && !extensions.some(extension => extension.slug === 'kaggle')}
-                <button type="button" class="btn btn-sm" disabled={showAddExt} onclick={prepareKaggleExtension}>Kaggle template</button>
-              {/if}
             </div>
 
             {#if showAddExt && canManageExtensions}

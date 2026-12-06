@@ -2069,13 +2069,63 @@ pub async fn mcp_prepare_run(
         args.get("connection_id").and_then(Value::as_str),
     )
     .await?;
-    let mut normalized = args.clone();
-    if let Some(obj) = normalized.as_object_mut() {
-        obj.insert("connection_id".to_string(), json!(conn_id));
-    }
-    let req: ApprovalRequest = serde_json::from_value(normalized).map_err(|_| {
-        anyhow!("Provide action, target, revision, and accelerator (plus connection_id if multiple accounts exist).")
-    })?;
+    let target = args
+        .get("target")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| anyhow!("target (owner/slug) is required."))?
+        .to_string();
+    let action = args
+        .get("action")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("push")
+        .to_string();
+    let source_repo = args
+        .get("source_repo")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .unwrap_or("")
+        .to_string();
+    let source_path = args
+        .get("source_path")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .unwrap_or("")
+        .to_string();
+    let accelerator = args
+        .get("accelerator")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("cpu")
+        .to_string();
+
+    let requested_rev = args
+        .get("revision")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("main");
+    let revision = if !source_repo.is_empty() && requested_rev.len() < 40 {
+        crate::github_conn::resolve_ref_for_user(state, &principal.user_id, &source_repo, requested_rev)
+            .await
+            .unwrap_or_else(|_| requested_rev.to_string())
+    } else {
+        requested_rev.to_string()
+    };
+
+    let req = ApprovalRequest {
+        connection_id: conn_id,
+        action,
+        target,
+        source_repo,
+        source_path,
+        revision,
+        accelerator,
+    };
     let (kaggle_username, _, _) =
         load_connection_creds(state, &principal.user_id, &req.connection_id)
             .await

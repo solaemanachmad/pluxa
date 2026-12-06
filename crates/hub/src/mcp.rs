@@ -91,7 +91,7 @@ pub async fn mcp_handler(
                     "description": "Self-hosted multi-device MCP control plane for files, terminal, desktop automation, and pluggable extensions.",
                     "websiteUrl": state.config.public_url
                 },
-                "instructions": "Use Pluxa to manage connected machines. Call 'devices' first to list online machines, then use 'info', 'files', 'read', 'write', 'run', 'transfer', or desktop tools ('screen', 'click', 'type', 'scroll', 'open', 'clip')."
+                "instructions": "Use 'devices' for connected machines. For cloud ML: use 'github_list_repos' / 'github_get_repo_ref' for GitHub sources, 'kaggle_list_connections' / 'kaggle_list_notebooks' / 'kaggle_prepare_run' (only target is required; defaults to push + cpu and auto-resolves GitHub SHA) / 'kaggle_submit_run' / 'kaggle_get_run' for Kaggle, and 'research_*' tools for research notes."
             });
             (StatusCode::OK, Json(JsonRpcResponse::ok(id, result))).into_response()
         }
@@ -170,7 +170,7 @@ pub async fn mcp_handler(
                             "revision": { "type": "string" },
                             "accelerator": { "type": "string", "enum": ["cpu", "gpu", "tpu"] }
                         },
-                        "required": ["action", "target", "revision", "accelerator"]
+                        "required": ["target"]
                     }),
                     annotations: Some(default_annotations("kaggle_prepare_run")),
                 },

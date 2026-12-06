@@ -1,12 +1,13 @@
 <script>
   import { notify } from './notifications.js';
   import { onMount } from 'svelte';
-  import { BookOpen, Check, Cpu, ExternalLink, Pencil, Play, Plug, Plus, RefreshCw, ShieldCheck, Trash2 } from '@lucide/svelte';
+  import { BookOpen, Check, ChevronDown, ChevronRight, Cpu, ExternalLink, Pencil, Play, Plus, RefreshCw, ShieldCheck, Trash2 } from '@lucide/svelte';
 
   let { token } = $props();
   let available = $state(false);
   let connections = $state([]);
   let loading = $state(true);
+  let expanded = $state(true);
   let adding = $state(false);
   let editingId = $state('');
   let busy = $state(false);
@@ -234,20 +235,32 @@
 
 <section class="card kaggle-connections" aria-labelledby="kaggle-heading">
   <div class="card-head">
-    <h2 id="kaggle-heading">
+    <button
+      type="button"
+      class="collapse-head-btn"
+      aria-expanded={expanded}
+      onclick={() => (expanded = !expanded)}
+    >
+      {#if expanded}
+        <ChevronDown size={15} aria-hidden="true" />
+      {:else}
+        <ChevronRight size={15} aria-hidden="true" />
+      {/if}
       <svg viewBox="0 0 24 24" width="17" height="17" fill="#20BEFF" aria-hidden="true">
         <path d="M18.825 23.859c-.022.092-.117.141-.281.141h-3.139c-.187 0-.351-.082-.492-.248l-5.178-6.589-1.448 1.374v5.111c0 .235-.117.352-.351.352H5.505c-.236 0-.354-.117-.354-.352V.353c0-.233.118-.353.354-.353h2.431c.234 0 .351.12.351.353v14.343l6.203-6.272c.165-.165.33-.246.495-.246h3.239c.144 0 .236.06.281.18.046.149.034.255-.036.315l-6.555 6.344 6.836 8.507c.095.104.117.208.075.339"/>
       </svg>
-      Kaggle accounts
-    </h2>
+      <span id="kaggle-heading">Kaggle accounts</span>
+      <span class="badge">{connections.length}</span>
+    </button>
     {#if available}
       <button type="button" class="btn btn-sm" class:btn-primary={!adding} aria-expanded={adding}
-              disabled={busy} onclick={() => { if (adding) { adding = false; credential = ''; } else { openForm(); } }}>
+              disabled={busy} onclick={() => { expanded = true; if (adding) { adding = false; credential = ''; } else { openForm(); } }}>
         {#if !adding}<Plus size={15} aria-hidden="true" />{/if}
         {adding ? 'Close form' : 'Add account'}
       </button>
     {/if}
   </div>
+  {#if expanded}
   <div class="card-body">
     {#if loading}
       <p role="status">Loading accounts…</p>
@@ -432,11 +445,13 @@
       <p>No Kaggle accounts connected.</p>
     {/if}
   </div>
+  {/if}
 </section>
 
 <style>
   .kaggle-connections { margin-bottom: 16px; }
-  h2, .connection-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+  .collapse-head-btn { display: inline-flex; align-items: center; gap: 8px; background: transparent; border: 0; padding: 0; color: inherit; font: inherit; font-weight: 600; font-size: 14px; cursor: pointer; }
+  .connection-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
   .connection-form { display: grid; justify-items: start; gap: 12px; max-width: 400px; margin-bottom: 16px; }
   .connection-form label, .kaggle-run-form label { display: grid; width: 100%; gap: 5px; font-size: 13px; }
   .connection-form a { color: var(--text-secondary); }

@@ -487,6 +487,21 @@ pub async fn mcp_list_repos(
     }))
 }
 
+pub async fn resolve_ref_for_user(
+    state: &AppState,
+    user_id: &str,
+    repo: &str,
+    git_ref: &str,
+) -> Result<String> {
+    let (_, _, token) = resolve_connection_token(state, user_id, None).await?;
+    let client = GitHubClient::new(&api_base())?;
+    let info = client.resolve_ref(&token, repo, git_ref).await?;
+    info.get("sha")
+        .and_then(Value::as_str)
+        .map(ToString::to_string)
+        .ok_or_else(|| anyhow!("Missing commit SHA"))
+}
+
 pub async fn mcp_get_repo_ref(
     state: &AppState,
     principal: &AuthPrincipal,
