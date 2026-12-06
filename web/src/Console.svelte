@@ -2500,10 +2500,12 @@
               {/if}
               <div class="screen-toolbar">
                 <div class="screen-control-group" role="group" aria-label="Capture">
-                  <button type="button" class="btn btn-sm" class:btn-emerald={screenAuto}
-                          aria-pressed={screenAuto} onclick={() => { screenAuto = !screenAuto; if (screenAuto) captureScreenFrame(); }}>
+                  <button type="button" class="icon-btn" class:btn-emerald={screenAuto}
+                          aria-pressed={screenAuto}
+                          aria-label={screenAuto ? 'Live (click to stop)' : 'Start live'}
+                          title={screenAuto ? 'Live (click to stop)' : 'Start live'}
+                          onclick={() => { screenAuto = !screenAuto; if (screenAuto) captureScreenFrame(); }}>
                     <span class={screenAuto ? 'dot-live' : 'dot-off'} aria-hidden="true"></span>
-                    <span>{screenAuto ? 'Live' : 'Start live'}</span>
                   </button>
                   <button type="button" class="icon-btn" onclick={captureScreenFrame} disabled={screenLoading}
                           aria-label="Refresh screen" title={screenLoading ? 'Capturing…' : 'Refresh screen'}>
@@ -2512,34 +2514,20 @@
                 </div>
                 <div class="screen-control-group" role="group" aria-label="View controls">
                   {#if activeCapabilities.windows}
-                    {#if desktopWindowDevice === selectedDevice.device_id && desktopWindows.length}
-                      <div class="screen-win-wrap">
-                        <select class="select screen-win-select" aria-label="Focus desktop window" onchange={focusDesktopWindow}>
-                          <option value="">Entire screen</option>
-                          {#each desktopWindows as window (window.window_id)}
-                            <option value={window.window_id}>{window.title}</option>
-                          {/each}
-                        </select>
-                        <button
-                          class="icon-btn"
-                          type="button"
-                          aria-label="Close window list"
-                          title="Close window list"
-                          onclick={() => { desktopWindows = []; desktopWindowDevice = ''; }}
-                        >
-                          <X size={14} aria-hidden="true" />
-                        </button>
-                      </div>
-                    {:else}
-                      <button class="btn btn-sm" type="button" onclick={readDesktopWindows} disabled={desktopWindowsLoading} title="List open windows">
-                        <AppWindow size={14} aria-hidden="true" />
-                        <span>{desktopWindowsLoading ? 'Loading…' : 'Windows'}</span>
-                      </button>
-                    {/if}
+                    <button class="icon-btn" type="button" aria-expanded={showWindowsDialog}
+                            aria-haspopup="dialog"
+                            aria-label="Windows"
+                            title="Windows"
+                            onclick={() => { showWindowsDialog = true; readDesktopWindows(); }}>
+                      <AppWindow size={16} aria-hidden="true" />
+                    </button>
                   {/if}
-                  <button class="btn btn-sm" type="button" aria-expanded={showScreenSizing}
-                          aria-haspopup="dialog" onclick={() => (showScreenSizing = true)}>
-                    <SlidersHorizontal size={15} aria-hidden="true" /> Options
+                  <button class="icon-btn" type="button" aria-expanded={showScreenSizing}
+                          aria-haspopup="dialog"
+                          aria-label="Screen options"
+                          title="Screen options"
+                          onclick={() => (showScreenSizing = true)}>
+                    <SlidersHorizontal size={16} aria-hidden="true" />
                   </button>
                   <button class="icon-btn" type="button" onclick={toggleScreenFullscreen} disabled={!screenImg}
                           aria-label={screenFullscreen ? 'Exit fullscreen' : 'Fullscreen'}
@@ -2552,6 +2540,35 @@
                   </button>
                 </div>
               </div>
+
+              <Dialog open={showWindowsDialog} title="Open windows" maxWidth="440px"
+                      onClose={() => (showWindowsDialog = false)}>
+                <div class="window-modal-body">
+                  <div class="window-modal-head">
+                    <button type="button" class="btn btn-sm" onclick={() => focusDesktopWindow(null)}>
+                      Entire screen
+                    </button>
+                    <button type="button" class="icon-btn" onclick={readDesktopWindows} disabled={desktopWindowsLoading}
+                            aria-label="Refresh windows" title="Refresh windows">
+                      <RefreshCw size={15} aria-hidden="true" />
+                    </button>
+                  </div>
+                  {#if desktopWindowsLoading}
+                    <p class="window-modal-empty">Loading open windows…</p>
+                  {:else if desktopWindows.length === 0}
+                    <p class="window-modal-empty">No open windows found.</p>
+                  {:else}
+                    <div class="window-modal-list">
+                      {#each desktopWindows as window (window.window_id)}
+                        <button type="button" class="window-pick-btn" onclick={() => focusDesktopWindow(window)}>
+                          <AppWindow size={15} aria-hidden="true" />
+                          <span>{window.title || window.app || window.window_id}</span>
+                        </button>
+                      {/each}
+                    </div>
+                  {/if}
+                </div>
+              </Dialog>
 
               <Dialog open={showScreenSizing} title="Screen options" maxWidth="520px"
                       onClose={() => (showScreenSizing = false)}>
