@@ -16,6 +16,7 @@
   import Dialog from './Dialog.svelte';
   import {
     AppWindow,
+    ArrowLeft,
     Check,
     Cpu,
     Ellipsis,
@@ -944,6 +945,8 @@
   const canSendScreenInput = $derived(activeCapabilities.screenInput);
   let desktopWindowsLoading = $state(false);
   let desktopWindowDevice = $state('');
+  let showWindowsDialog = $state(false);
+  let expandKaggleOnOpen = $state(false);
 
   async function readDesktopWindows() {
     const device = selectedDevice?.device_id;
@@ -966,10 +969,10 @@
     }
   }
 
-  async function focusDesktopWindow(event) {
+  async function focusDesktopWindow(target = null) {
     const device = selectedDevice?.device_id;
-    const target = desktopWindows.find(item => item.window_id === event.currentTarget.value);
-    if (!device || desktopWindowDevice !== device) return;
+    if (!device) return;
+    showWindowsDialog = false;
     if (!target) {
       capturedWindow = null;
       await captureScreenFrame();
@@ -2093,11 +2096,10 @@
         <div class="card ws-shell">
           <div class="ws-bar">
             <div class="ws-bar-left">
-              <button class="btn btn-sm" onclick={() => switchTab('fleet', true)}>
-                ← Machines
+              <button class="icon-btn" onclick={() => switchTab('fleet', true)} aria-label="Back to machines" title="Back to machines">
+                <ArrowLeft size={16} aria-hidden="true" />
               </button>
               <div style="display:flex;align-items:center;gap:8px">
-                <span class={selectedMachine.online ? 'dot-live' : 'dot-off'}></span>
                 <select
                   class="select toolbar-select"
                   value={selectedDevice.device_id}
@@ -2108,8 +2110,21 @@
                     <option value={machine.device_id}>{machine.name}{machine.online ? '' : ' (offline)'}</option>
                   {/each}
                 </select>
-                <span class="mode-chip" class:emerald={selectedDevice.mode === 'workspace'} class:amber={selectedDevice.mode === 'full'}>
-                  {modeLabel(selectedDevice.mode)}
+                <span class={selectedMachine.online ? 'dot-live' : 'dot-off'} title={selectedMachine.online ? 'Online' : 'Offline'}></span>
+                <span
+                  class="mode-icon-chip"
+                  class:emerald={selectedDevice.mode === 'workspace'}
+                  class:amber={selectedDevice.mode === 'full'}
+                  title={`Access Mode: ${modeLabel(selectedDevice.mode)}`}
+                  aria-label={`Access Mode: ${modeLabel(selectedDevice.mode)}`}
+                >
+                  {#if selectedDevice.mode === 'readonly'}
+                    <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg>
+                  {:else if selectedDevice.mode === 'full'}
+                    <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg>
+                  {:else}
+                    <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg>
+                  {/if}
                 </span>
               </div>
             </div>
@@ -3111,6 +3126,7 @@
           token={sessionToken}
           onSubmitted={() => switchTab('jobs')}
           onOpenConnections={() => {
+            expandKaggleOnOpen = true;
             switchTab('account');
             accountTab = 'connections';
           }}
@@ -3129,7 +3145,7 @@
 
           {#if accountTab === 'connections'}
             <GitHubConnections token={sessionToken} />
-            <KaggleConnections token={sessionToken} />
+            <KaggleConnections token={sessionToken} initialExpanded={expandKaggleOnOpen} />
           {:else if accountTab === 'profile'}
             <div class="card">
               <div class="card-head">

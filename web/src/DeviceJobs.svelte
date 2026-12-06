@@ -184,7 +184,19 @@
   label { display: grid; gap: 5px; color: var(--text-secondary); font-size: 13px; }
   .job-create-main label, .job-advanced label { min-width: 130px; }
   .job-create-main :is(select, button), .job-advanced .input { height: 38px; min-height: 38px; box-sizing: border-box; }
-  .job-start-btn { width: 38px; flex: none; }
+  .job-start-btn {
+    width: 38px;
+    flex: none;
+    background: var(--primary);
+    border-color: var(--primary);
+    color: var(--primary-text);
+  }
+  .job-start-btn:hover:not(:disabled) {
+    background: var(--primary);
+    border-color: var(--primary);
+    color: var(--primary-text);
+    opacity: 0.9;
+  }
   .job-advanced summary { cursor: pointer; width: fit-content; color: var(--text-secondary); font-size: 13px; }
   .job-advanced > div { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 10px; }
   .job-create p, .device-job-history > p { margin: 0; color: var(--text-secondary); }

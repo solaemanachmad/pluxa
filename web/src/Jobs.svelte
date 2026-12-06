@@ -6,6 +6,7 @@
     ArrowLeft,
     Ban,
     CheckCircle2,
+    ChevronDown,
     Clock,
     File,
     ListChecks,
@@ -29,6 +30,7 @@
   let runEvents = $state({});
   let loadingDetail = $state('');
   let openJobKey = $state('');
+  let expandedMobileKey = $state('');
 
   const STATUS_META = {
     queued: { label: 'Queued', attention: false },
@@ -566,18 +568,34 @@
           <tbody>
             {#each visibleItems as item (item.key)}
               {@const meta = statusMeta(item.status)}
-              <tr>
+              <tr class:mobile-expanded={expandedMobileKey === item.key}>
                 <td>
-                  <button type="button" class="job-title-btn" onclick={() => openDetail(item)}>
-                    {item.title}
-                  </button>
+                  <div class="job-mobile-head">
+                    <button type="button" class="job-title-btn" onclick={() => openDetail(item)}>
+                      {item.title}
+                    </button>
+                    <div class="job-mobile-right">
+                      <span class="job-status job-status-compact job-status-{item.status}" class:job-status-attention={meta.attention}>
+                        <span class="job-status-label">{meta.label}</span>
+                      </span>
+                      <button
+                        type="button"
+                        class="icon-btn job-mobile-expand"
+                        aria-expanded={expandedMobileKey === item.key}
+                        aria-label={expandedMobileKey === item.key ? 'Hide job details' : 'Show job details'}
+                        onclick={() => (expandedMobileKey = expandedMobileKey === item.key ? '' : item.key)}
+                      >
+                        <ChevronDown size={15} aria-hidden="true" />
+                      </button>
+                    </div>
+                  </div>
                   <span class="job-mobile-meta">{item.provider} · {item.targetLabel}</span>
                 </td>
                 <td class="job-target-cell">
                   <span>{item.targetLabel}</span>
                   <span class="job-provider">{item.provider}</span>
                 </td>
-                <td>
+                <td class="job-status-cell">
                   <span class="job-status job-status-{item.status}" class:job-status-attention={meta.attention}>
                     {#if item.status === 'completed'}
                       <CheckCircle2 size={14} strokeWidth={2.2} aria-hidden="true" />
@@ -600,7 +618,7 @@
                     {/if}
                   </span>
                 </td>
-                <td>
+                <td class="job-time-cell">
                   <time datetime={item.created_at}>
                     {new Date(item.created_at).toLocaleString()}
                   </time>
@@ -855,6 +873,8 @@
   @media (prefers-reduced-motion: reduce) {
     :global(.spin) { animation: none; }
   }
+  .job-mobile-head { display: contents; }
+  .job-mobile-right { display: none; }
   @media (max-width: 720px) {
     .jobs-toolbar {
       padding: 14px 16px;
@@ -879,14 +899,50 @@
     }
     .jobs-table tr {
       border-top: 1px solid var(--border);
-      padding: 12px 16px;
+      padding: 10px 16px;
     }
     .jobs-table td {
       border-top: 0;
       padding: 4px 0;
     }
-    .job-target-cell { display: none; }
-    .job-mobile-meta { display: block; }
+    .job-mobile-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+    .job-mobile-right {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      flex: none;
+    }
+    .job-mobile-expand {
+      width: 32px;
+      height: 32px;
+      transition: transform 0.15s ease;
+    }
+    tr.mobile-expanded .job-mobile-expand {
+      transform: rotate(180deg);
+    }
+    .job-target-cell,
+    .job-status-cell,
+    .job-time-cell,
+    .job-actions-cell,
+    .job-mobile-meta {
+      display: none;
+    }
+    tr.mobile-expanded .job-mobile-meta,
+    tr.mobile-expanded .job-status-cell,
+    tr.mobile-expanded .job-time-cell,
+    tr.mobile-expanded .job-actions-cell {
+      display: block;
+    }
+    tr.mobile-expanded .job-actions-cell {
+      display: flex;
+      gap: 8px;
+      padding-top: 6px;
+    }
   }
   .inspection-result { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 130px), 1fr)); gap: 12px; margin: 0; }
   .inspection-result dt { color: var(--text-secondary); font-size: 12px; }

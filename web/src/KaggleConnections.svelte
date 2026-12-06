@@ -3,12 +3,16 @@
   import { onMount } from 'svelte';
   import { BookOpen, Check, ChevronDown, ChevronRight, Cpu, Ellipsis, ExternalLink, Pencil, Play, Plus, RefreshCw, ShieldCheck, Trash2 } from '@lucide/svelte';
 
-  let { token } = $props();
+  let { token, initialExpanded = false } = $props();
   let available = $state(false);
   let connections = $state([]);
   let loading = $state(true);
   let expanded = $state(false);
   let openConnMenu = $state('');
+
+  $effect(() => {
+    if (initialExpanded) expanded = true;
+  });
   let adding = $state(false);
   let editingId = $state('');
   let busy = $state(false);
