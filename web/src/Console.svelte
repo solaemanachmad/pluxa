@@ -15,12 +15,16 @@
   import PluxaLogo from './PluxaLogo.svelte';
   import Dialog from './Dialog.svelte';
   import {
+    AppWindow,
     Check,
     Cpu,
     Ellipsis,
     FolderOpen,
     History,
+    Keyboard,
+    Mouse,
     Package,
+    Smartphone,
     Terminal,
     Search,
     SlidersHorizontal,
@@ -2403,11 +2407,29 @@
                   </button>
                 </div>
                 <div class="screen-control-group" role="group" aria-label="View controls">
-                  {#if screenFocusMode}
-                    <button class="btn btn-sm" type="button" onclick={() => (screenFocusMode = false)}>
-                      <Minimize size={15} aria-hidden="true" /> Exit focus
-                    </button>
+                  {#if activeCapabilities.windows}
+                    {#if desktopWindowDevice === selectedDevice.device_id && desktopWindows.length}
+                      <select class="select screen-win-select" aria-label="Focus desktop window" onchange={focusDesktopWindow}>
+                        <option value="">Entire screen</option>
+                        {#each desktopWindows as window (window.window_id)}
+                          <option value={window.window_id}>{window.title}</option>
+                        {/each}
+                      </select>
+                    {:else}
+                      <button class="btn btn-sm" type="button" onclick={readDesktopWindows} disabled={desktopWindowsLoading} title="List open windows">
+                        <AppWindow size={14} aria-hidden="true" />
+                        <span>{desktopWindowsLoading ? 'Loading…' : 'Windows'}</span>
+                      </button>
+                    {/if}
                   {/if}
+                  <button class="btn btn-sm" type="button" aria-pressed={screenFocusMode}
+                          onclick={() => (screenFocusMode = !screenFocusMode)}>
+                    {#if screenFocusMode}
+                      <Minimize size={15} aria-hidden="true" /> Exit focus
+                    {:else}
+                      <Maximize size={15} aria-hidden="true" /> Focus
+                    {/if}
+                  </button>
                   <button class="btn btn-sm" type="button" aria-expanded={showScreenSizing}
                           aria-haspopup="dialog" onclick={() => (showScreenSizing = true)}>
                     <SlidersHorizontal size={15} aria-hidden="true" /> Options
@@ -2424,65 +2446,49 @@
                 </div>
               </div>
 
-              <Dialog open={showScreenSizing} title="Screen options" maxWidth="860px"
+              <Dialog open={showScreenSizing} title="Screen options" maxWidth="520px"
                       onClose={() => (showScreenSizing = false)}>
                 <div class="screen-sizing">
-                <fieldset class="screen-option-group">
-                  <legend>Display</legend>
-                  <label class="screen-height-label">
-                    <span>Screen height</span>
-                    <input type="range" min="35" max="95" step="5" value={screenHeight ?? 80}
-                           oninput={(event) => (screenHeight = event.currentTarget.valueAsNumber)}
-                           aria-valuetext={(screenHeight ?? 80) + '% of viewport height'} />
-                  </label>
-                  <div class="screen-option-actions">
-                    <button class="btn btn-sm" type="button" aria-pressed={screenSizeMode === 'wide'}
-                            onclick={() => (screenSizeMode = screenSizeMode === 'fit' ? 'wide' : 'fit')}>Fill width</button>
-                    <button class="btn btn-sm" type="button" onclick={() => { screenHeight = null; screenSizeMode = 'fit'; }}>Reset</button>
-                  </div>
-                  {#if !screenFocusMode}
-                    <button class="btn btn-sm screen-option-start" type="button"
-                            onclick={() => { screenFocusMode = true; showScreenSizing = false; }}>
-                      <Maximize size={15} aria-hidden="true" /> Focus workspace
-                    </button>
-                  {/if}
-                </fieldset>
-
-                {#if canSendScreenInput}
-                  <fieldset class="screen-option-group">
-                    <legend>Input</legend>
-                    <select class="select" value={screenInputMode} aria-label="Input mode"
-                            onchange={(event) => setScreenInputMode(event.currentTarget.value)}>
-                      <option value="desktop">Mouse &amp; keyboard</option>
-                      <option value="touch">Touch + on-screen keys</option>
-                    </select>
-                    {#if screenInputMode === 'desktop'}
-                      <div class="screen-option-actions">
-                        {#if selectedDevice.os === 'windows'}
-                          <button class="btn btn-sm" type="button" onclick={() => sendScreenKey('win')} disabled={screenBusy}>Send Win key</button>
-                        {/if}
-                        <button class="btn btn-sm" type="button" onclick={() => sendScreenKey('alt+tab')} disabled={screenBusy}>Send Alt+Tab</button>
+                  {#if canSendScreenInput}
+                    <fieldset class="screen-option-group">
+                      <legend>Input</legend>
+                      <div class="mode-segment" role="radiogroup" aria-label="Input mode">
+                        <button type="button" class="mode-opt" class:active={screenInputMode === 'desktop'}
+                                onclick={() => setScreenInputMode('desktop')}>
+                          <Monitor size={14} aria-hidden="true" /> PC
+                        </button>
+                        <button type="button" class="mode-opt" class:active={screenInputMode === 'touch'}
+                                onclick={() => setScreenInputMode('touch')}>
+                          <Smartphone size={14} aria-hidden="true" /> Touch
+                        </button>
                       </div>
-                    {/if}
-                  </fieldset>
-                {/if}
+                      {#if screenInputMode === 'desktop'}
+                        <div class="screen-option-actions">
+                          {#if selectedDevice.os === 'windows'}
+                            <button class="btn btn-sm" type="button" onclick={() => sendScreenKey('win')} disabled={screenBusy}>Win</button>
+                          {/if}
+                          <button class="btn btn-sm" type="button" onclick={() => sendScreenKey('alt+tab')} disabled={screenBusy}>Alt+Tab</button>
+                        </div>
+                      {/if}
+                    </fieldset>
+                  {/if}
 
-                {#if activeCapabilities.windows}
                   <fieldset class="screen-option-group">
-                    <legend>Windows</legend>
-                    <button class="btn btn-sm screen-option-start" type="button" onclick={readDesktopWindows} disabled={desktopWindowsLoading}>
-                      {desktopWindowsLoading ? 'Loading windows…' : 'List windows'}
-                    </button>
-                    {#if desktopWindowDevice === selectedDevice.device_id && desktopWindows.length}
-                      <select class="select" aria-label="Focus desktop window" onchange={focusDesktopWindow}>
-                        <option value="">Entire screen</option>
-                        {#each desktopWindows as window (window.window_id)}
-                          <option value={window.window_id}>{window.title}</option>
-                        {/each}
-                      </select>
-                    {/if}
+                    <legend>Display</legend>
+                    <label class="screen-height-label">
+                      <span>Height ({screenHeight ?? 80}%)</span>
+                      <input type="range" min="35" max="95" step="5" value={screenHeight ?? 80}
+                             oninput={(event) => (screenHeight = event.currentTarget.valueAsNumber)}
+                             aria-valuetext={(screenHeight ?? 80) + '% of viewport height'} />
+                    </label>
+                    <div class="screen-option-actions">
+                      <button class="btn btn-sm" type="button" aria-pressed={screenSizeMode === 'wide'}
+                              onclick={() => (screenSizeMode = screenSizeMode === 'fit' ? 'wide' : 'fit')}>
+                        {screenSizeMode === 'wide' ? 'Fill width' : 'Fit screen'}
+                      </button>
+                      <button class="btn btn-sm" type="button" onclick={() => { screenHeight = null; screenSizeMode = 'fit'; }}>Reset</button>
+                    </div>
                   </fieldset>
-                {/if}
                 </div>
               </Dialog>
 
@@ -2526,8 +2532,12 @@
                 {#if !canSendScreenInput}
                   <div class="screen-hint">View-only screen capture</div>
                 {:else if screenInputMode === 'desktop'}
-                  <div class="screen-hint">
-                    <span>{screenFocused ? 'Keyboard active' : 'Click screen to focus'} · Left/Right/Double click · Scroll wheel</span>
+                  <div class="screen-hint screen-hint-icons" title="Click screen to focus keyboard · Left/Right/Double click · Scroll wheel">
+                    <span class="hint-pill"><Mouse size={13} aria-hidden="true" /> Mouse</span>
+                    <span class="hint-pill" class:active={screenFocused}>
+                      <Keyboard size={13} aria-hidden="true" />
+                      {screenFocused ? 'Keyboard active' : 'Click screen for keyboard'}
+                    </span>
                   </div>
                 {:else}
                   <div class="screen-controls">

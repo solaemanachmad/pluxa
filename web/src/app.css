@@ -3194,3 +3194,30 @@ textarea.textarea {
   padding: 20px;
 }
 
+.screen-hint-icons {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.hint-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 10px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--text-muted);
+  font-size: 12px;
+}
+.hint-pill.active {
+  border-color: var(--emerald);
+  color: var(--emerald);
+}
+.screen-win-select {
+  max-width: 190px;
+}
+
+
