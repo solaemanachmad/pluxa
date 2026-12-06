@@ -53,6 +53,7 @@
   } = $props();
 
   let activeTab = $state('fleet');
+  let integrationsTab = $state('accounts');
   let sidebarCollapsed = $state(false);
   let showConnectModal = $state(false);
   let openStatusId = $state('');
@@ -2676,10 +2677,36 @@
       {/if}
 
       <!-- 2.5 PLUGGABLE EXTENSIONS (CABUT-COLOK MCP MODULES) -->
+      <!-- 2.5 PLUGGABLE EXTENSIONS (CABUT-COLOK MCP MODULES) -->
       {#if activeTab === 'extensions'}
         <div class="integrations-page">
-          <GitHubConnections token={sessionToken} />
-          <KaggleConnections token={sessionToken} />
+          <div class="mode-segment" style="max-width:340px;grid-template-columns:repeat(2,1fr);margin-bottom:14px" role="tablist" aria-label="Integrations sections">
+            <button
+              type="button"
+              role="tab"
+              aria-selected={integrationsTab === 'accounts'}
+              class="mode-opt"
+              class:active={integrationsTab === 'accounts'}
+              onclick={() => (integrationsTab = 'accounts')}
+            >
+              Accounts
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={integrationsTab === 'mcp'}
+              class="mode-opt"
+              class:active={integrationsTab === 'mcp'}
+              onclick={() => (integrationsTab = 'mcp')}
+            >
+              MCP extensions
+            </button>
+          </div>
+
+          {#if integrationsTab === 'accounts'}
+            <GitHubConnections token={sessionToken} />
+            <KaggleConnections token={sessionToken} />
+          {:else}
           <div class="card">
             <div class="card-head extensions-toolbar">
               <div class="extensions-title">
@@ -2809,6 +2836,7 @@
               </div>
             {/if}
           </div>
+          {/if}
         </div>
       {/if}
 
