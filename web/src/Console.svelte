@@ -3343,13 +3343,13 @@
 </Dialog>
 
 <nav class="mobile-bar" aria-label="Console navigation">
-  <button class:active={activeTab === 'fleet'} aria-current={activeTab === 'fleet' ? 'page' : undefined} onclick={() => switchTab('fleet')}>
-    <Monitor size={18} strokeWidth={2} aria-hidden="true" />
-    <span>Machines</span>
+  <button class:active={activeTab === 'fleet'} aria-current={activeTab === 'fleet' ? 'page' : undefined}
+          aria-label="Machines" title="Machines" onclick={() => switchTab('fleet')}>
+    <Monitor size={22} strokeWidth={2} aria-hidden="true" />
   </button>
-  <button class:active={activeTab === 'compute'} aria-current={activeTab === 'compute' ? 'page' : undefined} onclick={() => switchTab('compute')}>
-    <Cpu size={18} strokeWidth={2} aria-hidden="true" />
-    <span>Compute</span>
+  <button class:active={activeTab === 'compute'} aria-current={activeTab === 'compute' ? 'page' : undefined}
+          aria-label="Compute" title="Compute" onclick={() => switchTab('compute')}>
+    <Cpu size={22} strokeWidth={2} aria-hidden="true" />
   </button>
   <button
     class="mobile-bar-center"
@@ -3359,14 +3359,14 @@
     title="Add machine"
     onclick={() => switchTab('enroll')}
   >
-    <Plus size={20} strokeWidth={2.2} aria-hidden="true" />
+    <Plus size={22} strokeWidth={2.2} aria-hidden="true" />
   </button>
-  <button class:active={activeTab === 'jobs'} aria-current={activeTab === 'jobs' ? 'page' : undefined} onclick={() => switchTab('jobs')}>
-    <ListChecks size={18} strokeWidth={2} aria-hidden="true" />
-    <span>Jobs</span>
+  <button class:active={activeTab === 'jobs'} aria-current={activeTab === 'jobs' ? 'page' : undefined}
+          aria-label="Jobs" title="Jobs" onclick={() => switchTab('jobs')}>
+    <ListChecks size={22} strokeWidth={2} aria-hidden="true" />
   </button>
-  <button class:active={activeTab === 'extensions'} aria-current={activeTab === 'extensions' ? 'page' : undefined} onclick={openIntegrations}>
-    <Plug size={18} strokeWidth={2} aria-hidden="true" />
-    <span>Integrations</span>
+  <button class:active={activeTab === 'extensions'} aria-current={activeTab === 'extensions' ? 'page' : undefined}
+          aria-label="Integrations" title="Integrations" onclick={openIntegrations}>
+    <Plug size={22} strokeWidth={2} aria-hidden="true" />
   </button>
 </nav>
