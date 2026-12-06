@@ -2,8 +2,9 @@
   import { notify } from './notifications.js';
   import { onMount } from 'svelte';
   import { ChevronDown, ChevronRight, Plus, Trash2 } from '@lucide/svelte';
+  import Dialog from './Dialog.svelte';
 
-  let { token } = $props();
+  let { token, embedded = false } = $props();
   let connections = $state([]);
   let loading = $state(true);
   let expanded = $state(false);
@@ -69,7 +70,7 @@
   onMount(load);
 </script>
 
-<section class="card gh-connections" aria-labelledby="gh-heading">
+<section class={embedded ? 'gh-connections embedded-conn' : 'card gh-connections'} aria-labelledby="gh-heading">
   <div class="card-head">
     <button
       type="button"
@@ -90,20 +91,45 @@
     </button>
     <button
       type="button"
-      class="btn btn-sm"
-      class:btn-primary={!adding}
-      aria-expanded={adding}
+      class="btn btn-sm btn-primary"
       disabled={busy}
       onclick={() => {
-        expanded = true;
-        adding = !adding;
-        if (!adding) pat = '';
+        label = '';
+        pat = '';
+        adding = true;
       }}
     >
-      {#if !adding}<Plus size={15} aria-hidden="true" />{/if}
-      {adding ? 'Close form' : 'Add account'}
+      <Plus size={15} aria-hidden="true" />
+      Add account
     </button>
   </div>
+
+  <Dialog open={adding} title="Add GitHub account" maxWidth="440px" onClose={() => { if (!busy) { adding = false; pat = ''; } }}>
+    <form class="gh-form modal-form" onsubmit={save}>
+      <label>
+        Connection name
+        <input class="input" bind:value={label} placeholder="Personal / Work" maxlength="64" required />
+      </label>
+      <label>
+        Personal Access Token
+        <input
+          class="input"
+          type="password"
+          bind:value={pat}
+          placeholder="github_pat_... or ghp_..."
+          maxlength="512"
+          autocomplete="off"
+          required
+        />
+      </label>
+      <div class="dialog-actions">
+        <button type="button" class="btn btn-sm" disabled={busy} onclick={() => { adding = false; pat = ''; }}>Cancel</button>
+        <button type="submit" class="btn btn-sm btn-primary" disabled={busy}>
+          {busy ? 'Verifying…' : 'Verify & save'}
+        </button>
+      </div>
+    </form>
+  </Dialog>
 
   {#if expanded}
   <div class="card-body">
@@ -111,33 +137,9 @@
       Connect GitHub so Pluxa can list your private repositories and resolve exact commit SHAs for Kaggle runs.
     </p>
 
-    {#if adding}
-      <form class="gh-form" onsubmit={save}>
-        <label>
-          Connection name
-          <input class="input" bind:value={label} placeholder="Personal / Work" maxlength="64" required />
-        </label>
-        <label>
-          Personal Access Token
-          <input
-            class="input"
-            type="password"
-            bind:value={pat}
-            placeholder="github_pat_... or ghp_..."
-            maxlength="512"
-            autocomplete="off"
-            required
-          />
-        </label>
-        <button type="submit" class="btn btn-primary" disabled={busy}>
-          {busy ? 'Verifying…' : 'Verify & save'}
-        </button>
-      </form>
-    {/if}
-
     {#if loading}
       <p role="status">Loading GitHub accounts…</p>
-    {:else if connections.length === 0 && !adding}
+    {:else if connections.length === 0}
       <p>No GitHub accounts connected.</p>
     {:else if connections.length > 0}
       <ul>

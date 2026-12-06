@@ -242,9 +242,9 @@
   onMount(loadAll);
 </script>
 
-<div class="compute-shell">
+<section class="card compute-shell" aria-label="Compute workspace">
   <!-- Extensible Provider & View Navigation -->
-  <div class="compute-bar">
+  <div class="card-head compute-bar">
     <div class="compute-providers" role="tablist" aria-label="Compute providers">
       <button
         type="button"
@@ -261,57 +261,51 @@
       </button>
     </div>
 
-    {#if kaggleConns.length > 0}
-      <div class="mode-segment compute-subtabs" role="tablist" aria-label="Kaggle workspace views">
-        <button
-          type="button"
-          role="tab"
-          aria-selected={subTab === 'run'}
-          class="mode-opt"
-          class:active={subTab === 'run'}
-          onclick={() => (subTab = 'run')}
-        >
-          <Layers size={13} aria-hidden="true" />
-          <span>Run</span>
-        </button>
-        <button
-          type="button"
-          role="tab"
-          aria-selected={subTab === 'notebooks'}
-          class="mode-opt"
-          class:active={subTab === 'notebooks'}
-          onclick={() => (subTab = 'notebooks')}
-        >
-          <BookOpen size={13} aria-hidden="true" />
-          <span>Notebooks</span>
-        </button>
-      </div>
-    {/if}
+    <div class="compute-bar-right">
+      {#if kaggleConns.length > 0}
+        <div class="mode-segment compute-subtabs" role="tablist" aria-label="Kaggle workspace views">
+          <button
+            type="button"
+            role="tab"
+            aria-selected={subTab === 'run'}
+            class="mode-opt"
+            class:active={subTab === 'run'}
+            onclick={() => (subTab = 'run')}
+          >
+            <Layers size={13} aria-hidden="true" />
+            <span>Run</span>
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={subTab === 'notebooks'}
+            class="mode-opt"
+            class:active={subTab === 'notebooks'}
+            onclick={() => (subTab = 'notebooks')}
+          >
+            <BookOpen size={13} aria-hidden="true" />
+            <span>Notebooks</span>
+          </button>
+        </div>
+        <button type="button" class="btn btn-sm" onclick={onOpenConnections}>Manage accounts</button>
+      {/if}
+    </div>
   </div>
 
   {#if loading}
-    <section class="card">
-      <div class="empty-state"><strong>Loading compute workspace…</strong></div>
-    </section>
+    <div class="empty-state"><strong>Loading compute workspace…</strong></div>
   {:else if kaggleConns.length === 0}
-    <section class="card">
-      <div class="empty-state">
-        <Cpu size={28} strokeWidth={1.6} color="var(--text-muted)" aria-hidden="true" />
-        <strong>No compute accounts connected</strong>
-        <span>Connect a Kaggle account in Integrations or Account → Connections to launch runs.</span>
-        <button type="button" class="btn btn-sm btn-primary" onclick={onOpenConnections}>
-          Connect account
-        </button>
-      </div>
-    </section>
+    <div class="empty-state">
+      <Cpu size={28} strokeWidth={1.6} color="var(--text-muted)" aria-hidden="true" />
+      <strong>No compute accounts connected</strong>
+      <span>Connect a Kaggle account in Integrations or Account → Connections to launch runs.</span>
+      <button type="button" class="btn btn-sm btn-primary" onclick={onOpenConnections}>
+        Connect account
+      </button>
+    </div>
   {:else if subTab === 'run'}
-    <section class="card" aria-labelledby="compute-run-heading">
-      <div class="card-head">
-        <h2 id="compute-run-heading"><Layers size={16} aria-hidden="true" /> Launch Kaggle Run</h2>
-        <button type="button" class="btn btn-sm" onclick={onOpenConnections}>Manage accounts</button>
-      </div>
-      <div class="card-body">
-        <form class="compute-form" onsubmit={launchRuns}>
+    <div class="card-body">
+      <form class="compute-form" onsubmit={launchRuns}>
           <div class="compute-section">
             <div class="compute-section-head">
               <h3><GitBranch size={14} aria-hidden="true" /> 1. Source Code (GitHub)</h3>
@@ -466,27 +460,22 @@
             </button>
           </div>
         </form>
-      </div>
-    </section>
+    </div>
   {:else}
-    <section class="card" aria-labelledby="compute-nb-heading">
-      <div class="card-head">
-        <h2 id="compute-nb-heading"><BookOpen size={16} aria-hidden="true" /> Kaggle Notebooks</h2>
-        <select
-          class="select"
-          bind:value={browseConnId}
-          onchange={() => fetchNotebooks(browseConnId, 1)}
-          aria-label="Browse account"
-        >
-          {#each kaggleConns as conn (conn.id)}
-            <option value={conn.id}>
-              {conn.kaggle_username ? `@${conn.kaggle_username}` : conn.label}
-            </option>
-          {/each}
-        </select>
-      </div>
-      <div class="card-body">
+    <div class="card-body">
         <div class="compute-browser-tools">
+          <select
+            class="select"
+            bind:value={browseConnId}
+            onchange={() => fetchNotebooks(browseConnId, 1)}
+            aria-label="Browse account"
+          >
+            {#each kaggleConns as conn (conn.id)}
+              <option value={conn.id}>
+                {conn.kaggle_username ? `@${conn.kaggle_username}` : conn.label}
+              </option>
+            {/each}
+          </select>
           <input class="input" type="search" bind:value={nbSearch} placeholder="Search owned notebooks…" />
           <button type="button" class="btn btn-sm" onclick={() => fetchNotebooks(browseConnId, 1)} disabled={nbLoading}>
             <RefreshCw size={13} aria-hidden="true" /> Refresh
@@ -540,10 +529,9 @@
             {/if}
           </div>
         {/if}
-      </div>
-    </section>
+    </div>
   {/if}
-</div>
+</section>
 
 <style>
   .compute-shell {
@@ -556,7 +544,13 @@
     display: flex;
     align-items: center;
     justify-content: space-between;
-    gap: 12px;
+    gap: 10px 12px;
+    flex-wrap: wrap;
+  }
+  .compute-bar-right {
+    display: flex;
+    align-items: center;
+    gap: 8px;
     flex-wrap: wrap;
   }
   .compute-providers {

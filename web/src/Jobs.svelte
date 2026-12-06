@@ -16,6 +16,7 @@
     XCircle,
   } from '@lucide/svelte';
   import Artifacts from './Artifacts.svelte';
+  import Dialog from './Dialog.svelte';
 
   let { token, machines = [] } = $props();
 
@@ -255,67 +256,66 @@
   });
 </script>
 
-{#if selectedItem}
-  {@const meta = statusMeta(selectedItem.status)}
-  <section class="card jobs-detail-card" aria-labelledby="job-detail-heading">
-    <div class="jobs-detail-head">
-      <button type="button" class="btn btn-sm" onclick={closeDetail}>
-        <ArrowLeft size={15} strokeWidth={2} aria-hidden="true" />
-        Back to Jobs
-      </button>
-      <div class="jobs-detail-actions">
-        {#if ['queued', 'retrying', 'dispatching', 'running'].includes(selectedItem.status)}
+<Dialog
+  open={!!selectedItem}
+  title={selectedItem ? selectedItem.title : 'Job details'}
+  maxWidth="680px"
+  onClose={closeDetail}
+>
+  {#if selectedItem}
+    {@const meta = statusMeta(selectedItem.status)}
+    <div class="jobs-detail-card">
+      <div class="jobs-detail-head">
+        <div class="jobs-detail-kicker">{selectedItem.provider} · {selectedItem.targetLabel}</div>
+        <div class="jobs-detail-actions">
+          {#if ['queued', 'retrying', 'dispatching', 'running'].includes(selectedItem.status)}
+            <button
+              type="button"
+              class="btn btn-sm"
+              onclick={() => cancel(selectedItem)}
+              disabled={cancelling !== ''}
+            >
+              Cancel
+            </button>
+          {/if}
           <button
             type="button"
-            class="btn btn-sm"
-            onclick={() => cancel(selectedItem)}
-            disabled={cancelling !== ''}
+            class="icon-btn"
+            onclick={() => {
+              load();
+              if (selectedItem.kind === 'run') fetchRunEvents(selectedItem.id);
+            }}
+            aria-label="Refresh job"
+            title="Refresh job"
           >
-            Cancel
+            <RefreshCw size={15} strokeWidth={2} aria-hidden="true" />
           </button>
-        {/if}
-        <button
-          type="button"
-          class="icon-btn"
-          onclick={() => {
-            load();
-            if (selectedItem.kind === 'run') fetchRunEvents(selectedItem.id);
-          }}
-          aria-label="Refresh job"
-          title="Refresh job"
-        >
-          <RefreshCw size={15} strokeWidth={2} aria-hidden="true" />
-        </button>
+        </div>
       </div>
-    </div>
 
-    <div class="jobs-detail-summary">
-      <div>
-        <div class="jobs-detail-kicker">{selectedItem.provider} · {selectedItem.targetLabel}</div>
-        <h2 id="job-detail-heading" class="jobs-detail-title">{selectedItem.title}</h2>
+      <div class="jobs-detail-summary">
+        <span class="job-status job-status-{selectedItem.status}" class:job-status-attention={meta.attention}>
+          {#if selectedItem.status === 'completed'}
+            <CheckCircle2 size={15} strokeWidth={2.2} aria-hidden="true" />
+          {:else if selectedItem.status === 'failed'}
+            <XCircle size={15} strokeWidth={2.2} aria-hidden="true" />
+          {:else if ['unknown', 'interrupted', 'retrying'].includes(selectedItem.status)}
+            <AlertTriangle size={15} strokeWidth={2.2} aria-hidden="true" />
+          {:else if ['cancelled', 'cancelling'].includes(selectedItem.status)}
+            <Ban size={15} strokeWidth={2.2} aria-hidden="true" />
+          {:else if ['running', 'dispatching'].includes(selectedItem.status)}
+            <LoaderCircle size={15} strokeWidth={2.2} class="spin" aria-hidden="true" />
+          {:else}
+            <Clock size={15} strokeWidth={2.2} aria-hidden="true" />
+          {/if}
+          <span>{meta.label}</span>
+          {#if selectedItem.stage && selectedItem.stage !== selectedItem.status}
+            <span class="job-stage">
+              · {selectedItem.stage}{selectedItem.progress !== null ? ` (${selectedItem.progress}%)` : ''}
+            </span>
+          {/if}
+        </span>
       </div>
-      <span class="job-status job-status-{selectedItem.status}" class:job-status-attention={meta.attention}>
-        {#if selectedItem.status === 'completed'}
-          <CheckCircle2 size={15} strokeWidth={2.2} aria-hidden="true" />
-        {:else if selectedItem.status === 'failed'}
-          <XCircle size={15} strokeWidth={2.2} aria-hidden="true" />
-        {:else if ['unknown', 'interrupted', 'retrying'].includes(selectedItem.status)}
-          <AlertTriangle size={15} strokeWidth={2.2} aria-hidden="true" />
-        {:else if ['cancelled', 'cancelling'].includes(selectedItem.status)}
-          <Ban size={15} strokeWidth={2.2} aria-hidden="true" />
-        {:else if ['running', 'dispatching'].includes(selectedItem.status)}
-          <LoaderCircle size={15} strokeWidth={2.2} class="spin" aria-hidden="true" />
-        {:else}
-          <Clock size={15} strokeWidth={2.2} aria-hidden="true" />
-        {/if}
-        <span>{meta.label}</span>
-        {#if selectedItem.stage && selectedItem.stage !== selectedItem.status}
-          <span class="job-stage">
-            · {selectedItem.stage}{selectedItem.progress !== null ? ` (${selectedItem.progress}%)` : ''}
-          </span>
-        {/if}
-      </span>
-    </div>
 
     <div class="jobs-detail-meta">
       <div>
@@ -423,8 +423,10 @@
         </p>
       {/if}
     </div>
-  </section>
-{:else}
+    </div>
+  {/if}
+</Dialog>
+
   <section class="card fleet-card" aria-labelledby="jobs-heading">
     <div class="jobs-toolbar">
       <div class="jobs-toolbar-top">
@@ -561,7 +563,6 @@
               <th>Job</th>
               <th>Target</th>
               <th>Status</th>
-              <th>Started</th>
               <th>Actions</th>
             </tr>
           </thead>
@@ -611,17 +612,7 @@
                       <Clock size={14} strokeWidth={2.2} aria-hidden="true" />
                     {/if}
                     <span class="job-status-label">{meta.label}</span>
-                    {#if item.stage && item.stage !== item.status}
-                      <span class="job-stage">
-                        · {item.stage}{item.progress !== null ? ` (${item.progress}%)` : ''}
-                      </span>
-                    {/if}
                   </span>
-                </td>
-                <td class="job-time-cell">
-                  <time datetime={item.created_at}>
-                    {new Date(item.created_at).toLocaleString()}
-                  </time>
                 </td>
                 <td class="job-actions-cell">
                   {#if ['queued', 'retrying', 'dispatching', 'running'].includes(item.status)}
@@ -650,7 +641,6 @@
       </div>
     {/if}
   </section>
-{/if}
 
 <style>
   .jobs-toolbar {

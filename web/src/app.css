@@ -3369,5 +3369,31 @@ textarea.textarea {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+.modal-form {
+  padding: 16px 20px 20px;
+  margin-bottom: 0;
+  max-width: 100%;
+}
+.modal-form .dialog-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  width: 100%;
+  margin-top: 4px;
+}
+.integrations-accounts-body {
+  display: grid;
+  gap: 14px;
+}
+.embedded-conn {
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--surface);
+  margin-bottom: 0;
+}
+.embedded-conn .card-head {
+  padding: 10px 16px;
+  min-height: 48px;
+}
 
 

@@ -2,8 +2,9 @@
   import { notify } from './notifications.js';
   import { onMount } from 'svelte';
   import { BookOpen, Check, ChevronDown, ChevronRight, Cpu, Ellipsis, ExternalLink, Pencil, Play, Plus, RefreshCw, ShieldCheck, Trash2 } from '@lucide/svelte';
+  import Dialog from './Dialog.svelte';
 
-  let { token, initialExpanded = false } = $props();
+  let { token, initialExpanded = false, embedded = false } = $props();
   let available = $state(false);
   let connections = $state([]);
   let loading = $state(true);
@@ -240,7 +241,7 @@
 
 <svelte:window onclick={() => (openConnMenu = '')} />
 
-<section class="card kaggle-connections" aria-labelledby="kaggle-heading">
+<section class={embedded ? 'kaggle-connections embedded-conn' : 'card kaggle-connections'} aria-labelledby="kaggle-heading">
   <div class="card-head">
     <button
       type="button"
@@ -260,31 +261,35 @@
       <span class="badge">{connections.length}</span>
     </button>
     {#if available}
-      <button type="button" class="btn btn-sm" class:btn-primary={!adding} aria-expanded={adding}
-              disabled={busy} onclick={() => { expanded = true; if (adding) { adding = false; credential = ''; } else { openForm(); } }}>
-        {#if !adding}<Plus size={15} aria-hidden="true" />{/if}
-        {adding ? 'Close form' : 'Add account'}
+      <button type="button" class="btn btn-sm btn-primary"
+              disabled={busy} onclick={() => openForm()}>
+        <Plus size={15} aria-hidden="true" />
+        Add account
       </button>
     {/if}
   </div>
+
+  <Dialog open={adding} title={editingId ? 'Edit Kaggle account' : 'Add Kaggle account'} maxWidth="460px" onClose={() => { if (!busy) { adding = false; credential = ''; } }}>
+    <form class="connection-form modal-form" onsubmit={save}>
+      <label>Connection name <input class="input" bind:value={label} maxlength="64" required /></label>
+      <label>Default notebook (optional) <input class="input" bind:value={notebook} placeholder="Kaggle notebook URL or owner/slug" maxlength="512" /></label>
+      <label>API token <input class="input" type="password" bind:value={credential}
+                              maxlength="512" autocomplete="off" aria-describedby="kaggle-token-help" required={!editingId} /></label>
+      <p id="kaggle-token-help">{editingId ? 'Leave the field blank to keep the saved token. Kaggle MCP uses KGAT API tokens.' : 'Paste a Kaggle API token (KGAT_...). It is used with the official Kaggle MCP server.'}</p>
+      <a href="https://www.kaggle.com/settings/api" target="_blank" rel="noreferrer">Open Kaggle API settings</a>
+      <div class="dialog-actions">
+        <button type="button" class="btn btn-sm" disabled={busy} onclick={() => { adding = false; credential = ''; }}>Cancel</button>
+        <button type="submit" class="btn btn-sm btn-primary" disabled={busy}>{editingId ? 'Save changes' : 'Save connection'}</button>
+      </div>
+    </form>
+  </Dialog>
+
   {#if expanded}
   <div class="card-body">
     {#if loading}
       <p role="status">Loading accounts…</p>
     {:else if !available}
       <p>Kaggle connection tests are unavailable in this environment.</p>
-    {/if}
-    {#if adding}
-      <form class="connection-form" onsubmit={save}>
-        {#if editingId}<h3>Edit connection</h3>{/if}
-        <label>Connection name <input class="input" bind:value={label} maxlength="64" required /></label>
-        <label>Default notebook (optional) <input class="input" bind:value={notebook} placeholder="Kaggle notebook URL or owner/slug" maxlength="512" /></label>
-        <label>API token <input class="input" type="password" bind:value={credential}
-                                maxlength="512" autocomplete="off" aria-describedby="kaggle-token-help" required={!editingId} /></label>
-        <p id="kaggle-token-help">{editingId ? 'Leave the field blank to keep the saved token. Kaggle MCP uses KGAT API tokens.' : 'Paste a Kaggle API token (KGAT_...). It is used with the official Kaggle MCP server.'}</p>
-        <a href="https://www.kaggle.com/settings/api" target="_blank" rel="noreferrer">Open Kaggle API settings</a>
-        <button type="submit" class="btn btn-primary" disabled={busy}>{editingId ? 'Save changes' : 'Save connection'}</button>
-      </form>
     {/if}
     {#if connections.length}
       <ul>

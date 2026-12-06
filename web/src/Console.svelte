@@ -2807,41 +2807,34 @@
       <!-- 2.5 PLUGGABLE EXTENSIONS (CABUT-COLOK MCP MODULES) -->
       <!-- 2.5 PLUGGABLE EXTENSIONS (CABUT-COLOK MCP MODULES) -->
       {#if activeTab === 'extensions'}
-        <div class="integrations-page">
-          <div class="mode-segment" style="max-width:340px;grid-template-columns:repeat(2,1fr);margin-bottom:14px" role="tablist" aria-label="Integrations sections">
-            <button
-              type="button"
-              role="tab"
-              aria-selected={integrationsTab === 'accounts'}
-              class="mode-opt"
-              class:active={integrationsTab === 'accounts'}
-              onclick={() => (integrationsTab = 'accounts')}
-            >
-              Accounts
-            </button>
-            <button
-              type="button"
-              role="tab"
-              aria-selected={integrationsTab === 'mcp'}
-              class="mode-opt"
-              class:active={integrationsTab === 'mcp'}
-              onclick={() => (integrationsTab = 'mcp')}
-            >
-              MCP extensions
-            </button>
-          </div>
+        <section class="card integrations-page" aria-label="Integrations">
+          <div class="card-head extensions-toolbar">
+            <div class="mode-segment" style="max-width:300px;grid-template-columns:repeat(2,1fr)" role="tablist" aria-label="Integrations sections">
+              <button
+                type="button"
+                role="tab"
+                aria-selected={integrationsTab === 'accounts'}
+                class="mode-opt"
+                class:active={integrationsTab === 'accounts'}
+                onclick={() => (integrationsTab = 'accounts')}
+              >
+                Accounts
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={integrationsTab === 'mcp'}
+                class="mode-opt"
+                class:active={integrationsTab === 'mcp'}
+                onclick={() => (integrationsTab = 'mcp')}
+              >
+                MCP extensions
+              </button>
+            </div>
 
-          {#if integrationsTab === 'accounts'}
-            <GitHubConnections token={sessionToken} />
-            <KaggleConnections token={sessionToken} />
-          {:else}
-          <div class="card">
-            <div class="card-head extensions-toolbar">
-              <div class="extensions-title">
-                <h2>MCP extensions</h2>
-                <span class="badge">{extensions.filter(e => e.enabled).length} active</span>
-              </div>
+            {#if integrationsTab === 'mcp'}
               <div class="header-actions">
+                <span class="badge">{extensions.filter(e => e.enabled).length} active</span>
                 <button type="button" class="btn btn-sm" onclick={() => switchTab('console')}>Diagnostics</button>
                 <button type="button" class="icon-btn toolbar-refresh" onclick={fetchExtensions} disabled={extLoading} aria-label="Refresh extensions" title="Refresh extensions">
                   <RefreshCw size={16} aria-hidden="true" />
@@ -2854,8 +2847,15 @@
                   </button>
                 {/if}
               </div>
-            </div>
+            {/if}
+          </div>
 
+          {#if integrationsTab === 'accounts'}
+            <div class="card-body integrations-accounts-body">
+              <GitHubConnections token={sessionToken} embedded={true} />
+              <KaggleConnections token={sessionToken} embedded={true} />
+            </div>
+          {:else}
             <div class="extension-intro">
               <p>Connect an MCP server to expose its tools through Pluxa.</p>
             </div>
@@ -2960,9 +2960,8 @@
                 {/each}
               </div>
             {/if}
-          </div>
           {/if}
-        </div>
+        </section>
       {/if}
 
       <!-- 3. FOCUSED TOOL CONSOLE -->
