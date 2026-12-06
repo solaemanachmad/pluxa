@@ -96,9 +96,14 @@
           <option value="inspect">Standard</option><option value="deep">Deep</option>
         </select>
       </label>
-      <button class="btn btn-primary" type="submit" disabled={!online || submitting}>
-        <Play size={15} aria-hidden="true" />
-        {submitting ? 'Starting…' : 'Start inspection'}
+      <button
+        class="icon-btn btn-primary job-start-btn"
+        type="submit"
+        disabled={!online || submitting}
+        title={submitting ? 'Starting inspection…' : 'Start inspection'}
+        aria-label={submitting ? 'Starting inspection…' : 'Start inspection'}
+      >
+        <Play size={16} aria-hidden="true" />
       </button>
     </div>
     <details class="job-advanced">
@@ -178,7 +183,8 @@
   .job-create-main { display: flex; flex-wrap: wrap; align-items: end; gap: 10px; }
   label { display: grid; gap: 5px; color: var(--text-secondary); font-size: 13px; }
   .job-create-main label, .job-advanced label { min-width: 130px; }
-  .job-create-main :is(select, button), .job-advanced .input { min-height: 38px; }
+  .job-create-main :is(select, button), .job-advanced .input { height: 38px; min-height: 38px; box-sizing: border-box; }
+  .job-start-btn { width: 38px; flex: none; }
   .job-advanced summary { cursor: pointer; width: fit-content; color: var(--text-secondary); font-size: 13px; }
   .job-advanced > div { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 10px; }
   .job-create p, .device-job-history > p { margin: 0; color: var(--text-secondary); }
@@ -192,6 +198,7 @@
   .device-job-meta { display: flex; flex-wrap: wrap; gap: 5px 12px; margin-top: 5px; color: var(--text-secondary); font-size: 12px; }
   @media (max-width: 680px) {
     .job-create-main label { flex: 1 1 125px; min-width: 0; }
-    .job-create-main :is(select, button), .device-job-actions button { min-height: 44px; }
+    .job-create-main :is(select, button), .device-job-actions button { height: 44px; min-height: 44px; }
+    .job-start-btn { width: 44px; }
   }
 </style>

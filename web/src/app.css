@@ -3023,14 +3023,24 @@ html, body {
 
 /* Align compact toolbars without shrinking mobile touch targets. */
 .console-shell { --console-control-size: 36px; }
+.ws-bar-left > .btn-sm,
+.ws-bar-left .toolbar-select,
+.ws-bar-left .mode-chip,
 .cloud-bar :is(.cloud-search, .icon-btn, .files-upload),
 .ws-screen-wrap :is(.screen-toolbar, .screen-sizing) :is(.btn, .icon-btn, .select) {
   box-sizing: border-box;
   min-height: var(--console-control-size);
   height: var(--console-control-size);
 }
+.ws-bar-left > .btn-sm,
+.ws-bar-left .mode-chip {
+  display: inline-flex;
+  align-items: center;
+  padding-block: 0;
+}
 .cloud-bar .icon-btn, .ws-screen-wrap .screen-toolbar .icon-btn { width: var(--console-control-size); }
 .ws-screen-wrap .screen-toolbar { margin: 0; }
+.screen-win-wrap { display: inline-flex; align-items: center; gap: 6px; }
 .screen-control-group, .screen-option-actions {
   display: flex;
   flex-wrap: wrap;
@@ -3052,12 +3062,12 @@ html, body {
   align-content: start;
   min-width: 0;
   margin: 0;
-  padding: 8px 10px 10px;
+  padding: 10px 12px 12px;
   border: 1px solid var(--border);
   border-radius: 9px;
   background: var(--surface);
 }
-.screen-option-group legend { padding-inline: 5px; color: var(--text); font-size: 13px; font-weight: 650; }
+.screen-option-title { margin: 0 0 2px; color: var(--text); font-size: 13px; font-weight: 650; }
 .screen-option-group .select { width: 100%; min-width: 0; }
 .screen-option-start { justify-self: start; }
 .screen-height-label { display: grid; gap: 4px; color: var(--text-secondary); font-size: 13px; }

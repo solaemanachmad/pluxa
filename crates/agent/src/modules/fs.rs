@@ -59,6 +59,20 @@ impl Module for FsModule {
                 }),
                 annotations: None,
             },
+            ToolSpec {
+                name: "rename".to_string(),
+                description: "Rename or move a file or folder on the target machine (requires workspace or full mode).".to_string(),
+                input_schema: json!({
+                    "type": "object",
+                    "properties": {
+                        "device": { "type": "string", "description": "Target machine name or ID" },
+                        "path": { "type": "string", "description": "Existing file or folder path" },
+                        "new_path": { "type": "string", "description": "New file or folder path" }
+                    },
+                    "required": ["path", "new_path"]
+                }),
+                annotations: None,
+            },
         ]
     }
 
@@ -78,9 +92,28 @@ impl Module for FsModule {
         } else {
             path.clone()
         };
-        if matches!(tool, "write" | "fs_write") {
+        if matches!(tool, "write" | "fs_write" | "rename") {
             guard.ensure_write_allowed()?;
         }
+        let new_target = if tool == "rename" {
+            let raw_new = args
+                .get("new_path")
+                .and_then(Value::as_str)
+                .ok_or_else(|| anyhow!("Missing 'new_path' parameter"))?;
+            let resolved_new = guard.resolve_path(raw_new)?;
+            let rel_new = if workspace.is_some() {
+                let rel = resolved_new.strip_prefix(&guard.workspace)?;
+                if rel.as_os_str().is_empty() {
+                    return Err(anyhow!("Destination cannot be workspace root"));
+                }
+                rel.to_owned()
+            } else {
+                resolved_new.clone()
+            };
+            Some((resolved_new, rel_new))
+        } else {
+            None
+        };
         let tool = tool.to_owned();
         tokio::task::spawn_blocking(move || {
             match tool.as_str() {
@@ -173,6 +206,28 @@ impl Module for FsModule {
                         std::fs::write(&path, &content)?;
                     }
                     Ok(json!({ "path": path.display().to_string(), "bytes_written": content.len(), "encoding": encoding, "status": "saved" }))
+                }
+                "rename" => {
+                    let (new_path, new_relative) =
+                        new_target.ok_or_else(|| anyhow!("Missing 'new_path' parameter"))?;
+                    if let Some(dir) = &workspace {
+                        anyhow::ensure!(!dir.exists(&new_relative), "Destination already exists");
+                        if let Some(parent) = new_relative.parent().filter(|p| !p.as_os_str().is_empty()) {
+                            dir.create_dir_all(parent)?;
+                        }
+                        dir.rename(&relative, dir, &new_relative)?;
+                    } else {
+                        anyhow::ensure!(!new_path.exists(), "Destination already exists");
+                        if let Some(parent) = new_path.parent().filter(|p| !p.as_os_str().is_empty()) {
+                            std::fs::create_dir_all(parent)?;
+                        }
+                        std::fs::rename(&path, &new_path)?;
+                    }
+                    Ok(json!({
+                        "from": path.display().to_string(),
+                        "to": new_path.display().to_string(),
+                        "status": "renamed"
+                    }))
                 }
                 other => Err(anyhow!("Unsupported fs tool: {}", other)),
             }

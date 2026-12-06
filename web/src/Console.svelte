@@ -30,8 +30,6 @@
     SlidersHorizontal,
     Copy,
     Link,
-    Maximize,
-    Minimize,
     ListChecks,
     Maximize2,
     Minimize2,
@@ -41,6 +39,7 @@
     Plus,
     Plug,
     RefreshCw,
+    X,
   } from '@lucide/svelte';
 
   let {
@@ -1648,15 +1647,41 @@
 
   function copyDriveFile(entry, e) {
     if (e) e.stopPropagation();
-    if (!driveDevice || entry.type === 'dir') return;
+    if (!driveDevice) return;
     const devObj = devices.find(d => d.device_id === driveDevice);
     fileClipboard = {
       deviceId: driveDevice,
       deviceName: devObj?.name || driveDevice,
       path: driveAgentPath(driveEntryPath(entry.name)),
-      fileName: entry.name
+      fileName: entry.name,
+      type: entry.type || 'file'
     };
     notify(`Copied ${entry.name} — switch machine/folder and click Paste.`);
+  }
+
+  function joinClipboardPath(base, name) {
+    if (!base || base === '.') return name;
+    return base.endsWith('/') || base.endsWith('\\') ? `${base}${name}` : `${base}/${name}`;
+  }
+
+  async function collectFolderFiles(deviceId, sourceRoot, destRoot, out = []) {
+    const j = await callMcpTool('files', { device: deviceId, path: sourceRoot });
+    const item = j.result?.content?.[0];
+    if (j.error || j.result?.isError || !item) {
+      throw new Error(j.error?.message || item?.text || `Could not read folder ${sourceRoot}`);
+    }
+    const parsed = JSON.parse(item.text);
+    for (const entry of parsed.entries || []) {
+      const src = joinClipboardPath(sourceRoot, entry.name);
+      const dst = joinClipboardPath(destRoot, entry.name);
+      if (entry.type === 'dir') {
+        await collectFolderFiles(deviceId, src, dst, out);
+      } else {
+        out.push({ src, dst });
+        if (out.length > 200) throw new Error('Folder copy limit (200 files) exceeded.');
+      }
+    }
+    return out;
   }
 
   async function pasteDriveHere() {
@@ -1664,6 +1689,27 @@
     pasteBusy = true;
     try {
       const targetPath = driveAgentPath(driveEntryPath(fileClipboard.fileName));
+      if (fileClipboard.type === 'dir') {
+        const pairs = await collectFolderFiles(fileClipboard.deviceId, fileClipboard.path, targetPath);
+        if (!pairs.length) {
+          notify('Source folder has no files to copy.', 'info');
+          return;
+        }
+        for (const pair of pairs) {
+          const j = await callMcpTool('transfer', {
+            from: fileClipboard.deviceId,
+            source: pair.src,
+            to: driveDevice,
+            target: pair.dst
+          });
+          if (j.result?.isError) {
+            throw new Error(j.result.content?.[0]?.text || `Transfer failed for ${pair.src}`);
+          }
+        }
+        notify(`Transferred folder ${fileClipboard.fileName} (${pairs.length} files)`);
+        await loadDriveDir(drivePath || '.');
+        return;
+      }
       const j = await callMcpTool('transfer', {
         from: fileClipboard.deviceId,
         source: fileClipboard.path,
@@ -1676,8 +1722,38 @@
         notify(`Transferred ${fileClipboard.fileName}`);
         await loadDriveDir(drivePath || '.');
       }
+    } catch (error) {
+      notify(error.message || 'Transfer failed.', 'error');
     } finally {
       pasteBusy = false;
+    }
+  }
+
+  async function renameDriveEntry(entry, e) {
+    if (e) e.stopPropagation();
+    if (!driveDevice || selectedDevice?.mode === 'readonly') return;
+    const nextName = prompt(`Rename "${entry.name}" to:`, entry.name)?.trim();
+    if (!nextName || nextName === entry.name) return;
+    if (nextName.includes('/') || nextName.includes('\\')) {
+      notify('Name cannot contain / or \\.', 'error');
+      return;
+    }
+    try {
+      const oldPath = driveAgentPath(driveEntryPath(entry.name));
+      const newPath = driveAgentPath(driveEntryPath(nextName));
+      const j = await callMcpTool('rename', {
+        device: driveDevice,
+        path: oldPath,
+        new_path: newPath
+      });
+      if (j.error || j.result?.isError) {
+        notify(j.error?.message || j.result?.content?.[0]?.text || 'Rename failed.', 'error');
+      } else {
+        notify(`Renamed to ${nextName}`);
+        await loadDriveDir(drivePath || '.');
+      }
+    } catch (error) {
+      notify(error.message || 'Rename failed.', 'error');
     }
   }
 
@@ -2221,16 +2297,16 @@
                   <div class="cloud-card-name" title={entry.name}>{entry.name}</div>
                   <div class="cloud-card-foot">
                     <span class="mono">{entry.type === 'dir' ? 'Folder' : formatBytes(entry.size)}</span>
-                    {#if entry.type !== 'dir'}
-                      <div class="cloud-card-acts">
-                        <button class="file-copy-btn" onclick={(e) => copyDriveFile(entry, e)} aria-label="Copy file" title="Copy">
-                          <svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
-                        </button>
+                    <div class="cloud-card-acts">
+                      <button class="file-copy-btn" onclick={(e) => copyDriveFile(entry, e)} aria-label={entry.type === 'dir' ? 'Copy folder' : 'Copy file'} title="Copy">
+                        <svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
+                      </button>
+                      {#if entry.type !== 'dir'}
                         <button class="file-copy-btn" onclick={(e) => downloadDriveFile(entry, e)} title="Download">
                           <svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
                         </button>
-                      </div>
-                    {/if}
+                      {/if}
+                    </div>
                   </div>
                 </div>
               {/each}
@@ -2294,15 +2370,27 @@
                           >
                             Download
                           </button>
+                        {/if}
+                        <button
+                          type="button"
+                          role="menuitem"
+                          onclick={(e) => {
+                            openFileMenu = '';
+                            copyDriveFile(entry, e);
+                          }}
+                        >
+                          Copy
+                        </button>
+                        {#if selectedDevice.mode !== 'readonly'}
                           <button
                             type="button"
                             role="menuitem"
                             onclick={(e) => {
                               openFileMenu = '';
-                              copyDriveFile(entry, e);
+                              renameDriveEntry(entry, e);
                             }}
                           >
-                            Copy
+                            Rename
                           </button>
                         {/if}
                       </div>
@@ -2409,12 +2497,23 @@
                 <div class="screen-control-group" role="group" aria-label="View controls">
                   {#if activeCapabilities.windows}
                     {#if desktopWindowDevice === selectedDevice.device_id && desktopWindows.length}
-                      <select class="select screen-win-select" aria-label="Focus desktop window" onchange={focusDesktopWindow}>
-                        <option value="">Entire screen</option>
-                        {#each desktopWindows as window (window.window_id)}
-                          <option value={window.window_id}>{window.title}</option>
-                        {/each}
-                      </select>
+                      <div class="screen-win-wrap">
+                        <select class="select screen-win-select" aria-label="Focus desktop window" onchange={focusDesktopWindow}>
+                          <option value="">Entire screen</option>
+                          {#each desktopWindows as window (window.window_id)}
+                            <option value={window.window_id}>{window.title}</option>
+                          {/each}
+                        </select>
+                        <button
+                          class="icon-btn"
+                          type="button"
+                          aria-label="Close window list"
+                          title="Close window list"
+                          onclick={() => { desktopWindows = []; desktopWindowDevice = ''; }}
+                        >
+                          <X size={14} aria-hidden="true" />
+                        </button>
+                      </div>
                     {:else}
                       <button class="btn btn-sm" type="button" onclick={readDesktopWindows} disabled={desktopWindowsLoading} title="List open windows">
                         <AppWindow size={14} aria-hidden="true" />
@@ -2422,14 +2521,6 @@
                       </button>
                     {/if}
                   {/if}
-                  <button class="btn btn-sm" type="button" aria-pressed={screenFocusMode}
-                          onclick={() => (screenFocusMode = !screenFocusMode)}>
-                    {#if screenFocusMode}
-                      <Minimize size={15} aria-hidden="true" /> Exit focus
-                    {:else}
-                      <Maximize size={15} aria-hidden="true" /> Focus
-                    {/if}
-                  </button>
                   <button class="btn btn-sm" type="button" aria-expanded={showScreenSizing}
                           aria-haspopup="dialog" onclick={() => (showScreenSizing = true)}>
                     <SlidersHorizontal size={15} aria-hidden="true" /> Options
@@ -2450,8 +2541,8 @@
                       onClose={() => (showScreenSizing = false)}>
                 <div class="screen-sizing">
                   {#if canSendScreenInput}
-                    <fieldset class="screen-option-group">
-                      <legend>Input</legend>
+                    <section class="screen-option-group" aria-label="Input options">
+                      <h3 class="screen-option-title">Input</h3>
                       <div class="mode-segment" role="radiogroup" aria-label="Input mode">
                         <button type="button" class="mode-opt" class:active={screenInputMode === 'desktop'}
                                 onclick={() => setScreenInputMode('desktop')}>
@@ -2470,11 +2561,11 @@
                           <button class="btn btn-sm" type="button" onclick={() => sendScreenKey('alt+tab')} disabled={screenBusy}>Alt+Tab</button>
                         </div>
                       {/if}
-                    </fieldset>
+                    </section>
                   {/if}
 
-                  <fieldset class="screen-option-group">
-                    <legend>Display</legend>
+                  <section class="screen-option-group" aria-label="Display options">
+                    <h3 class="screen-option-title">Display</h3>
                     <label class="screen-height-label">
                       <span>Height ({screenHeight ?? 80}%)</span>
                       <input type="range" min="35" max="95" step="5" value={screenHeight ?? 80}
@@ -2488,7 +2579,7 @@
                       </button>
                       <button class="btn btn-sm" type="button" onclick={() => { screenHeight = null; screenSizeMode = 'fit'; }}>Reset</button>
                     </div>
-                  </fieldset>
+                  </section>
                 </div>
               </Dialog>
 

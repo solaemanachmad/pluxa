@@ -142,15 +142,15 @@ fn capture(args: &Value) -> Result<Value> {
         win.capture_image()
             .map_err(|e| anyhow!("Window capture failed: {e}"))?
     } else {
-        let monitors = Monitor::all().map_err(|e| anyhow!("No displays found: {e}"))?;
+        let monitors = Monitor::all().map_err(|e| anyhow!("No displays found ({e}). On macOS, grant Screen Recording permission in System Settings -> Privacy & Security -> Screen Recording."))?;
         let monitor = monitors
             .into_iter()
             .find(|m| m.is_primary().unwrap_or(false))
             .or_else(|| Monitor::all().ok()?.into_iter().next())
-            .ok_or_else(|| anyhow!("No primary display found"))?;
+            .ok_or_else(|| anyhow!("No primary display found. On macOS, grant Screen Recording permission in System Settings -> Privacy & Security -> Screen Recording."))?;
         monitor
             .capture_image()
-            .map_err(|e| anyhow!("Display capture failed: {e}"))?
+            .map_err(|e| anyhow!("Display capture failed ({e}). On macOS, grant Screen Recording permission in System Settings -> Privacy & Security -> Screen Recording."))?
     };
 
     let orig_w = raw.width();

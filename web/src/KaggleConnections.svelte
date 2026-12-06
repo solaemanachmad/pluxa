@@ -1,13 +1,14 @@
 <script>
   import { notify } from './notifications.js';
   import { onMount } from 'svelte';
-  import { BookOpen, Check, ChevronDown, ChevronRight, Cpu, ExternalLink, Pencil, Play, Plus, RefreshCw, ShieldCheck, Trash2 } from '@lucide/svelte';
+  import { BookOpen, Check, ChevronDown, ChevronRight, Cpu, Ellipsis, ExternalLink, Pencil, Play, Plus, RefreshCw, ShieldCheck, Trash2 } from '@lucide/svelte';
 
   let { token } = $props();
   let available = $state(false);
   let connections = $state([]);
   let loading = $state(true);
   let expanded = $state(false);
+  let openConnMenu = $state('');
   let adding = $state(false);
   let editingId = $state('');
   let busy = $state(false);
@@ -233,6 +234,8 @@
   onMount(load);
 </script>
 
+<svelte:window onclick={() => (openConnMenu = '')} />
+
 <section class="card kaggle-connections" aria-labelledby="kaggle-heading">
   <div class="card-head">
     <button
@@ -318,6 +321,43 @@
                       title="Disconnect" onclick={() => disconnect(connection)} disabled={busy}>
                 <Trash2 size={15} aria-hidden="true" />
               </button>
+            </div>
+            <div class="connection-menu-mobile row-menu-wrap">
+              <button
+                type="button"
+                class="icon-btn"
+                aria-haspopup="menu"
+                aria-expanded={openConnMenu === connection.id}
+                aria-label={'Actions for ' + connection.label}
+                title={'Actions for ' + connection.label}
+                onclick={(e) => {
+                  e.stopPropagation();
+                  openConnMenu = openConnMenu === connection.id ? '' : connection.id;
+                }}
+              >
+                <Ellipsis size={16} aria-hidden="true" />
+              </button>
+              {#if openConnMenu === connection.id}
+                <div class="row-menu" role="menu" aria-label={'Actions for ' + connection.label}>
+                  <button type="button" role="menuitem" disabled={busy} onclick={() => { openConnMenu = ''; verifyIdentity(connection.id); }}>
+                    Verify
+                  </button>
+                  <button type="button" role="menuitem" disabled={busy} onclick={() => { openConnMenu = ''; openNotebooks(connection); }}>
+                    Notebooks
+                  </button>
+                  <button type="button" role="menuitem" disabled={busy || !available} onclick={() => { openConnMenu = ''; openForm(connection); }}>
+                    Edit
+                  </button>
+                  {#if connection.notebook}
+                    <button type="button" role="menuitem" disabled={busy || !available} onclick={() => { openConnMenu = ''; test(connection.id); }}>
+                      Test
+                    </button>
+                  {/if}
+                  <button type="button" role="menuitem" class="danger-item" disabled={busy} onclick={() => { openConnMenu = ''; disconnect(connection); }}>
+                    Disconnect
+                  </button>
+                </div>
+              {/if}
             </div>
           </li>
         {/each}
@@ -474,5 +514,12 @@
   .kaggle-inspect-box { padding: 10px 12px; border: 1px solid var(--border); border-radius: 8px; display: grid; gap: 6px; }
   .kaggle-run-form { padding: 14px; border: 1px solid var(--border); border-radius: 10px; display: grid; gap: 10px; }
   .kaggle-run-foot { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 10px; }
+  .connection-menu-mobile { display: none; }
   @media (max-width: 720px) { .connection-actions :is(.btn, .icon-btn) { min-height: 44px; } }
+  @media (max-width: 680px) {
+    .connection-actions { display: none; }
+    .connection-menu-mobile { display: block; flex: none; }
+    .connection-menu-mobile > .icon-btn { width: 44px; height: 44px; }
+    .connection-menu-mobile .row-menu button { min-height: 44px; }
+  }
 </style>
