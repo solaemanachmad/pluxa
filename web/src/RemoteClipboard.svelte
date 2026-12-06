@@ -1,15 +1,14 @@
 <script>
+  import { notify } from './notifications.js';
   let { device, schema, callTool } = $props();
   const canRead = $derived(!schema?.required?.includes('text'));
   const canWrite = $derived(Boolean(schema?.properties?.text));
   let received = $state(null);
   let draft = $state('');
-  let notice = $state('');
   let busy = $state(false);
 
   async function access(write) {
     busy = true;
-    notice = '';
     received = null;
     try {
       const result = await callTool('clip', write ? { device, text: draft } : { device });
@@ -19,15 +18,15 @@
       }
       if (write) {
         draft = '';
-        notice = 'Remote clipboard updated.';
+        notify('Remote clipboard updated.');
       } else {
         received = JSON.parse(content).text;
         if (typeof received !== 'string') throw new Error('Unexpected clipboard response.');
-        notice = received ? 'Remote clipboard read.' : 'Remote clipboard is empty.';
+        notify(received ? 'Remote clipboard read.' : 'Remote clipboard is empty.');
       }
     } catch (error) {
       received = null;
-      notice = error.message;
+      notify(error.message, 'error');
     } finally {
       busy = false;
     }
@@ -52,6 +51,5 @@
       </label>
       <button class="btn btn-sm" disabled={busy} onclick={() => access(true)}>Replace clipboard</button>
     {/if}
-    {#if notice}<p role="status">{notice}</p>{/if}
   </div>
 </details>

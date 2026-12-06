@@ -1,4 +1,5 @@
 <script>
+  import { notify } from './notifications.js';
   import { onMount } from 'svelte';
   import {
     AlertTriangle,
@@ -146,7 +147,10 @@
         error = '';
       }
     } catch (exception) {
-      if (!signal?.aborted) error = exception.message;
+      if (!signal?.aborted && error !== exception.message) {
+        error = exception.message;
+        notify(error, 'error');
+      }
     } finally {
       if (!signal?.aborted) loading = false;
     }
@@ -203,7 +207,7 @@
       const result = await response.json();
       if (!response.ok) throw new Error(result.error || 'Could not cancel.');
     } catch (exception) {
-      error = exception.message;
+      notify(exception.message, 'error');
     } finally {
       await load();
       if (item.kind === 'run' && openJobKey === item.key) {
@@ -316,9 +320,6 @@
       </div>
     </div>
 
-    {#if error}
-      <p class="jobs-error" role="alert">{error}</p>
-    {/if}
 
     {#if selectedItem.kind === 'device' && selectedItem.status === 'completed'}
       <div class="jobs-detail-section">
@@ -494,9 +495,6 @@
       {/if}
     </div>
 
-    {#if error}
-      <p class="jobs-error" role="alert">{error}</p>
-    {/if}
 
     {#if loading}
       <div class="empty-state">
@@ -656,11 +654,6 @@
     display: none;
     gap: 8px;
     padding-top: 4px;
-  }
-  .jobs-error {
-    margin: 0 20px 12px;
-    color: var(--rose);
-    font-size: 0.9rem;
   }
   .jobs-wrap {
     overflow-x: auto;

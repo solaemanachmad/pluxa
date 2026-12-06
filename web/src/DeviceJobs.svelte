@@ -1,4 +1,5 @@
 <script>
+  import { notify } from './notifications.js';
   import { Play } from '@lucide/svelte';
   import Artifacts from './Artifacts.svelte';
 
@@ -22,9 +23,15 @@
       });
       if (!response.ok) throw new Error('Could not load device jobs.');
       const data = await response.json();
-      if (!signal?.aborted) jobs = data.jobs;
+      if (!signal?.aborted) {
+        jobs = data.jobs;
+        error = '';
+      }
     } catch (exception) {
-      if (!signal?.aborted) error = exception.message;
+      if (!signal?.aborted && error !== exception.message) {
+        error = exception.message;
+        notify(error, 'error');
+      }
     } finally {
       if (!signal?.aborted) loading = false;
     }
@@ -50,7 +57,7 @@
       requestKey = '';
       await load();
     } catch (exception) {
-      error = exception.message;
+      notify(exception.message, 'error');
     } finally {
       submitting = false;
     }
@@ -62,7 +69,7 @@
     try {
       await change(`/api/jobs/${encodeURIComponent(id)}/cancel`);
     } catch (exception) {
-      error = exception.message;
+      notify(exception.message, 'error');
     } finally {
       await load();
       cancelling = '';
@@ -115,7 +122,6 @@
 
   <div class="device-job-history">
     <h2>Inspection history</h2>
-    {#if error}<p role="alert">{error}</p>{/if}
     {#if loading}
       <p role="status">Loading jobs…</p>
     {:else if !jobs.some(job => job.device_id === device)}

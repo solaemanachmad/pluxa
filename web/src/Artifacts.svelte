@@ -1,4 +1,5 @@
 <script>
+  import { notify } from './notifications.js';
   let { token, jobId = null } = $props();
   const chunkSize = 1024 * 1024;
   const maxSize = 25 * chunkSize;
@@ -64,11 +65,12 @@
       }
       await api(`/${artifact.id}/finalize`, { method: 'POST' });
       await refresh();
-      notice = 'Upload verified.';
+      notify('Upload verified.');
     } catch (error) {
-      notice = error.message;
+      notify(error.message, 'error');
       await refresh().catch(() => {});
     } finally {
+      notice = '';
       busy = false;
     }
   }
@@ -79,9 +81,9 @@
     try {
       await api(`/${artifact.id}`, { method: 'DELETE' });
       await refresh();
-      notice = 'Incomplete upload discarded.';
+      notify('Incomplete upload discarded.');
     } catch (error) {
-      notice = error.message;
+      notify(error.message, 'error');
     } finally {
       busy = false;
     }
@@ -113,16 +115,17 @@
       link.download = artifact.name;
       link.click();
       setTimeout(() => URL.revokeObjectURL(url), 1000);
-      notice = 'Download verified.';
+      notify('Download verified.');
     } catch (error) {
-      notice = error.message;
+      notify(error.message, 'error');
     } finally {
+      notice = '';
       busy = false;
     }
   }
 
   $effect(() => {
-    refresh().catch(error => { notice = error.message; });
+    refresh().catch(error => { notify(error.message, 'error'); });
   });
 </script>
 
@@ -130,7 +133,7 @@
   <div class="card-body">
     <input type="file" bind:this={input} hidden onchange={upload} />
     <button class="btn btn-primary" onclick={() => input?.click()} disabled={busy}>Upload or resume file</button>
-    {#if notice}<p role="status">{notice}</p>{/if}
+    {#if busy && notice}<p role="status">{notice}</p>{/if}
     {#if artifacts.length === 0}
       <p>{jobId ? 'No artifacts attached to this job.' : 'No artifacts yet.'}</p>
     {:else}
