@@ -1,4 +1,5 @@
 <script>
+  import Notifications from './Notifications.svelte';
   import { onMount } from 'svelte';
   import Home from './Home.svelte';
   import Docs from './Docs.svelte';
@@ -167,3 +168,5 @@
     {navigate}
   />
 {/if}
+
+<Notifications />

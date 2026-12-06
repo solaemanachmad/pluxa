@@ -1,4 +1,5 @@
 <script>
+  import { notify } from './notifications.js';
   import ThemeToggle from './ThemeToggle.svelte';
   import PluxaLogo from './PluxaLogo.svelte';
 
@@ -17,21 +18,15 @@
   let emailOtp = $state('');
   let totpCode = $state('');
   let totpRequired = $state(false);
-  let error = $state('');
-  let notice = $state('');
   let loading = $state(false);
 
   $effect(() => {
     mode = initialMode;
-    error = '';
-    notice = '';
     totpRequired = false;
   });
 
   function switchMode(next) {
     mode = next;
-    error = '';
-    notice = '';
     if (next === 'login') navigate('/login');
     else if (next === 'register') navigate('/signup');
     else if (next === 'forgot') navigate('/forgot');
@@ -39,8 +34,6 @@
 
   async function submitForm(e) {
     e.preventDefault();
-    error = '';
-    notice = '';
 
     if (mode === 'verify') {
       loading = true;
@@ -54,10 +47,10 @@
         if (r.ok && j.ok && j.token) {
           await onAuthenticated(j.token);
         } else {
-          error = j.error || 'Invalid or expired code.';
+          notify(j.error || 'Invalid or expired code.', 'error');
         }
       } catch (err) {
-        error = `Network error: ${err.message}`;
+        notify(`Network error: ${err.message}`, 'error');
       } finally {
         loading = false;
       }
@@ -74,13 +67,13 @@
         });
         const j = await r.json();
         if (r.ok && j.ok) {
-          notice = j.message || 'Check your inbox for the 6-digit code.';
+          notify(j.message || 'Check your inbox for the 6-digit code.', 'info');
           mode = 'reset';
         } else {
-          error = j.error || 'Could not send reset code.';
+          notify(j.error || 'Could not send reset code.', 'error');
         }
       } catch (err) {
-        error = `Network error: ${err.message}`;
+        notify(`Network error: ${err.message}`, 'error');
       } finally {
         loading = false;
       }
@@ -97,16 +90,16 @@
         });
         const j = await r.json();
         if (r.ok && j.ok) {
-          notice = j.message || 'Password updated. You can now sign in.';
+          notify(j.message || 'Password updated. You can now sign in.');
           emailOtp = '';
           password = '';
           mode = 'login';
           navigate('/login');
         } else {
-          error = j.error || 'Password reset failed.';
+          notify(j.error || 'Password reset failed.', 'error');
         }
       } catch (err) {
-        error = `Network error: ${err.message}`;
+        notify(`Network error: ${err.message}`, 'error');
       } finally {
         loading = false;
       }
@@ -124,17 +117,17 @@
       const j = await r.json();
       if (j.verify_required) {
         mode = 'verify';
-        notice = j.message || j.error || 'Enter the 6-digit verification code sent to your email.';
+        notify(j.message || j.error || 'Enter the 6-digit verification code sent to your email.', 'info');
       } else if (j.totp_required && !j.ok) {
         totpRequired = true;
-        error = j.error || 'Enter the 6-digit code from your authenticator app.';
+        notify(j.error || 'Enter the 6-digit code from your authenticator app.', 'error');
       } else if (r.ok && j.ok && j.token) {
         await onAuthenticated(j.token);
       } else {
-        error = j.error || 'Authentication failed.';
+        notify(j.error || 'Authentication failed.', 'error');
       }
     } catch (err) {
-      error = `Network error: ${err.message}`;
+      notify(`Network error: ${err.message}`, 'error');
     } finally {
       loading = false;
     }
@@ -240,12 +233,6 @@
             </div>
           {/if}
 
-          {#if notice}
-            <p style="color:var(--emerald);font-size:12.5px;margin:0 0 12px">{notice}</p>
-          {/if}
-          {#if error}
-            <p style="color:var(--red);font-size:12.5px;margin:0 0 12px">{error}</p>
-          {/if}
 
           <button class="btn btn-primary" type="submit" style="width:100%;padding:10px" disabled={loading}>
             {#if loading}Please wait…

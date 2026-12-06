@@ -1,4 +1,5 @@
 <script>
+  import { notify } from './notifications.js';
   import ThemeToggle from './ThemeToggle.svelte';
   import AccountMenu from './AccountMenu.svelte';
   import KaggleConnections from './KaggleConnections.svelte';
@@ -67,7 +68,6 @@
   let newExtHealth = $state('');
   let newExtToken = $state('');
   let newExtAdminOnly = $state(true);
-  let extNotice = $state('');
   let editingExtTokenSlug = $state('');
   let extTokenDraft = $state('');
 
@@ -87,11 +87,9 @@
   let editingFile = $state(false);
   let editFileDraft = $state('');
   let saveFileBusy = $state(false);
-  let saveFileNotice = $state('');
   let explorerLoading = $state(false);
   let fileClipboard = $state(null);
   let pasteBusy = $state(false);
-  let pasteNotice = $state('');
   let quickCmd = $state('');
   let termLines = $state([]);
   let termHistory = $state([]);
@@ -113,7 +111,6 @@
   let compactFiles = $state(false);
   let openFileMenu = $state('');
   let driveSearch = $state('');
-  let driveNotice = $state('');
   let driveUploadBusy = $state(false);
   let driveUploadInput = $state(null);
   let driveOpenFile = $state(null);
@@ -146,7 +143,6 @@
   let enrollOs = $state('windows');
   let showEnrollOptions = $state(false);
   let pairCode = $state('');
-  let pairNotice = $state('');
   let pairPreview = $state(null);
   let pairConfirmed = $state(false);
   let pairBusy = $state(false);
@@ -178,16 +174,13 @@
   // Account tabs & state
   let accountTab = $state('profile');
   let editUsername = $state('');
-  let profileNotice = $state('');
   let currentPass = $state('');
   let nextPass = $state('');
-  let passNotice = $state('');
   let totpQr = $state('');
   let totpSecret = $state('');
   let totpVerifyCode = $state('');
   let totpDisablePass = $state('');
   let totpDisableCode = $state('');
-  let totpNotice = $state('');
 
   let copiedKey = $state('');
 
@@ -332,7 +325,6 @@
     newExtHealth = '';
     newExtToken = '';
     newExtAdminOnly = true;
-    extNotice = '';
     showAddExt = true;
   }
 
@@ -421,7 +413,6 @@
 
   async function addExtension(e) {
     e.preventDefault();
-    extNotice = '';
     const r = await fetch('/api/extensions', {
       method: 'POST',
       headers: { 'content-type': 'application/json', Authorization: `Bearer ${sessionToken}` },
@@ -443,10 +434,10 @@
       newExtToken = '';
       newExtAdminOnly = true;
       showAddExt = false;
-      extNotice = `Added extension "${j.slug}".`;
+      notify(`Added extension "${j.slug}".`);
       await fetchExtensions();
     } else {
-      extNotice = j.error || 'Failed to add extension.';
+      notify(j.error || 'Failed to add extension.', 'error');
     }
   }
 
@@ -735,7 +726,6 @@
       drivePath = '.';
       driveEntries = [];
       driveLoading = false;
-      driveNotice = '';
       driveOpenFile = null;
       driveEditing = false;
     }
@@ -804,7 +794,6 @@
     explorerFileContent = '';
     explorerFileBinary = false;
     editingFile = false;
-    saveFileNotice = '';
     try {
       const j = await callMcpTool('files', { device: selectedDevice.device_id, path });
       if (j.result?.content?.[0]) {
@@ -847,13 +836,11 @@
       path: entryFullPath(entry.name),
       fileName: entry.name
     };
-    pasteNotice = '';
   }
 
   async function pasteClipboardHere() {
     if (!selectedDevice || !fileClipboard || pasteBusy) return;
     pasteBusy = true;
-    pasteNotice = '';
     try {
       const targetPath = entryFullPath(fileClipboard.fileName);
       const j = await callMcpTool('transfer', {
@@ -863,13 +850,13 @@
         target: targetPath
       });
       if (j.result?.isError) {
-        pasteNotice = j.result.content?.[0]?.text || 'Transfer failed.';
+        notify(j.result.content?.[0]?.text || 'Transfer failed.', 'error');
       } else {
-        pasteNotice = `Pasted ${fileClipboard.fileName}`;
+        notify(`Pasted ${fileClipboard.fileName}`);
         await loadDirectory(explorerPath || '.');
       }
     } catch (err) {
-      pasteNotice = `Error: ${err.message}`;
+      notify(`Error: ${err.message}`, 'error');
     } finally {
       pasteBusy = false;
     }
@@ -883,7 +870,6 @@
     } else {
       explorerLoading = true;
       editingFile = false;
-      saveFileNotice = '';
       try {
         const j = await callMcpTool('read', { device: selectedDevice.device_id, path: nextPath });
         if (j.result?.content?.[0]) {
@@ -911,13 +897,11 @@
   function startEditFile() {
     editFileDraft = explorerFileContent;
     editingFile = true;
-    saveFileNotice = '';
   }
 
   async function saveEditedFile() {
     if (!selectedDevice || !explorerFilePath || saveFileBusy) return;
     saveFileBusy = true;
-    saveFileNotice = '';
     try {
       const j = await callMcpTool('write', {
         device: selectedDevice.device_id,
@@ -925,14 +909,14 @@
         content: editFileDraft
       });
       if (j.result?.isError) {
-        saveFileNotice = j.result.content?.[0]?.text || 'Failed to save file.';
+        notify(j.result.content?.[0]?.text || 'Failed to save file.', 'error');
       } else {
         explorerFileContent = editFileDraft;
         editingFile = false;
-        saveFileNotice = 'Saved';
+        notify('Saved');
       }
     } catch (err) {
-      saveFileNotice = `Error: ${err.message}`;
+      notify(`Error: ${err.message}`, 'error');
     } finally {
       saveFileBusy = false;
     }
@@ -949,7 +933,6 @@
   let capturedWindow = $state(null);
   const activeCapabilities = $derived(deviceCapabilities(selectedMachine?.raw));
   const canSendScreenInput = $derived(activeCapabilities.screenInput);
-  let desktopWindowError = $state('');
   let desktopWindowsLoading = $state(false);
   let desktopWindowDevice = $state('');
 
@@ -957,7 +940,6 @@
     const device = selectedDevice?.device_id;
     if (!device || !activeCapabilities.windows || desktopWindowsLoading) return;
     desktopWindowsLoading = true;
-    desktopWindowError = '';
     desktopWindows = [];
     desktopWindowDevice = device;
     try {
@@ -966,10 +948,10 @@
       if (response.result?.isError) throw new Error(content || 'Window list unavailable.');
       if (selectedDevice?.device_id === device) {
         desktopWindows = JSON.parse(content).windows || [];
-        if (!desktopWindows.length) desktopWindowError = 'No windows found.';
+        if (!desktopWindows.length) notify('No windows found.', 'info');
       }
     } catch (error) {
-      if (selectedDevice?.device_id === device) desktopWindowError = error.message;
+      if (selectedDevice?.device_id === device) notify(error.message, 'error');
     } finally {
       desktopWindowsLoading = false;
     }
@@ -984,7 +966,6 @@
       await captureScreenFrame();
       return;
     }
-    desktopWindowError = '';
     try {
       const response = await callMcpTool('desktop_focus', {
         device, window_id: target.window_id, process_id: target.process_id
@@ -995,7 +976,7 @@
         await captureScreenFrame();
       }
     } catch (error) {
-      if (selectedDevice?.device_id === device) desktopWindowError = error.message;
+      if (selectedDevice?.device_id === device) notify(error.message, 'error');
     }
   }
 
@@ -1234,8 +1215,9 @@
         terminalHistoryError = '';
       }
     } catch (error) {
-      if (!signal?.aborted && selectedDevice?.device_id === device) {
+      if (!signal?.aborted && selectedDevice?.device_id === device && terminalHistoryError !== error.message) {
         terminalHistoryError = error.message;
+        notify(error.message, 'error');
       }
     }
   }
@@ -1307,13 +1289,12 @@
     event?.preventDefault();
     const code = pairCode.trim().toUpperCase();
     if (pairBusy || !/^PLX-[A-F0-9]{12}$/.test(code)) {
-      if (!pairBusy) pairNotice = 'Enter a valid pairing code.';
+      if (!pairBusy) notify('Enter a valid pairing code.', 'error');
       return;
     }
     pairBusy = true;
     pairPreview = null;
     pairConfirmed = false;
-    pairNotice = '';
     try {
       const response = await fetch('/api/pair/preview', {
         method: 'POST',
@@ -1324,7 +1305,7 @@
       if (!response.ok || !data.ok) throw new Error(data.error || 'Could not find the device.');
       pairPreview = { ...data, code };
     } catch (error) {
-      pairNotice = error.message;
+      notify(error.message, 'error');
     } finally {
       pairBusy = false;
     }
@@ -1334,7 +1315,6 @@
     event.preventDefault();
     if (!pairConfirmed || !pairPreview || pairBusy) return;
     pairBusy = true;
-    pairNotice = '';
     try {
       const response = await fetch('/api/pair/approve', {
         method: 'POST',
@@ -1343,13 +1323,13 @@
       });
       const data = await response.json();
       if (!response.ok || !data.ok) throw new Error(data.error || 'Could not approve pairing.');
-      pairNotice = `Pairing approved for ${data.device_id}. Keep its agent running until it connects.`;
+      notify(`Pairing approved for ${data.device_id}. Keep its agent running until it connects.`);
       pairCode = '';
       pairPreview = null;
       pairConfirmed = false;
       await refreshStatus();
     } catch (error) {
-      pairNotice = error.message;
+      notify(error.message, 'error');
     } finally {
       pairBusy = false;
     }
@@ -1421,7 +1401,6 @@
 
   async function handleUpdateProfile(e) {
     e.preventDefault();
-    profileNotice = '';
     const r = await fetch('/api/account/profile', {
       method: 'POST',
       headers: { 'content-type': 'application/json', Authorization: `Bearer ${sessionToken}` },
@@ -1429,16 +1408,15 @@
     });
     const j = await r.json();
     if (r.ok && j.ok) {
-      profileNotice = `Saved @${j.username}`;
+      notify(`Saved @${j.username}`);
       await refreshStatus();
     } else {
-      profileNotice = j.error || 'Failed to update username.';
+      notify(j.error || 'Failed to update username.', 'error');
     }
   }
 
   async function handleChangePassword(e) {
     e.preventDefault();
-    passNotice = '';
     const r = await fetch('/api/account/password', {
       method: 'POST',
       headers: { 'content-type': 'application/json', Authorization: `Bearer ${sessionToken}` },
@@ -1446,16 +1424,15 @@
     });
     const j = await r.json();
     if (r.ok && j.ok) {
-      passNotice = 'Password updated.';
+      notify('Password updated.');
       currentPass = '';
       nextPass = '';
     } else {
-      passNotice = j.error || 'Failed to change password.';
+      notify(j.error || 'Failed to change password.', 'error');
     }
   }
 
   async function startTotpSetup() {
-    totpNotice = '';
     const r = await fetch('/api/account/totp/setup', {
       method: 'POST',
       headers: { Authorization: `Bearer ${sessionToken}` }
@@ -1465,13 +1442,12 @@
       totpQr = j.qr_data_uri;
       totpSecret = j.secret;
     } else {
-      totpNotice = j.error || 'Unable to generate 2FA secret.';
+      notify(j.error || 'Unable to generate 2FA secret.', 'error');
     }
   }
 
   async function verifyTotpSetup(e) {
     e.preventDefault();
-    totpNotice = '';
     const r = await fetch('/api/account/totp/verify', {
       method: 'POST',
       headers: { 'content-type': 'application/json', Authorization: `Bearer ${sessionToken}` },
@@ -1482,16 +1458,15 @@
       totpQr = '';
       totpSecret = '';
       totpVerifyCode = '';
-      totpNotice = '2FA enabled.';
+      notify('2FA enabled.');
       await refreshStatus();
     } else {
-      totpNotice = j.error || 'Invalid 6-digit code.';
+      notify(j.error || 'Invalid 6-digit code.', 'error');
     }
   }
 
   async function handleDisableTotp(e) {
     e.preventDefault();
-    totpNotice = '';
     const r = await fetch('/api/account/totp/disable', {
       method: 'POST',
       headers: { 'content-type': 'application/json', Authorization: `Bearer ${sessionToken}` },
@@ -1501,10 +1476,10 @@
     if (r.ok && j.ok) {
       totpDisablePass = '';
       totpDisableCode = '';
-      totpNotice = '2FA disabled.';
+      notify('2FA disabled.');
       await refreshStatus();
     } else {
-      totpNotice = j.error || 'Verification failed.';
+      notify(j.error || 'Verification failed.', 'error');
     }
   }
 
@@ -1588,7 +1563,7 @@
       driveEditing = false;
     } catch (error) {
       if (request === driveDirectoryRequest && driveDevice === dev) {
-        driveNotice = `Could not open folder: ${error.message}`;
+        notify(`Could not open folder: ${error.message}`, 'error');
       }
     } finally {
       if (request === driveDirectoryRequest && driveDevice === dev) driveLoading = false;
@@ -1597,7 +1572,6 @@
 
   function driveParent() {
     if (drivePath === '.' || driveLoading) return;
-    driveNotice = '';
     const separator = drivePath.lastIndexOf('/');
     loadDriveDir(separator < 0 ? '.' : drivePath.slice(0, separator));
   }
@@ -1606,14 +1580,12 @@
     if (!driveDevice) return;
     const entryPath = driveEntryPath(entry.name);
     if (entry.type === 'dir') {
-      driveNotice = '';
       await loadDriveDir(entryPath);
       return;
     }
     const fullPath = driveAgentPath(entryPath);
     driveLoading = true;
     driveEditing = false;
-    driveNotice = '';
     const kind = fileKind(entry);
     try {
       const j = await callMcpTool('read', {
@@ -1637,7 +1609,7 @@
         };
       }
     } catch (err) {
-      driveNotice = `Error: ${err.message}`;
+      notify(`Error: ${err.message}`, 'error');
     } finally {
       driveLoading = false;
     }
@@ -1646,7 +1618,6 @@
   async function saveDriveFile() {
     if (!driveDevice || !driveOpenFile || driveSaveBusy) return;
     driveSaveBusy = true;
-    driveNotice = '';
     try {
       const j = await callMcpTool('write', {
         device: driveDevice,
@@ -1654,11 +1625,11 @@
         content: driveEditDraft
       });
       if (j.result?.isError) {
-        driveNotice = j.result.content?.[0]?.text || 'Save failed.';
+        notify(j.result.content?.[0]?.text || 'Save failed.', 'error');
       } else {
         driveOpenFile = { ...driveOpenFile, content: driveEditDraft };
         driveEditing = false;
-        driveNotice = `Saved ${driveOpenFile.name}`;
+        notify(`Saved ${driveOpenFile.name}`);
       }
     } finally {
       driveSaveBusy = false;
@@ -1675,13 +1646,12 @@
       path: driveAgentPath(driveEntryPath(entry.name)),
       fileName: entry.name
     };
-    driveNotice = `Copied ${entry.name} — switch machine/folder and click Paste.`;
+    notify(`Copied ${entry.name} — switch machine/folder and click Paste.`);
   }
 
   async function pasteDriveHere() {
     if (!driveDevice || !fileClipboard || pasteBusy) return;
     pasteBusy = true;
-    driveNotice = '';
     try {
       const targetPath = driveAgentPath(driveEntryPath(fileClipboard.fileName));
       const j = await callMcpTool('transfer', {
@@ -1691,9 +1661,9 @@
         target: targetPath
       });
       if (j.result?.isError) {
-        driveNotice = j.result.content?.[0]?.text || 'Transfer failed.';
+        notify(j.result.content?.[0]?.text || 'Transfer failed.', 'error');
       } else {
-        driveNotice = `Transferred ${fileClipboard.fileName}`;
+        notify(`Transferred ${fileClipboard.fileName}`);
         await loadDriveDir(drivePath || '.');
       }
     } finally {
@@ -1704,7 +1674,7 @@
   async function downloadDriveFile(entry, e) {
     if (e) e.stopPropagation();
     if (!driveDevice || entry.type === 'dir') return;
-    driveNotice = `Downloading ${entry.name}…`;
+    notify(`Downloading ${entry.name}…`, 'info');
     try {
       const j = await callMcpTool('read', {
         device: driveDevice,
@@ -1728,10 +1698,10 @@
         a.download = entry.name;
         a.click();
         URL.revokeObjectURL(url);
-        driveNotice = `Downloaded ${entry.name}`;
+        notify(`Downloaded ${entry.name}`);
       }
     } catch (err) {
-      driveNotice = `Download failed: ${err.message}`;
+      notify(`Download failed: ${err.message}`, 'error');
     }
   }
 
@@ -1742,7 +1712,6 @@
     const directory = drivePath || '.';
     const uploads = files.map(file => ({ file, path: driveAgentPath(driveEntryPath(file.name), destination) }));
     driveUploadBusy = true;
-    driveNotice = '';
     let okCount = 0;
     try {
       for (const { file, path } of uploads) {
@@ -1761,10 +1730,10 @@
         });
         if (j.result && !j.result.isError) okCount += 1;
       }
-      driveNotice = `Uploaded ${okCount}/${files.length} file(s).`;
+      notify(`Uploaded ${okCount}/${files.length} file(s).`);
       if (driveDevice === destination && drivePath === directory) await loadDriveDir(directory, destination);
     } catch (err) {
-      driveNotice = `Upload error: ${err.message}`;
+      notify(`Upload error: ${err.message}`, 'error');
     } finally {
       driveUploadBusy = false;
       e.target.value = '';
@@ -2099,7 +2068,7 @@
 
               <nav class="breadcrumbs" aria-label="Folder path">
                 {#if driveBreadcrumbs.length}
-                  <button type="button" class="crumb" onclick={() => { driveNotice = ''; loadDriveDir('.'); }}>Root</button>
+                  <button type="button" class="crumb" onclick={() => loadDriveDir('.')}>Root</button>
                 {:else}
                   <span class="crumb-current" aria-current="location">Root</span>
                 {/if}
@@ -2108,7 +2077,7 @@
                   {#if index === driveBreadcrumbs.length - 1}
                     <span class="crumb-current" aria-current="location">{part.label}</span>
                   {:else}
-                    <button type="button" class="crumb" onclick={() => { driveNotice = ''; loadDriveDir(part.path); }}>{part.label}</button>
+                    <button type="button" class="crumb" onclick={() => loadDriveDir(part.path)}>{part.label}</button>
                   {/if}
                 {/each}
               </nav>
@@ -2141,7 +2110,7 @@
             </div>
           </div>
 
-          {#if fileClipboard || driveNotice}
+          {#if fileClipboard}
             <div class="cloud-subbar">
               {#if fileClipboard}
                 <div class="clip-bar" style="margin:0;flex:1">
@@ -2158,9 +2127,6 @@
                     </button>
                   </div>
                 </div>
-              {/if}
-              {#if driveNotice}
-                <div style="font-size:12px;color:var(--emerald)">{driveNotice}</div>
               {/if}
             </div>
           {/if}
@@ -2355,7 +2321,7 @@
             <Dialog open={showTerminalHistory} title="Terminal history" onClose={() => (showTerminalHistory = false)}>
               <div class="card-body terminal-history">
                 {#if terminalHistoryError}
-                  <p role="status">{terminalHistoryError}</p>
+                  <p>Terminal history is unavailable.</p>
                 {:else}
                   <ul>
                     {#each terminalJobs as job (job.id)}
@@ -2501,9 +2467,6 @@
                           <option value={window.window_id}>{window.title}</option>
                         {/each}
                       </select>
-                    {/if}
-                    {#if desktopWindowDevice === selectedDevice.device_id && desktopWindowError}
-                      <span class="screen-option-status" role="status">{desktopWindowError}</span>
                     {/if}
                   </fieldset>
                 {/if}
@@ -2694,9 +2657,6 @@
                   <button class="btn btn-primary" disabled={pairBusy}>Review device</button>
                 </form>
               {/if}
-              {#if pairNotice}
-                <p class="pair-instruction" role="status">{pairNotice}</p>
-              {/if}
 
             </div>
           </div>
@@ -2765,7 +2725,6 @@
                   <label><input type="checkbox" bind:checked={newExtAdminOnly} disabled={newExtSlug.trim().toLowerCase() === 'kaggle'} /> Administrators only</label>
                 </div>
                 <button class="hdr-ctrl hdr-primary" type="submit">Add extension</button>
-                {#if extNotice}<p style="margin:10px 0 0;font-size:12.5px;color:var(--emerald)">{extNotice}</p>{/if}
               </form>
             {/if}
 
@@ -3026,7 +2985,6 @@
                     <input id="prof-user" class="input mono" type="text" bind:value={editUsername} />
                     <button class="btn btn-primary" type="submit">Save</button>
                   </div>
-                  {#if profileNotice}<p style="margin:10px 0 0;font-size:12.5px;color:var(--emerald)">{profileNotice}</p>{/if}
                 </form>
               </div>
             </div>
@@ -3080,7 +3038,6 @@
                 {:else}
                   <button class="btn btn-primary" onclick={startTotpSetup}>Enable 2FA</button>
                 {/if}
-                {#if totpNotice}<p style="margin:10px 0 0;font-size:12.5px;color:var(--emerald)">{totpNotice}</p>{/if}
               </div>
             </div>
 
@@ -3101,7 +3058,6 @@
                     </div>
                   </div>
                   <button class="btn" type="submit">Update Password</button>
-                  {#if passNotice}<p style="margin:10px 0 0;font-size:12.5px;color:var(--emerald)">{passNotice}</p>{/if}
                 </form>
               </div>
             </div>

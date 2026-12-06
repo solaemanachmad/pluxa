@@ -1,4 +1,5 @@
 <script>
+  import { notify } from './notifications.js';
   import { onMount } from 'svelte';
   import { Terminal } from '@xterm/xterm';
   import { FitAddon } from '@xterm/addon-fit';
@@ -8,7 +9,6 @@
   let surface = $state();
   let sessions = $state([]);
   let active = $state('');
-  let notice = $state('');
   let busy = $state(false);
   let terminal;
   let cursor = 0;
@@ -45,14 +45,13 @@
 
   async function open() {
     busy = true;
-    notice = '';
     try {
       const result = await api('', { rows: terminal.rows, cols: terminal.cols });
       await refresh();
       attach(result.id);
-      notice = result.notice || '';
+      notify(result.notice || '', 'info');
     } catch (error) {
-      notice = error.message;
+      notify(error.message, 'error');
     } finally {
       busy = false;
     }
@@ -65,9 +64,9 @@
       await api(active, { action: 'close' });
       attach('');
       await refresh();
-      notice = 'Terminal session closed.';
+      notify('Terminal session closed.');
     } catch (error) {
-      notice = error.message;
+      notify(error.message, 'error');
     } finally {
       busy = false;
     }
@@ -84,7 +83,7 @@
     const observer = new ResizeObserver(() => fit.fit());
     observer.observe(surface);
     const resize = terminal.onResize(({ rows, cols }) => {
-      if (active) api(active, { action: 'resize', rows, cols }).catch(error => { notice = error.message; });
+      if (active) api(active, { action: 'resize', rows, cols }).catch(error => { notify(error.message, 'error'); });
     });
     async function flushInput() {
       if (!active || busy || inputPending || !queuedInput || disposed) return;
@@ -104,12 +103,12 @@
         const result = await api(id, { action: 'write', text });
         if (active === id && result.accepted !== size) {
           queuedInput = '';
-          notice = 'The terminal accepted only part of the input. Pending input was cleared.';
+          notify('The terminal accepted only part of the input. Pending input was cleared.');
         }
       } catch (error) {
         if (active === id) {
           queuedInput = '';
-          notice = error.message;
+          notify(error.message, 'error');
         }
       } finally {
         inputPending = false;
@@ -119,7 +118,7 @@
     const input = terminal.onData(text => {
       if (!active || busy) return;
       if (encode.encode(queuedInput + text).length > 16384) {
-        notice = 'Terminal input buffer is full.';
+        notify('Terminal input buffer is full.');
         return;
       }
       queuedInput += text;
@@ -139,17 +138,17 @@
             cursor = result.next;
             if (result.state === 'closed' && !bytes.length) {
               active = '';
-              notice = 'Shell exited. Select the session to review buffered output or close it.';
+              notify('Shell exited. Select the session to review buffered output or close it.', 'info');
             }
           }
         }
       } catch (error) {
-        if (active === id && !disposed) notice = error.message;
+        if (active === id && !disposed) notify(error.message, 'error');
       } finally {
         if (!disposed) timer = setTimeout(poll, 300);
       }
     }
-    refresh().catch(error => { notice = error.message; });
+    refresh().catch(error => { notify(error.message, 'error'); });
     poll();
     return () => {
       disposed = true;
@@ -173,7 +172,6 @@
       {/each}
     </select>
     <button class="btn" onclick={close} disabled={busy || !active}>Close session</button>
-    {#if notice}<p role="status">{notice}</p>{/if}
     <div bind:this={surface} class="interactive-terminal" aria-label="Interactive terminal"></div>
   </div>
 </section>

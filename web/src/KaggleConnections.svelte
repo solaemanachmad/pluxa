@@ -1,4 +1,5 @@
 <script>
+  import { notify } from './notifications.js';
   import { onMount } from 'svelte';
   import { Check, Pencil, Plug, Plus, Trash2 } from '@lucide/svelte';
 
@@ -12,8 +13,6 @@
   let label = $state('');
   let notebook = $state('');
   let credential = $state('');
-  let message = $state('');
-  let failure = $state('');
 
   function notebookReference(value) {
     const trimmed = value.trim();
@@ -43,7 +42,7 @@
       available = result.available;
       connections = result.connections;
     } catch (error) {
-      failure = error.message;
+      notify(error.message, 'error');
     } finally {
       loading = false;
     }
@@ -52,13 +51,11 @@
   async function perform(action) {
     if (busy) return;
     busy = true;
-    message = '';
-    failure = '';
     try {
-      message = await action();
+      notify(await action());
       await load();
     } catch (error) {
-      failure = error.message;
+      notify(error.message, 'error');
     } finally {
       busy = false;
     }
@@ -69,7 +66,7 @@
     editingId = connection?.id ?? '';
     label = connection?.label ?? '';
     notebook = connection?.notebook ?? '';
-    credential = message = failure = '';
+    credential = '';
   }
 
   function save(event) {
@@ -139,8 +136,6 @@
         <button type="submit" class="btn btn-primary" disabled={busy}>{editingId ? 'Save changes' : 'Save connection'}</button>
       </form>
     {/if}
-    {#if failure}<p class="connection-error" role="alert">{failure}</p>{/if}
-    {#if message}<p role="status">{message}</p>{/if}
     {#if connections.length}
       <ul>
         {#each connections as connection (connection.id)}
@@ -187,6 +182,5 @@
   .connection-info { display: grid; gap: 3px; min-width: 0; overflow-wrap: anywhere; }
   .connection-info span, .connection-info a, p { color: var(--text-secondary); font-size: 13px; }
   .connection-actions :is(.btn, .icon-btn) { min-height: 36px; }
-  .connection-error { color: var(--red); }
   @media (max-width: 720px) { .connection-actions :is(.btn, .icon-btn) { min-height: 44px; } }
 </style>
