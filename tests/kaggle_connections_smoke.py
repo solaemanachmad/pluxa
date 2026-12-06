@@ -14,6 +14,8 @@ BASE = 'http://127.0.0.1:18447'
 PATH = '/api/kaggle/connections'
 NOTEBOOK = 'fixture-owner/private-notebook'
 TOKEN = secrets.token_urlsafe(24)
+NEW_TOKEN = secrets.token_urlsafe(24)
+NEW_NOTEBOOK = 'fixture-owner/corrected-notebook'
 SERVICE_TOKEN = secrets.token_urlsafe(32)
 
 
@@ -23,7 +25,10 @@ class Adapter(http.server.BaseHTTPRequestHandler):
         accepted = (
             self.path == '/connection/check'
             and self.headers.get('Authorization') == f'Bearer {SERVICE_TOKEN}'
-            and received == {'notebook': NOTEBOOK, 'token': TOKEN}
+            and received in (
+                {'notebook': NOTEBOOK, 'token': TOKEN},
+                {'notebook': NEW_NOTEBOOK, 'token': NEW_TOKEN},
+            )
         )
         self.send_response(200 if accepted else 422)
         self.end_headers()
@@ -45,6 +50,7 @@ def request(path, method='GET', data=None, token=None, status=200):
         result = response.read()
         assert response.status == status, (path, response.status, status)
         assert TOKEN.encode() not in result
+        assert NEW_TOKEN.encode() not in result
         return json.loads(result)
 
 
@@ -85,8 +91,19 @@ def main():
         assert request(PATH, token=other)['connections'] == []
         request(item_path + '/check', 'POST', token=other, status=404)
         request(item_path, 'DELETE', token=other, status=404)
+        edit = {'label': 'Renamed Kaggle', 'notebook': NOTEBOOK}
+        request(item_path, 'PATCH', edit, other, 404)
+        request(item_path, 'PATCH', edit, status=401)
         assert request(item_path + '/check', 'POST', token=owner)['ok']
-        assert request(PATH, token=owner)['connections'][0]['checked_at']
+        verified = request(PATH, token=owner)['connections'][0]['checked_at']
+        assert verified
+        request(item_path, 'PATCH', edit, owner)
+        renamed = request(PATH, token=owner)['connections'][0]
+        assert renamed['label'] == edit['label'] and renamed['checked_at'] == verified
+        assert request(item_path + '/check', 'POST', token=owner)['ok']
+        request(item_path, 'PATCH', {**edit, 'notebook': NEW_NOTEBOOK, 'token': NEW_TOKEN}, owner)
+        assert request(PATH, token=owner)['connections'][0]['checked_at'] is None
+        assert request(item_path + '/check', 'POST', token=owner)['ok']
         request(item_path, 'DELETE', token=owner)
         assert request(PATH, token=owner)['connections'] == []
         print('Kaggle connection creation, verification, user isolation, and removal passed')
