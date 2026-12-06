@@ -2382,15 +2382,18 @@
                 {/key}
               {/if}
               <div class="screen-toolbar">
-                <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
-                  <button class="btn btn-sm" class:btn-emerald={screenAuto} onclick={() => { screenAuto = !screenAuto; if (screenAuto) captureScreenFrame(); }}>
-                    <span class={screenAuto ? 'dot-live' : 'dot-off'}></span>
-                    <span>{screenAuto ? 'Live' : 'Start Live'}</span>
+                <div class="screen-control-group" role="group" aria-label="Capture">
+                  <button type="button" class="btn btn-sm" class:btn-emerald={screenAuto}
+                          aria-pressed={screenAuto} onclick={() => { screenAuto = !screenAuto; if (screenAuto) captureScreenFrame(); }}>
+                    <span class={screenAuto ? 'dot-live' : 'dot-off'} aria-hidden="true"></span>
+                    <span>{screenAuto ? 'Live' : 'Start live'}</span>
                   </button>
-                  <button class="btn btn-sm" onclick={captureScreenFrame} disabled={screenLoading}>
-                    <RefreshCw size={15} aria-hidden="true" />
-                    {screenLoading ? 'Capturing…' : 'Refresh'}
+                  <button type="button" class="icon-btn" onclick={captureScreenFrame} disabled={screenLoading}
+                          aria-label="Refresh screen" title={screenLoading ? 'Capturing…' : 'Refresh screen'}>
+                    <RefreshCw size={16} aria-hidden="true" />
                   </button>
+                </div>
+                <div class="screen-control-group" role="group" aria-label="View controls">
                   {#if screenFocusMode}
                     <button class="btn btn-sm" type="button" onclick={() => (screenFocusMode = false)}>
                       <Minimize size={15} aria-hidden="true" /> Exit focus
@@ -2400,63 +2403,78 @@
                           aria-controls="screen-sizing" onclick={() => (showScreenSizing = !showScreenSizing)}>
                     <SlidersHorizontal size={15} aria-hidden="true" /> Options
                   </button>
-                  <button class="icon-btn" onclick={toggleScreenFullscreen} disabled={!screenImg}
+                  <button class="icon-btn" type="button" onclick={toggleScreenFullscreen} disabled={!screenImg}
                           aria-label={screenFullscreen ? 'Exit fullscreen' : 'Fullscreen'}
                           title={screenFullscreen ? 'Exit fullscreen' : 'Fullscreen'}>
                     {#if screenFullscreen}
-                      <Minimize2 size={15} strokeWidth={2} aria-hidden="true" />
+                      <Minimize2 size={16} aria-hidden="true" />
                     {:else}
-                      <Maximize2 size={15} strokeWidth={2} aria-hidden="true" />
+                      <Maximize2 size={16} aria-hidden="true" />
                     {/if}
                   </button>
                 </div>
               </div>
 
               <div class="screen-sizing" id="screen-sizing" hidden={!showScreenSizing}>
-                {#if !screenFocusMode}
-                  <button class="btn btn-sm" type="button" onclick={() => { screenFocusMode = true; showScreenSizing = false; }}>
-                    <Maximize size={15} aria-hidden="true" /> Focus workspace
-                  </button>
-                {/if}
-                <label>
-                  Screen height
-                  <input type="range" min="35" max="95" step="5" value={screenHeight ?? 80}
-                         oninput={(event) => (screenHeight = event.currentTarget.valueAsNumber)}
-                         aria-valuetext={(screenHeight ?? 80) + '% of viewport height'} />
-                </label>
+                <fieldset class="screen-option-group">
+                  <legend>Display</legend>
+                  <label class="screen-height-label">
+                    <span>Screen height</span>
+                    <input type="range" min="35" max="95" step="5" value={screenHeight ?? 80}
+                           oninput={(event) => (screenHeight = event.currentTarget.valueAsNumber)}
+                           aria-valuetext={(screenHeight ?? 80) + '% of viewport height'} />
+                  </label>
+                  <div class="screen-option-actions">
+                    <button class="btn btn-sm" type="button" aria-pressed={screenSizeMode === 'wide'}
+                            onclick={() => (screenSizeMode = screenSizeMode === 'fit' ? 'wide' : 'fit')}>Fill width</button>
+                    <button class="btn btn-sm" type="button" onclick={() => { screenHeight = null; screenSizeMode = 'fit'; }}>Reset</button>
+                  </div>
+                  {#if !screenFocusMode}
+                    <button class="btn btn-sm screen-option-start" type="button"
+                            onclick={() => { screenFocusMode = true; showScreenSizing = false; }}>
+                      <Maximize size={15} aria-hidden="true" /> Focus workspace
+                    </button>
+                  {/if}
+                </fieldset>
+
                 {#if canSendScreenInput}
-                  <label>
-                    Input
-                    <select class="select" value={screenInputMode}
+                  <fieldset class="screen-option-group">
+                    <legend>Input</legend>
+                    <select class="select" value={screenInputMode} aria-label="Input mode"
                             onchange={(event) => setScreenInputMode(event.currentTarget.value)}>
                       <option value="desktop">Mouse &amp; keyboard</option>
                       <option value="touch">Touch + on-screen keys</option>
                     </select>
-                  </label>
-                  {#if screenInputMode === 'desktop'}
-                    <button class="btn btn-sm" type="button" onclick={() => sendScreenKey('win')} disabled={screenBusy}>Send Win key</button>
-                    <button class="btn btn-sm" type="button" onclick={() => sendScreenKey('alt+tab')} disabled={screenBusy}>Send Alt+Tab</button>
-                  {/if}
+                    {#if screenInputMode === 'desktop'}
+                      <div class="screen-option-actions">
+                        {#if selectedDevice.os === 'windows'}
+                          <button class="btn btn-sm" type="button" onclick={() => sendScreenKey('win')} disabled={screenBusy}>Send Win key</button>
+                        {/if}
+                        <button class="btn btn-sm" type="button" onclick={() => sendScreenKey('alt+tab')} disabled={screenBusy}>Send Alt+Tab</button>
+                      </div>
+                    {/if}
+                  </fieldset>
                 {/if}
-                <button class="btn btn-sm" type="button" aria-pressed={screenSizeMode === 'wide'}
-                        onclick={() => (screenSizeMode = screenSizeMode === 'fit' ? 'wide' : 'fit')}>Fill width</button>
-                <button class="btn btn-sm" type="button" onclick={() => { screenHeight = null; screenSizeMode = 'fit'; }}>Reset</button>
-              {#if activeCapabilities.windows}
-                <div class="screen-window-options">
-                  <button class="btn btn-sm" onclick={readDesktopWindows} disabled={desktopWindowsLoading}>{desktopWindowsLoading ? 'Loading windows…' : 'List windows'}</button>
-                  {#if desktopWindowDevice === selectedDevice.device_id && desktopWindows.length}
-                    <select class="input" aria-label="Focus desktop window" onchange={focusDesktopWindow}>
-                      <option value="">Entire screen</option>
-                      {#each desktopWindows as window (window.window_id)}
-                        <option value={window.window_id}>{window.title}</option>
-                      {/each}
-                    </select>
-                  {/if}
-                  {#if desktopWindowDevice === selectedDevice.device_id && desktopWindowError}
-                    <span role="status">{desktopWindowError}</span>
-                  {/if}
-                </div>
-              {/if}
+
+                {#if activeCapabilities.windows}
+                  <fieldset class="screen-option-group">
+                    <legend>Windows</legend>
+                    <button class="btn btn-sm screen-option-start" type="button" onclick={readDesktopWindows} disabled={desktopWindowsLoading}>
+                      {desktopWindowsLoading ? 'Loading windows…' : 'List windows'}
+                    </button>
+                    {#if desktopWindowDevice === selectedDevice.device_id && desktopWindows.length}
+                      <select class="select" aria-label="Focus desktop window" onchange={focusDesktopWindow}>
+                        <option value="">Entire screen</option>
+                        {#each desktopWindows as window (window.window_id)}
+                          <option value={window.window_id}>{window.title}</option>
+                        {/each}
+                      </select>
+                    {/if}
+                    {#if desktopWindowDevice === selectedDevice.device_id && desktopWindowError}
+                      <span class="screen-option-status" role="status">{desktopWindowError}</span>
+                    {/if}
+                  </fieldset>
+                {/if}
               </div>
 
               {#if screenError}
@@ -2656,15 +2674,15 @@
       {#if activeTab === 'extensions'}
         <div class="integrations-page">
           <div class="card">
-            <div class="card-head">
-              <div style="display:flex;align-items:center;gap:10px">
+            <div class="card-head extensions-toolbar">
+              <div class="extensions-title">
                 <h2>MCP extensions</h2>
                 <span class="badge">{extensions.filter(e => e.enabled).length} active</span>
               </div>
               <div class="header-actions">
                 <button type="button" class="btn btn-sm" onclick={() => switchTab('console')}>Diagnostics</button>
-                <button class="hdr-ctrl hdr-icon" onclick={fetchExtensions} disabled={extLoading} title="Refresh">
-                  <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg>
+                <button type="button" class="icon-btn toolbar-refresh" onclick={fetchExtensions} disabled={extLoading} aria-label="Refresh extensions" title="Refresh extensions">
+                  <RefreshCw size={16} aria-hidden="true" />
                 </button>
                 {#if canManageExtensions}
                   <button type="button" class="btn btn-sm" class:btn-primary={!showAddExt}
@@ -2901,8 +2919,8 @@
         <div class="card">
           <div class="card-head">
             <h2>Recent Executions</h2>
-            <button class="icon-btn" onclick={fetchAuditLogs} title="Refresh">
-              <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg>
+            <button type="button" class="icon-btn toolbar-refresh" onclick={fetchAuditLogs} aria-label="Refresh activity" title="Refresh activity">
+                  <RefreshCw size={16} aria-hidden="true" />
             </button>
           </div>
           {#if auditLogs.length === 0}
@@ -3057,8 +3075,8 @@
             <div class="card">
               <div class="card-head">
                 <h2>Active Sessions ({activeSessions.length})</h2>
-                <button class="icon-btn" onclick={fetchSessions} title="Refresh">
-                  <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg>
+                <button type="button" class="icon-btn toolbar-refresh" onclick={fetchSessions} aria-label="Refresh sessions" title="Refresh sessions">
+                  <RefreshCw size={16} aria-hidden="true" />
                 </button>
               </div>
               <div class="card-body">

@@ -597,6 +597,13 @@
     font-size: 1rem;
     font-weight: 600;
   }
+  .jobs-toolbar :is(.select, .btn, .jobs-refresh) {
+    box-sizing: border-box;
+    height: var(--console-control-size, 36px);
+    min-height: var(--console-control-size, 36px);
+  }
+  .jobs-refresh { width: var(--console-control-size, 36px); }
+  .jobs-desktop-filters .select { max-width: min(200px, 26vw); }
   .jobs-toolbar-actions {
     display: flex;
     align-items: center;
@@ -612,7 +619,6 @@
     display: none;
     align-items: center;
     gap: 6px;
-    min-height: 36px;
   }
   .jobs-filter-badge {
     display: inline-grid;
