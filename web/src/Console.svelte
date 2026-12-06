@@ -110,6 +110,7 @@
   let driveEntries = $state([]);
   let driveLoading = $state(false);
   let driveView = $state('list');
+  let compactFiles = $state(false);
   let openFileMenu = $state('');
   let driveSearch = $state('');
   let driveNotice = $state('');
@@ -576,6 +577,10 @@
     const savedSidebar = localStorage.getItem('pluxa_sidebar');
     sidebarCollapsed = savedSidebar !== null ? savedSidebar === '1' : window.innerWidth <= 1080;
     driveView = localStorage.getItem('pluxa_drive_view') || 'list';
+    const filesViewport = window.matchMedia('(max-width: 680px)');
+    const syncFilesViewport = () => { compactFiles = filesViewport.matches; };
+    syncFilesViewport();
+    filesViewport.addEventListener('change', syncFilesViewport);
     const savedInput = localStorage.getItem('pluxa_screen_input');
     if (savedInput === 'desktop' || savedInput === 'touch') {
       screenInputMode = savedInput;
@@ -620,6 +625,7 @@
       applyConsoleUrl();
     }
     return () => {
+      filesViewport.removeEventListener('change', syncFilesViewport);
       document.removeEventListener('fullscreenchange', onFsChange);
       document.removeEventListener('click', onDocClick);
       document.removeEventListener('keydown', onDocKey);
@@ -1775,7 +1781,6 @@
 {#snippet accountMenu(dock)}
   <AccountMenu user={currentUser} {theme} {dock} active={activeTab === 'account'}
                onActivity={() => { switchTab('audit'); fetchAuditLogs(); }}
-               onModules={dock ? openIntegrations : undefined}
                onAccount={() => { switchTab('account'); fetchSessions(); }}
                onHome={() => navigate('/')} {onSignOut} />
 {/snippet}
@@ -2117,6 +2122,7 @@
                 placeholder="Filter files…"
               />
 
+              {#if !compactFiles}
               <div class="view-toggle" role="group" aria-label="View mode">
                 <button class="icon-btn" class:active-btn={driveView === 'grid'} onclick={() => setDriveView('grid')} title="Grid view">
                   <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/></svg>
@@ -2125,6 +2131,7 @@
                   <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2"><line x1="8" y1="6" x2="21" y2="6"/><line x1="8" y1="12" x2="21" y2="12"/><line x1="8" y1="18" x2="21" y2="18"/><line x1="3" y1="6" x2="3.01" y2="6"/><line x1="3" y1="12" x2="3.01" y2="12"/><line x1="3" y1="18" x2="3.01" y2="18"/></svg>
                 </button>
               </div>
+              {/if}
 
               <input bind:this={driveUploadInput} type="file" multiple hidden onchange={handleDriveUpload} />
               <button class="btn btn-sm btn-primary files-upload" onclick={() => driveUploadInput?.click()} disabled={driveUploadBusy || !canWriteDrive} title={!canWriteDrive ? 'This destination does not allow uploads' : 'Choose files to upload'}>
@@ -2210,7 +2217,7 @@
             <div class="empty-state">
               <span>{driveLoading ? 'Loading files…' : 'This folder is empty.'}</span>
             </div>
-          {:else if driveView === 'grid'}
+          {:else if driveView === 'grid' && !compactFiles}
             <div class="cloud-grid">
               {#each driveFilteredEntries as entry (entry.name)}
                 {@const kind = fileKind(entry)}
@@ -2258,9 +2265,11 @@
                         <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2"><path d="M13 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9z"/><polyline points="13 2 13 9 20 9"/></svg>
                       {/if}
                     </span>
-                    <span class="file-row-name">{entry.name}</span>
-                    <span class="file-row-meta mono">
-                      {entry.type === 'dir' ? 'Folder' : `${kind} · ${formatBytes(entry.size)}`}
+                    <span class="file-row-details">
+                      <span class="file-row-name" title={entry.name}>{entry.name}</span>
+                      <span class="file-row-meta mono">
+                        {entry.type === 'dir' ? 'Folder' : `${kind} · ${formatBytes(entry.size)}`}
+                      </span>
                     </span>
                   </button>
 
@@ -3212,7 +3221,6 @@
   </div>
 </Dialog>
 
-<!-- Floating Mobile Bottom Navigation (Machines, Jobs, Account) -->
 <nav class="mobile-bar" aria-label="Console navigation">
   <button class:active={activeTab === 'fleet'} aria-current={activeTab === 'fleet' ? 'page' : undefined} onclick={() => switchTab('fleet')}>
     <Monitor size={18} strokeWidth={2} aria-hidden="true" />
@@ -3221,6 +3229,10 @@
   <button class:active={activeTab === 'jobs'} aria-current={activeTab === 'jobs' ? 'page' : undefined} onclick={() => switchTab('jobs')}>
     <ListChecks size={18} strokeWidth={2} aria-hidden="true" />
     <span>Jobs</span>
+  </button>
+  <button class:active={activeTab === 'extensions'} aria-current={activeTab === 'extensions' ? 'page' : undefined} onclick={openIntegrations}>
+    <Plug size={18} strokeWidth={2} aria-hidden="true" />
+    <span>Integrations</span>
   </button>
   {@render accountMenu(true)}
 </nav>
