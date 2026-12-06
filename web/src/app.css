@@ -2270,8 +2270,19 @@ html, body {
 .ws-bar-left {
   display: flex;
   align-items: center;
-  gap: 10px;
-  flex-wrap: wrap;
+  gap: 8px;
+  flex-wrap: nowrap;
+  flex: 1 1 auto;
+  min-width: 0;
+}
+.ws-bar-left > div {
+  flex: 1;
+  min-width: 0;
+}
+.ws-bar-left select {
+  flex: 1;
+  min-width: 0;
+  max-width: 100%;
 }
 .ws-tabs {
   display: inline-flex;
@@ -3062,18 +3073,27 @@ html, body {
 
 
 /* Align compact toolbars without shrinking mobile touch targets. */
-.console-shell { --console-control-size: 36px; }
+.console-shell { --console-control-size: 36px; --cloud-control-size: 32px; }
 .ws-bar-left > .btn-sm,
 .ws-bar-left > .icon-btn,
 .ws-bar-left .toolbar-select,
 .ws-bar-left .mode-chip,
 .ws-bar-left .mode-icon-chip,
-.cloud-bar :is(.cloud-search, .icon-btn, .files-upload),
 .ws-screen-wrap :is(.screen-toolbar, .screen-sizing) :is(.btn, .icon-btn, .select) {
   box-sizing: border-box;
   min-height: var(--console-control-size);
   height: var(--console-control-size);
 }
+.cloud-bar {
+  padding: 8px 14px;
+}
+.cloud-bar :is(.cloud-search, .icon-btn, .files-upload) {
+  box-sizing: border-box;
+  min-height: var(--cloud-control-size);
+  height: var(--cloud-control-size);
+}
+.cloud-bar .icon-btn { width: var(--cloud-control-size); }
+.cloud-bar .breadcrumbs { min-height: var(--cloud-control-size); }
 .ws-bar-left > .icon-btn,
 .ws-bar-left .mode-icon-chip {
   display: inline-flex;
@@ -3099,7 +3119,7 @@ html, body {
   align-items: center;
   padding-block: 0;
 }
-.cloud-bar .icon-btn, .ws-screen-wrap .screen-toolbar .icon-btn { width: var(--console-control-size); }
+.ws-screen-wrap .screen-toolbar .icon-btn { width: var(--console-control-size); }
 .ws-screen-wrap .screen-toolbar { margin: 0; }
 .screen-win-wrap { display: inline-flex; align-items: center; gap: 6px; }
 .screen-control-group, .screen-option-actions {
@@ -3154,7 +3174,7 @@ html, body {
 .modal-card .screen-sizing { border: 0; border-radius: 0; }
 .cloud-bar-left { min-width: 0; max-width: 100%; }
 .cloud-bar .breadcrumbs {
-  min-height: var(--console-control-size);
+  min-height: var(--cloud-control-size);
   max-width: min(430px, 100%);
   background: none;
   border: 0;
@@ -3260,8 +3280,16 @@ textarea.textarea {
   width: 100%;
   max-width: 100%;
 }
+.console-content .console-body .card {
+  border-radius: 12px;
+  background: linear-gradient(135deg, var(--accent-bg), transparent 19rem), var(--surface);
+  box-shadow: none;
+}
 .card {
   border-radius: 12px;
+}
+@media (max-width: 720px) {
+  .console-shell { --cloud-control-size: 36px; }
 }
 .card-head {
   min-height: 54px;
