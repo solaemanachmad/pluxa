@@ -1780,7 +1780,7 @@
             <PanelLeftOpen size={17} strokeWidth={2} aria-hidden="true" />
           </button>
         {:else}
-          <button class="brand" onclick={() => navigate('/')} title="Pluxa Home">
+          <button class="brand" onclick={() => switchTab('fleet')} title="Pluxa Console">
             <PluxaLogo size={22} />
             <span>pluxa</span>
           </button>
@@ -1833,7 +1833,7 @@
   <div class="console-content">
     <header class="console-header">
       <div class="console-heading">
-        <button class="console-mobile-brand" onclick={() => navigate('/')} aria-label="Pluxa home">
+        <button class="console-mobile-brand" onclick={() => switchTab('fleet')} aria-label="Pluxa Console">
           <PluxaLogo size={23} />
         </button>
         <h1>{tabTitles[activeTab]}</h1>

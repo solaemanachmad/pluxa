@@ -7,7 +7,7 @@
 <div class="guide">
   <header>
     <div class="guide-width guide-bar">
-      <a class="guide-home" href="/"><PluxaLogo size={23} /> Pluxa</a>
+      <a class="guide-home" href={authenticated ? '/console' : '/'}><PluxaLogo size={23} /> Pluxa</a>
       <ThemeToggle {theme} onclick={toggleTheme} />
     </div>
   </header>

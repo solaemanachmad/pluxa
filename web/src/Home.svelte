@@ -16,11 +16,20 @@
 <div class="landing">
   <header class="landing-header">
     <div class="landing-width landing-bar">
-      <a href="/" class="landing-brand" aria-label="Pluxa home"><PluxaLogo size={25} /> Pluxa</a>
+      <a
+        href={authenticated ? '/console' : '/'}
+        class="landing-brand"
+        aria-label={authenticated ? 'Pluxa Console' : 'Pluxa home'}
+        onclick={(event) => {
+          if (!authenticated || event.metaKey || event.ctrlKey || event.altKey || event.shiftKey) return;
+          event.preventDefault();
+          navigate('/console');
+        }}
+      ><PluxaLogo size={25} /> Pluxa</a>
       <div class="landing-actions">
         <ThemeToggle {theme} onclick={toggleTheme} />
         {#if authenticated}
-          <AccountMenu user={currentUser} {theme} onTheme={toggleTheme} {onSignOut} />
+          <AccountMenu user={currentUser} {theme} {onSignOut} />
         {/if}
       </div>
     </div>
