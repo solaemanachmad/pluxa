@@ -905,11 +905,21 @@
       border-top: 0;
       padding: 4px 0;
     }
+    .jobs-wrap { overflow-x: hidden; }
     .job-mobile-head {
       display: flex;
       align-items: center;
       justify-content: space-between;
       gap: 8px;
+      width: 100%;
+      min-width: 0;
+    }
+    .job-title-btn {
+      flex: 1;
+      min-width: 0;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
     }
     .job-mobile-right {
       display: inline-flex;

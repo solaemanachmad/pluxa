@@ -2004,13 +2004,13 @@
                   </div>
 
                   <div class="m-col-meta">
-                    <span class="mode-chip" class:emerald={m.mode === 'workspace'} class:amber={m.mode === 'full'} title={`Access Mode: ${modeLabel(m.mode)}`}>
+                    <span class="mode-chip" class:emerald={m.mode === 'workspace'} class:amber={m.mode === 'full'} title={modeLabel(m.mode)}>
                       {#if m.mode === 'readonly'}
-                        <svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg>
+                        <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg>
                       {:else if m.mode === 'full'}
-                        <svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg>
+                        <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg>
                       {:else}
-                        <svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg>
+                        <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg>
                       {/if}
                       <span>{m.mode === 'readonly' ? 'Read' : modeLabel(m.mode)}</span>
                     </span>
@@ -2019,6 +2019,7 @@
                       <button
                         type="button"
                         class="machine-state-btn"
+                        title={stateLabel}
                         aria-expanded={openStatusId === m.device_id}
                         aria-label={`Status: ${stateLabel}${!m.online && !m.awaitingConnection && m.last_seen ? `, last seen ${formatRelative(m.last_seen)}` : ''}`}
                         onclick={(e) => {
@@ -2115,8 +2116,8 @@
                   class="mode-icon-chip"
                   class:emerald={selectedDevice.mode === 'workspace'}
                   class:amber={selectedDevice.mode === 'full'}
-                  title={`Access Mode: ${modeLabel(selectedDevice.mode)}`}
-                  aria-label={`Access Mode: ${modeLabel(selectedDevice.mode)}`}
+                  title={modeLabel(selectedDevice.mode)}
+                  aria-label={modeLabel(selectedDevice.mode)}
                 >
                   {#if selectedDevice.mode === 'readonly'}
                     <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg>

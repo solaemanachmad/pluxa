@@ -644,7 +644,7 @@
     gap: 8px;
     margin-bottom: 12px;
   }
-  .compute-browser-tools .input { flex: 1; }
+  .compute-browser-tools .input { flex: 1; min-width: 0; }
   .compute-nb-list {
     display: grid;
     gap: 8px;
@@ -657,6 +657,7 @@
     padding: 10px 12px;
     border: 1px solid var(--border);
     border-radius: 8px;
+    min-width: 0;
   }
   .compute-nb-info {
     display: grid;
@@ -670,7 +671,7 @@
     text-overflow: ellipsis;
     white-space: nowrap;
   }
-  .compute-nb-ref { font-size: 12px; color: var(--text-muted); }
+  .compute-nb-ref { font-size: 12px; color: var(--text-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .compute-pager {
     display: flex;
     align-items: center;
@@ -686,7 +687,7 @@
     padding-top: 14px;
     border-top: 1px solid var(--border);
   }
-  .compute-shared .input { flex: 1; }
+  .compute-shared .input { flex: 1; min-width: 0; }
   .compute-inspect {
     margin-top: 12px;
     padding: 10px 12px;
@@ -696,9 +697,17 @@
     gap: 6px;
     font-size: 13px;
   }
+  .compute-shell, .compute-shell .card, .compute-shell .card-body {
+    min-width: 0;
+    max-width: 100%;
+  }
+  .compute-shell :is(input, select) {
+    min-width: 0;
+    max-width: 100%;
+  }
   @media (max-width: 720px) {
     .compute-target-row {
-      grid-template-columns: 1fr 1fr;
+      grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
       padding: 10px;
       border: 1px solid var(--border);
       border-radius: 8px;
