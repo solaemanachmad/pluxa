@@ -23,7 +23,7 @@ use auth::PairStore;
 use axum::{
     extract::DefaultBodyLimit,
     middleware,
-    routing::{delete, get, post},
+    routing::{delete, get, patch, post},
     Router,
 };
 use config::Config;
@@ -65,6 +65,7 @@ async fn main() -> anyhow::Result<()> {
 
     tokio::spawn(jobs::worker(state.clone()));
     tokio::spawn(runs::worker(state.clone()));
+    tokio::spawn(kaggle::worker(state.clone()));
     tokio::spawn(artifacts::cleanup(state.clone()));
 
     let app = Router::new()
@@ -138,6 +139,11 @@ async fn main() -> anyhow::Result<()> {
         .route("/api/kaggle/connections", get(kaggle::list).post(kaggle::create))
         .route("/api/kaggle/connections/:id", delete(kaggle::disconnect).patch(kaggle::update))
         .route("/api/kaggle/connections/:id/check", post(kaggle::check))
+        .route("/api/kaggle/connections/:id/verify", post(kaggle::verify))
+        .route("/api/kaggle/connections/:id/preferences", patch(kaggle::update_preferences))
+        .route("/api/kaggle/connections/:id/notebooks", get(kaggle::notebooks))
+        .route("/api/kaggle/approvals", post(kaggle::create_approval))
+        .route("/api/kaggle/runs", post(kaggle::submit_run))
         .route("/api/jobs", get(jobs::list).post(jobs::submit))
         .route("/api/jobs/:id/cancel", post(jobs::cancel))
         .route("/api/runs", get(runs::list).post(runs::submit))
@@ -146,6 +152,7 @@ async fn main() -> anyhow::Result<()> {
         .route("/api/runs/:id/artifacts", get(runs::artifacts))
         .route("/api/runs/:id/import", post(runs::import))
         .route("/api/runs/:id/cancel", post(runs::cancel))
+        .route("/api/runs/:id/wandb", post(kaggle::link_wandb))
         .route(
             "/api/terminal/:device/jobs",
             get(terminal::history).post(terminal::execute),

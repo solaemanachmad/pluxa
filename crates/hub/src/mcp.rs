@@ -15,7 +15,17 @@ use std::time::Instant;
 
 fn default_annotations(name: &str) -> Value {
     match name {
-        "devices" | "info" | "files" | "read" | "screen" | "desktop_windows" | "jobs_status" | "artifacts_list" => json!({
+        "devices"
+        | "info"
+        | "files"
+        | "read"
+        | "screen"
+        | "desktop_windows"
+        | "jobs_status"
+        | "artifacts_list"
+        | "kaggle_list_notebooks"
+        | "kaggle_prepare_run"
+        | "kaggle_get_run" => json!({
             "readOnlyHint": true,
             "destructiveHint": false,
             "idempotentHint": true,
@@ -123,6 +133,69 @@ pub async fn mcp_handler(
                     input_schema: json!({ "type": "object", "properties": {} }),
                     annotations: Some(default_annotations("jobs_status")),
                 },
+                ToolSpec {
+                    name: "kaggle_list_notebooks".into(),
+                    description: "List owned Kaggle notebooks for a verified account connection or inspect an authorized notebook reference.".into(),
+                    input_schema: json!({
+                        "type": "object",
+                        "properties": {
+                            "connection_id": { "type": "string" },
+                            "page": { "type": "integer", "minimum": 1 },
+                            "search": { "type": "string" },
+                            "notebook": { "type": "string" }
+                        },
+                        "required": ["connection_id"]
+                    }),
+                    annotations: Some(default_annotations("kaggle_list_notebooks")),
+                },
+                ToolSpec {
+                    name: "kaggle_prepare_run".into(),
+                    description: "Validate and prepare a Kaggle notebook execution summary requiring Console approval before submission.".into(),
+                    input_schema: json!({
+                        "type": "object",
+                        "properties": {
+                            "connection_id": { "type": "string" },
+                            "action": { "type": "string", "enum": ["create", "push"] },
+                            "target": { "type": "string" },
+                            "source_repo": { "type": "string" },
+                            "source_path": { "type": "string" },
+                            "revision": { "type": "string" },
+                            "accelerator": { "type": "string", "enum": ["cpu", "gpu", "tpu"] }
+                        },
+                        "required": ["connection_id", "action", "target", "revision", "accelerator"]
+                    }),
+                    annotations: Some(default_annotations("kaggle_prepare_run")),
+                },
+                ToolSpec {
+                    name: "kaggle_submit_run".into(),
+                    description: "Submit a Kaggle notebook run using a single-use Console approval_id bound to exact parameters.".into(),
+                    input_schema: json!({
+                        "type": "object",
+                        "properties": {
+                            "connection_id": { "type": "string" },
+                            "action": { "type": "string", "enum": ["create", "push"] },
+                            "target": { "type": "string" },
+                            "source_repo": { "type": "string" },
+                            "source_path": { "type": "string" },
+                            "revision": { "type": "string" },
+                            "accelerator": { "type": "string", "enum": ["cpu", "gpu", "tpu"] },
+                            "idempotency_key": { "type": "string" },
+                            "approval_id": { "type": "string" }
+                        },
+                        "required": ["connection_id", "action", "target", "revision", "accelerator", "idempotency_key", "approval_id"]
+                    }),
+                    annotations: Some(default_annotations("kaggle_submit_run")),
+                },
+                ToolSpec {
+                    name: "kaggle_get_run".into(),
+                    description: "Get status, output metadata, and W&B artifact references for a Kaggle run owned by the caller.".into(),
+                    input_schema: json!({
+                        "type": "object",
+                        "properties": { "run_id": { "type": "string" } },
+                        "required": ["run_id"]
+                    }),
+                    annotations: Some(default_annotations("kaggle_get_run")),
+                },
             ];
 
             let devices = state
@@ -134,6 +207,10 @@ pub async fn mcp_handler(
             seen.insert("jobs_status".to_string());
             seen.insert("artifacts_list".to_string());
             seen.insert("transfer".to_string());
+            seen.insert("kaggle_list_notebooks".to_string());
+            seen.insert("kaggle_prepare_run".to_string());
+            seen.insert("kaggle_submit_run".to_string());
+            seen.insert("kaggle_get_run".to_string());
 
             for dev in devices {
                 for spec in &dev.tools {
@@ -260,6 +337,22 @@ async fn dispatch_tool(
                 tracing::error!(%err, "Could not read device jobs for MCP");
                 ToolResult::error("Could not read device jobs.")
             }
+        },
+        "kaggle_list_notebooks" => match crate::kaggle::mcp_list_notebooks(state, principal, &args).await {
+            Ok(val) => ToolResult::text(val.to_string()),
+            Err(err) => ToolResult::error(err.to_string()),
+        },
+        "kaggle_prepare_run" => match crate::kaggle::mcp_prepare_run(state, principal, &args).await {
+            Ok(val) => ToolResult::text(val.to_string()),
+            Err(err) => ToolResult::error(err.to_string()),
+        },
+        "kaggle_submit_run" => match crate::kaggle::mcp_submit_run(state, principal, &args).await {
+            Ok(val) => ToolResult::text(val.to_string()),
+            Err(err) => ToolResult::error(err.to_string()),
+        },
+        "kaggle_get_run" => match crate::kaggle::mcp_get_run(state, principal, &args).await {
+            Ok(val) => ToolResult::text(val.to_string()),
+            Err(err) => ToolResult::error(err.to_string()),
         },
         "transfer" | "transfer_file" => {
             let src_dev = args

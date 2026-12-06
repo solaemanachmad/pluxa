@@ -361,6 +361,32 @@ impl Db {
             r#"UPDATE extensions
                SET endpoint = 'http://pluxa-research:8000/mcp', health_url = 'http://pluxa-research:8000/health'
                WHERE slug = 'research' AND endpoint = 'http://hub:8000/mcp'"#,
+            r#"ALTER TABLE kaggle_connections ADD COLUMN IF NOT EXISTS kaggle_username TEXT NOT NULL DEFAULT ''"#,
+            r#"ALTER TABLE kaggle_connections ADD COLUMN IF NOT EXISTS key_version INTEGER NOT NULL DEFAULT 1"#,
+            r#"ALTER TABLE kaggle_connections ADD COLUMN IF NOT EXISTS favorite_notebooks JSONB NOT NULL DEFAULT '[]'::jsonb"#,
+            r#"ALTER TABLE kaggle_connections ADD COLUMN IF NOT EXISTS updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()"#,
+            r#"CREATE TABLE IF NOT EXISTS kaggle_approvals (
+                id TEXT PRIMARY KEY,
+                user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                connection_id TEXT NOT NULL REFERENCES kaggle_connections(id) ON DELETE CASCADE,
+                action TEXT NOT NULL,
+                target TEXT NOT NULL,
+                source_repo TEXT NOT NULL DEFAULT '',
+                source_path TEXT NOT NULL DEFAULT '',
+                revision TEXT NOT NULL,
+                accelerator TEXT NOT NULL,
+                expires_at TIMESTAMPTZ NOT NULL,
+                consumed_at TIMESTAMPTZ,
+                created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+            )"#,
+            r#"ALTER TABLE runs ADD COLUMN IF NOT EXISTS connection_id TEXT"#,
+            r#"ALTER TABLE runs ADD COLUMN IF NOT EXISTS accelerator TEXT"#,
+            r#"ALTER TABLE runs ADD COLUMN IF NOT EXISTS wandb_project TEXT"#,
+            r#"ALTER TABLE runs ADD COLUMN IF NOT EXISTS wandb_run_id TEXT"#,
+            r#"ALTER TABLE runs ADD COLUMN IF NOT EXISTS wandb_artifact_version TEXT"#,
+            r#"ALTER TABLE runs ADD COLUMN IF NOT EXISTS wandb_url TEXT"#,
+            r#"ALTER TABLE runs ADD COLUMN IF NOT EXISTS wandb_status TEXT"#,
+            r#"ALTER TABLE runs ADD COLUMN IF NOT EXISTS output_files JSONB"#,
         ];
 
         let mut transaction = self.pool.begin().await?;

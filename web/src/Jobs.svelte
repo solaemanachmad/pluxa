@@ -74,16 +74,26 @@
       key: `run:${r.id}`,
       id: r.id,
       kind: 'run',
+      runProvider: r.provider || 'github',
       title: `${r.workflow} @ ${r.revision.slice(0, 7)}`,
       targetId: r.target,
       targetLabel: r.target,
-      provider: 'GitHub Actions',
+      provider:
+        r.provider === 'kaggle'
+          ? `Kaggle${r.accelerator ? ` (${r.accelerator.toUpperCase()})` : ''}`
+          : 'GitHub Actions',
       status: r.status,
       stage: r.external_id ? `run #${r.external_id}` : r.correlation_id,
       progress: null,
       created_at: r.created_at,
       updated_at: r.updated_at || r.created_at,
       external_url: r.external_url || '',
+      output_files: Array.isArray(r.output_files) ? r.output_files : [],
+      wandb_project: r.wandb_project || '',
+      wandb_run_id: r.wandb_run_id || '',
+      wandb_artifact_version: r.wandb_artifact_version || '',
+      wandb_url: r.wandb_url || '',
+      wandb_status: r.wandb_status || 'none',
     })),
   ].sort((a, b) => new Date(b.created_at) - new Date(a.created_at)));
 
@@ -375,9 +385,36 @@
     </div>
 
     <div class="jobs-detail-section">
-      <h3>Artifacts</h3>
+      <h3>Artifacts &amp; Outputs</h3>
       {#if selectedItem.kind === 'device'}
         <Artifacts {token} jobId={selectedItem.id} />
+      {:else if selectedItem.runProvider === 'kaggle'}
+        {#if selectedItem.wandb_status && selectedItem.wandb_status !== 'none'}
+          <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;font-size:13px">
+            <span class="badge">W&amp;B: {selectedItem.wandb_status}</span>
+            <span class="mono">{selectedItem.wandb_project}/{selectedItem.wandb_run_id}</span>
+            {#if selectedItem.wandb_artifact_version}
+              <span class="mono">({selectedItem.wandb_artifact_version})</span>
+            {/if}
+            {#if selectedItem.wandb_url}
+              <a href={selectedItem.wandb_url} target="_blank" rel="noreferrer">Open in W&amp;B</a>
+            {/if}
+          </div>
+        {/if}
+        {#if selectedItem.output_files && selectedItem.output_files.length > 0}
+          <ul class="run-events">
+            {#each selectedItem.output_files as f, i (i)}
+              <li>
+                <strong class="mono">{f.fileName || f.name || 'output'}</strong>
+                {#if f.totalBytes !== undefined}
+                  <span class="mono">{f.totalBytes} bytes</span>
+                {/if}
+              </li>
+            {/each}
+          </ul>
+        {:else}
+          <p class="jobs-muted">No Kaggle output files recorded yet.</p>
+        {/if}
       {:else}
         <p class="jobs-muted">
           Artifacts for GitHub Actions runs are stored on the workflow run.

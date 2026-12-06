@@ -41,10 +41,18 @@ pub struct Run {
     pub next_poll_at: DateTime<Utc>,
     pub created_at: DateTime<Utc>,
     pub finished_at: Option<DateTime<Utc>>,
+    pub connection_id: Option<String>,
+    pub accelerator: Option<String>,
+    pub wandb_project: Option<String>,
+    pub wandb_run_id: Option<String>,
+    pub wandb_artifact_version: Option<String>,
+    pub wandb_url: Option<String>,
+    pub wandb_status: Option<String>,
+    pub output_files: Option<Value>,
 }
 
 impl Run {
-    fn from_row(row: PgRow) -> Self {
+    pub fn from_row(row: PgRow) -> Self {
         Self {
             id: row.get("id"),
             user_id: row.get("user_id"),
@@ -63,6 +71,14 @@ impl Run {
             next_poll_at: row.try_get("next_poll_at").unwrap_or_else(|_| row.get("created_at")),
             created_at: row.get("created_at"),
             finished_at: row.get("finished_at"),
+            connection_id: row.try_get("connection_id").ok().flatten(),
+            accelerator: row.try_get("accelerator").ok().flatten(),
+            wandb_project: row.try_get("wandb_project").ok().flatten(),
+            wandb_run_id: row.try_get("wandb_run_id").ok().flatten(),
+            wandb_artifact_version: row.try_get("wandb_artifact_version").ok().flatten(),
+            wandb_url: row.try_get("wandb_url").ok().flatten(),
+            wandb_status: row.try_get("wandb_status").ok().flatten(),
+            output_files: row.try_get("output_files").ok().flatten(),
         }
     }
 }
@@ -361,7 +377,7 @@ pub async fn providers(State(state): State<AppState>, headers: HeaderMap) -> Res
     let Some(user) = principal(&state, &headers).await else {
         return error(StatusCode::UNAUTHORIZED, "Sign in to view providers.");
     };
-    let list = match GitHub::from_env() {
+    let mut list = match GitHub::from_env() {
         Some(gh) => vec![json!({
             "name": gh.name(),
             "enabled": true,
@@ -374,6 +390,19 @@ pub async fn providers(State(state): State<AppState>, headers: HeaderMap) -> Res
             "authorized": can_run(&user),
         })],
     };
+    list.push(json!({
+        "name": "kaggle",
+        "enabled": true,
+        "account_scoped": true,
+        "authorized": true,
+        "capabilities": {
+            "version": "1",
+            "cancel": false,
+            "artifacts": true,
+            "accelerators": ["cpu", "gpu", "tpu"],
+            "wandb_artifacts": true,
+        },
+    }));
     (StatusCode::OK, Json(json!({ "providers": list })))
 }
 
@@ -497,7 +526,7 @@ async fn recover_leases(state: &AppState) -> anyhow::Result<()> {
         "UPDATE runs
          SET status = 'reconciling', lease_token = NULL, lease_until = NULL,
              next_poll_at = NOW() + INTERVAL '2 seconds'
-         WHERE status = 'dispatching' AND lease_until <= NOW()
+         WHERE provider = 'github' AND status = 'dispatching' AND lease_until <= NOW()
          RETURNING id",
     )
     .fetch_all(state.db.pool())
@@ -514,7 +543,7 @@ async fn recover_leases(state: &AppState) -> anyhow::Result<()> {
     let resumed: Vec<(String, String)> = query(
         "UPDATE runs
          SET lease_token = NULL, lease_until = NULL, next_poll_at = NOW()
-         WHERE status IN ('reconciling', 'running', 'cancelling') AND lease_until <= NOW()
+         WHERE provider = 'github' AND status IN ('reconciling', 'running', 'cancelling') AND lease_until <= NOW()
          RETURNING id, status",
     )
     .fetch_all(state.db.pool())
@@ -549,7 +578,8 @@ async fn step(state: &AppState) -> anyhow::Result<()> {
              lease_until = NOW() + INTERVAL '30 seconds'
          WHERE id = (
              SELECT id FROM runs
-             WHERE status IN ('queued', 'reconciling', 'running', 'cancelling')
+             WHERE provider = 'github'
+               AND status IN ('queued', 'reconciling', 'running', 'cancelling')
                AND lease_until IS NULL
                AND next_poll_at <= NOW()
              ORDER BY next_poll_at ASC, created_at ASC
