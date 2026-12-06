@@ -136,7 +136,7 @@ async fn main() -> anyhow::Result<()> {
         )
         .route("/api/pty/:device/sessions/:id", post(pty::control))
         .route("/api/kaggle/connections", get(kaggle::list).post(kaggle::create))
-        .route("/api/kaggle/connections/:id", delete(kaggle::disconnect))
+        .route("/api/kaggle/connections/:id", delete(kaggle::disconnect).patch(kaggle::update))
         .route("/api/kaggle/connections/:id/check", post(kaggle::check))
         .route("/api/jobs", get(jobs::list).post(jobs::submit))
         .route("/api/jobs/:id/cancel", post(jobs::cancel))
