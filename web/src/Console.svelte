@@ -2532,11 +2532,22 @@
                 {#if !canSendScreenInput}
                   <div class="screen-hint">View-only screen capture</div>
                 {:else if screenInputMode === 'desktop'}
-                  <div class="screen-hint screen-hint-icons" title="Click screen to focus keyboard · Left/Right/Double click · Scroll wheel">
-                    <span class="hint-pill"><Mouse size={13} aria-hidden="true" /> Mouse</span>
-                    <span class="hint-pill" class:active={screenFocused}>
-                      <Keyboard size={13} aria-hidden="true" />
-                      {screenFocused ? 'Keyboard active' : 'Click screen for keyboard'}
+                  <div class="screen-hint screen-hint-icons">
+                    <span
+                      class="hint-icon"
+                      class:active={Boolean(screenImg && canSendScreenInput)}
+                      title="Mouse control active"
+                      aria-label="Mouse control active"
+                    >
+                      <Mouse size={15} aria-hidden="true" />
+                    </span>
+                    <span
+                      class="hint-icon"
+                      class:active={screenFocused}
+                      title={screenFocused ? 'Keyboard active' : 'Click screen to focus keyboard'}
+                      aria-label={screenFocused ? 'Keyboard active' : 'Click screen to focus keyboard'}
+                    >
+                      <Keyboard size={15} aria-hidden="true" />
                     </span>
                   </div>
                 {:else}
@@ -3026,11 +3037,6 @@
           </div>
 
           {#if accountTab === 'connections'}
-            <div style="display:flex;justify-content:flex-end;margin-bottom:12px">
-              <button type="button" class="btn btn-sm btn-primary" onclick={() => switchTab('compute')}>
-                <Cpu size={14} aria-hidden="true" /> Open Compute
-              </button>
-            </div>
             <GitHubConnections token={sessionToken} />
             <KaggleConnections token={sessionToken} />
           {:else if accountTab === 'profile'}

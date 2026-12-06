@@ -7,7 +7,7 @@
   let available = $state(false);
   let connections = $state([]);
   let loading = $state(true);
-  let expanded = $state(true);
+  let expanded = $state(false);
   let adding = $state(false);
   let editingId = $state('');
   let busy = $state(false);

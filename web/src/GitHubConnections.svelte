@@ -6,7 +6,7 @@
   let { token } = $props();
   let connections = $state([]);
   let loading = $state(true);
-  let expanded = $state(true);
+  let expanded = $state(false);
   let adding = $state(false);
   let busy = $state(false);
   let label = $state('');
