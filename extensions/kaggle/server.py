@@ -198,9 +198,11 @@ class KaggleHandler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(payload)
 
-    def authenticated(self):
+    def authenticated(self, expected=None):
         received = self.headers.get("Authorization", "").encode("utf-8")
-        if hmac.compare_digest(received, self.server.authorization):
+        if expected is None:
+            expected = self.server.authorization
+        if expected and hmac.compare_digest(received, expected):
             return True
         self.reply(401, {"error": "Unauthorized"})
         return False
@@ -213,9 +215,10 @@ class KaggleHandler(BaseHTTPRequestHandler):
                 self.reply(404, {"error": "Not found"})
 
     def do_POST(self):
-        if not self.authenticated():
+        is_check = self.path == "/connection/check"
+        if not self.authenticated(self.server.connection_authorization if is_check else self.server.authorization):
             return
-        if self.path != "/mcp":
+        if self.path not in ("/mcp", "/connection/check"):
             self.reply(404, {"error": "Not found"})
             return
         try:
@@ -225,6 +228,23 @@ class KaggleHandler(BaseHTTPRequestHandler):
             request = json.loads(self.rfile.read(length))
         except (ValueError, UnicodeError, TimeoutError):
             self.reply(400, {"error": "Invalid request body"})
+            return
+        if is_check:
+            if not isinstance(request, dict) or set(request) != {"notebook", "token"}:
+                self.reply(400, {"error": "Invalid connection check"})
+                return
+            notebook, token = request["notebook"], request["token"]
+            if not isinstance(notebook, str) or not re.fullmatch(NOTEBOOK_PATTERN, notebook) or not (
+                isinstance(token, str) and re.fullmatch(r"[!-~]{16,512}", token)
+            ):
+                self.reply(400, {"error": "Invalid connection check"})
+                return
+            try:
+                read_notebook("status", {"notebook": notebook}, {"check": Account(frozenset([notebook]), token)})
+            except (ValueError, OSError):
+                self.reply(422, {"error": "Kaggle could not verify this connection"})
+                return
+            self.reply(200, {"ok": True})
             return
         self.reply(200, rpc_response(request, self.server.accounts))
 
@@ -239,15 +259,19 @@ def main():
     parser.add_argument("--port", type=int, default=8710)
     args = parser.parse_args()
     token = os.environ.get("PLUXA_KAGGLE_EXTENSION_TOKEN", "")
-    if not re.fullmatch(r"[A-Za-z0-9_-]{32,256}", token):
-        parser.error("Configure a random extension bearer token.")
+    connection_token = os.environ.get("PLUXA_KAGGLE_CONNECTION_BEARER", "")
+    if not (token or connection_token) or any(
+        raw and not re.fullmatch(r"[A-Za-z0-9_-]{32,256}", raw) for raw in (token, connection_token)
+    ) or (token and token == connection_token):
+        parser.error("Configure distinct random bearer tokens for the enabled Kaggle endpoints.")
     try:
-        accounts = load_accounts(os.environ)
+        accounts = load_accounts(os.environ) if token else {}
     except ValueError as exc:
         parser.error(str(exc))
 
     with HTTPServer((args.bind, args.port), KaggleHandler) as server:
-        server.authorization = f"Bearer {token}".encode("ascii")
+        server.authorization = f"Bearer {token}".encode("ascii") if token else b""
+        server.connection_authorization = f"Bearer {connection_token}".encode("ascii") if connection_token else b""
         server.accounts = accounts
         server.serve_forever()
 

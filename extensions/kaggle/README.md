@@ -25,3 +25,19 @@ Existing single-account installs can continue to use `PLUXA_KAGGLE_NOTEBOOKS` an
 4. In MCP diagnostics as an admin, run `kaggle-accounts`, then `kaggle-status` with `{"account":"lab-a","notebook":"team-a/baseline"}`. Confirm the same notebook is denied under another alias and that a standard Pluxa account cannot discover the extension. `/health` checks adapter availability. Test an authorized notebook to verify the Kaggle credential.
 
 [Official Kaggle authentication](https://github.com/Kaggle/kaggle-cli/blob/main/docs/README.md#authentication) · [Notebook commands](https://github.com/Kaggle/kaggle-cli/blob/main/docs/kernels.md)
+
+## Self-service accounts in Console
+
+The Console shows **Kaggle accounts** under **Integrations**. Each signed-in user owns the connections they create. Saving a connection stores its display name, notebook reference and an encrypted credential. Test connection calls the private adapter with that owner's credential. Disconnect removes the stored connection. Revoke the corresponding token in Kaggle if it should stop working elsewhere as well.
+
+Enable the self-service path with these service settings:
+
+| Service | Setting | Value |
+| --- | --- | --- |
+| Hub | `PLUXA_KAGGLE_CHECK_URL` | Private adapter URL ending in `/connection/check` |
+| Hub and adapter | `PLUXA_KAGGLE_CONNECTION_BEARER` | Same independent random URL-safe bearer secret of at least 32 characters |
+| Hub | `PLUXA_KAGGLE_STORAGE_KEY` | Base64-encoded random 32-byte AES-256 key. Store with the operational secrets and retain for database recovery. |
+
+The adapter can run with only `PLUXA_KAGGLE_CONNECTION_BEARER` when static administrator tools are unnecessary. If both paths are enabled, use distinct bearer secrets. Keep this adapter on a private network accessible to the Hub. The check URL is deployment configuration. The account form asks for a notebook identifier and Kaggle API token. Private notebook checks are a useful way to verify actual account access.
+
+The self-service path supports connection management and read-only verification. Workflow dispatch, durable Kaggle jobs and artifact imports require an additional execution workflow. Existing administrator MCP tools continue to use their static account configuration.
