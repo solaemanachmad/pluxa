@@ -36,7 +36,6 @@
     PanelLeftOpen,
     Plus,
     Plug,
-    QrCode,
     RefreshCw,
   } from '@lucide/svelte';
 
@@ -3249,11 +3248,11 @@
     class="mobile-bar-center"
     class:active={activeTab === 'enroll'}
     aria-current={activeTab === 'enroll' ? 'page' : undefined}
-    aria-label="Pair machine"
-    title="Pair machine"
+    aria-label="Add machine"
+    title="Add machine"
     onclick={() => switchTab('enroll')}
   >
-    <QrCode size={20} strokeWidth={2.2} aria-hidden="true" />
+    <Plus size={20} strokeWidth={2.2} aria-hidden="true" />
   </button>
   <button class:active={activeTab === 'jobs'} aria-current={activeTab === 'jobs' ? 'page' : undefined} onclick={() => switchTab('jobs')}>
     <ListChecks size={18} strokeWidth={2} aria-hidden="true" />

@@ -18,10 +18,9 @@
     <div class="landing-width landing-bar">
       <a href="/" class="landing-brand" aria-label="Pluxa home"><PluxaLogo size={25} /> Pluxa</a>
       <div class="landing-actions">
+        <ThemeToggle {theme} onclick={toggleTheme} />
         {#if authenticated}
           <AccountMenu user={currentUser} {theme} onTheme={toggleTheme} {onSignOut} />
-        {:else}
-          <ThemeToggle {theme} onclick={toggleTheme} />
         {/if}
       </div>
     </div>

@@ -549,7 +549,8 @@
   .compute-shell {
     display: grid;
     gap: 14px;
-    max-width: 960px;
+    width: 100%;
+    max-width: 100%;
   }
   .compute-bar {
     display: flex;
