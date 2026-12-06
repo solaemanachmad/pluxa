@@ -17,6 +17,9 @@
   // Account-scoped notebook discovery & run submission
   let activeConnId = $state('');
   let notebooks = $state([]);
+  let datasetSearch = $state('');
+  let datasets = $state(null);
+  let datasetLoading = $state(false);
   let nbLoading = $state(false);
   let nbPage = $state(1);
   let nbSearch = $state('');
@@ -27,7 +30,7 @@
   let runTarget = $state('');
   let sourceRepo = $state('solaemanachmad/pluxa');
   let sourcePath = $state('notebooks/run.ipynb');
-  let revision = $state('main');
+  let revision = $state('');
   let accelerator = $state('cpu');
   let submitBusy = $state(false);
 
@@ -48,9 +51,6 @@
     });
     const result = await response.json();
     if (!response.ok) {
-      if (response.status === 422 && suffix.endsWith('/check')) {
-        throw new Error('Kaggle could not verify access. Open the notebook link and confirm it exists and has a saved run. Use Edit to correct the link or replace the token.');
-      }
       throw new Error(result.error || 'Could not update Kaggle connections.');
     }
     return result;
@@ -143,8 +143,28 @@
       return;
     }
     activeConnId = conn.id;
+    datasets = null;
+    datasetSearch = '';
     runTarget = conn.notebook || (conn.kaggle_username ? `${conn.kaggle_username}/` : '');
     await fetchNotebooks(conn.id, 1);
+  }
+
+  async function searchDatasets(event) {
+    event.preventDefault();
+    const id = activeConnId;
+    const query = datasetSearch.trim();
+    if (!id || !query || datasetLoading) return;
+    datasetLoading = true;
+    datasets = null;
+    try {
+      const params = new URLSearchParams({ search: query });
+      const result = await request('/' + encodeURIComponent(id) + '/datasets?' + params);
+      if (activeConnId === id) datasets = result.datasets;
+    } catch (error) {
+      if (activeConnId === id) notify(error.message, 'error');
+    } finally {
+      datasetLoading = false;
+    }
   }
 
   async function fetchNotebooks(connId = activeConnId, page = 1) {
@@ -182,6 +202,7 @@
   async function submitKaggleRun(event) {
     event.preventDefault();
     if (!activeConnId || !runTarget.trim() || submitBusy) return;
+    if (!confirm(`Send ${sourceRepo.trim()} at ${revision.trim()} to Kaggle as ${notebookReference(runTarget)}?`)) return;
     submitBusy = true;
     try {
       const response = await fetch('/api/kaggle/runs', {
@@ -235,7 +256,7 @@
         <label>Default notebook (optional) <input class="input" bind:value={notebook} placeholder="Kaggle notebook URL or owner/slug" maxlength="512" /></label>
         <label>API token <input class="input" type="password" bind:value={credential}
                                 maxlength="512" autocomplete="off" aria-describedby="kaggle-token-help" required={!editingId} /></label>
-        <p id="kaggle-token-help">{editingId ? 'Leave the token field blank to keep the saved token.' : 'Paste a Kaggle API token (KGAT_...) or kaggle.json credentials.'}</p>
+        <p id="kaggle-token-help">{editingId ? 'Leave the field blank to keep the saved token. Kaggle MCP uses KGAT API tokens.' : 'Paste a Kaggle API token (KGAT_...). It is used with the official Kaggle MCP server.'}</p>
         <a href="https://www.kaggle.com/settings/api" target="_blank" rel="noreferrer">Open Kaggle API settings</a>
         <button type="submit" class="btn btn-primary" disabled={busy}>{editingId ? 'Save changes' : 'Save connection'}</button>
       </form>
@@ -334,6 +355,28 @@
             </div>
           {/if}
 
+          <details>
+            <summary>Datasets</summary>
+            <form class="kaggle-drawer-tools" onsubmit={searchDatasets}>
+              <input class="input" type="search" aria-label="Search Kaggle datasets" bind:value={datasetSearch} maxlength="120" required />
+              <button type="submit" class="btn btn-sm" disabled={datasetLoading}>Search</button>
+            </form>
+            {#if datasetLoading}
+              <p role="status">Searching datasets…</p>
+            {:else if datasets?.length}
+              <ul>
+                {#each datasets as dataset (dataset.reference)}
+                  <li>
+                    <a href={dataset.url} target="_blank" rel="noreferrer">{dataset.title}</a>
+                    {#if dataset.version}<span>Version {dataset.version}</span>{/if}
+                  </li>
+                {/each}
+              </ul>
+            {:else if datasets}
+              <p>No datasets found.</p>
+            {/if}
+          </details>
+
           <form class="kaggle-run-form" onsubmit={submitKaggleRun}>
             <h4>Run approved notebook</h4>
             <div class="field-grid-2">
@@ -352,13 +395,13 @@
             <div class="field-grid-2">
               <label>
                 Source repository
-                <input class="input mono" type="text" bind:value={sourceRepo} />
+                <input class="input mono" type="text" bind:value={sourceRepo} placeholder="owner/public-repository" required />
               </label>
               <label>
                 Notebook path &amp; revision
                 <div style="display:grid;grid-template-columns:2fr 1fr;gap:6px">
-                  <input class="input mono" type="text" bind:value={sourcePath} placeholder="notebooks/run.ipynb" />
-                  <input class="input mono" type="text" bind:value={revision} placeholder="main" required />
+                  <input class="input mono" type="text" bind:value={sourcePath} placeholder="notebooks/run.ipynb" required />
+                  <input class="input mono" type="text" bind:value={revision} placeholder="40-character commit SHA" pattern={'[0-9a-fA-F]{40}'} required />
                 </div>
               </label>
             </div>

@@ -26,18 +26,30 @@ Existing single-account installs can continue to use `PLUXA_KAGGLE_NOTEBOOKS` an
 
 [Official Kaggle authentication](https://github.com/Kaggle/kaggle-cli/blob/main/docs/README.md#authentication) · [Notebook commands](https://github.com/Kaggle/kaggle-cli/blob/main/docs/kernels.md)
 
-## Self-service accounts in Console
+## Self-service with official Kaggle MCP
 
-The Console shows **Kaggle accounts** under **Integrations**. Each signed-in user owns the connections they create. Saving a connection stores its display name, notebook reference and an encrypted credential. Test connection calls the private adapter with that owner's credential. Disconnect removes the stored connection. Revoke the corresponding token in Kaggle if it should stop working elsewhere as well.
+In **Integrations → Kaggle accounts**, add a Kaggle API token (KGAT) and verify
+the account. Core uses the official `https://www.kaggle.com/mcp` endpoint for
+account discovery, notebooks, dataset search, submission, status and outputs.
+Pluxa's MCP tools use the same owner-scoped account and run records as the Console.
+The static administrator adapter above is independent of this integration.
 
-Enable the self-service path with these service settings:
+- Set `PLUXA_KAGGLE_STORAGE_KEY` to the existing base64-encoded 32-byte
+  encryption key. Keep this key across revisions to preserve saved tokens.
+- The Hub needs outbound HTTPS to `www.kaggle.com` and
+  `raw.githubusercontent.com`. The old self-service check URL and adapter
+  bearer are not used by the Hub. A loopback-only MCP override is available
+  for integration testing via `PLUXA_KAGGLE_MCP_URL`.
+- Replace legacy credentials via Edit with a KGAT token. Verification derives
+  the username from owned notebook references returned by Kaggle. If there is
+  no owned notebook, create one directly in Kaggle first.
+- For execution, enter a public GitHub repository as `owner/repo`, the path
+  to an nbformat 4 notebook, and a full 40-character commit SHA. Pluxa reads
+  the original notebook bytes at that commit. Target updates require an
+  owned private Python notebook and preserve its existing dataset references.
+  New notebooks are private and require Kaggle to confirm the target is absent.
+- Dataset search opens catalog entries in Kaggle. Runs track the specific
+  returned notebook version. An uncertain submission requires manual review
+  and is not replayed automatically.
 
-| Service | Setting | Value |
-| --- | --- | --- |
-| Hub | `PLUXA_KAGGLE_CHECK_URL` | Private adapter URL ending in `/connection/check` |
-| Hub and adapter | `PLUXA_KAGGLE_CONNECTION_BEARER` | Same independent random URL-safe bearer secret of at least 32 characters |
-| Hub | `PLUXA_KAGGLE_STORAGE_KEY` | Base64-encoded random 32-byte AES-256 key. Store with the operational secrets and retain for database recovery. |
-
-The adapter can run with only `PLUXA_KAGGLE_CONNECTION_BEARER` when static administrator tools are unnecessary. If both paths are enabled, use distinct bearer secrets. Keep this adapter on a private network accessible to the Hub. The check URL is deployment configuration. The account form asks for a notebook identifier and Kaggle API token. Private notebook checks are a useful way to verify actual account access.
-
-The self-service path supports connection management and read-only verification. Workflow dispatch, durable Kaggle jobs and artifact imports require an additional execution workflow. Existing administrator MCP tools continue to use their static account configuration.
+See the [official Kaggle MCP tools and authentication](https://www.kaggle.com/docs/mcp).
