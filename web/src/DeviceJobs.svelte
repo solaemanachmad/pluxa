@@ -1,4 +1,5 @@
 <script>
+  import { Play } from '@lucide/svelte';
   import Artifacts from './Artifacts.svelte';
 
   let { token, device, online } = $props();
@@ -79,55 +80,82 @@
   });
 </script>
 
-<section class="card">
-  <div class="card-body">
-    <label>
-      Inspection
-      <select class="input" bind:value={kind} disabled={submitting} onchange={() => requestKey = ''}>
-        <option value="inspect">Standard</option><option value="deep">Deep</option>
-      </select>
-    </label>
-    <label>
-      Priority
-      <select class="input" bind:value={priority} disabled={!online || submitting} onchange={() => requestKey = ''}>
-        <option value={-1}>Low</option><option value={0}>Normal</option><option value={1}>High</option>
-      </select>
-    </label>
-    <label>
-      Delay (seconds)
-      <input class="input" type="number" min="0" max="300" bind:value={delay} disabled={!online || submitting}
-             oninput={() => requestKey = ''} />
-    </label>
-    <button class="btn btn-primary" onclick={submit} disabled={!online || submitting}>
-      {submitting ? 'Submitting…' : 'Inspect device'}
-    </button>
-    {#if !online}<p>Connect this device to start a new inspection.</p>{/if}
+<section class="device-job-workspace" aria-label="Device jobs">
+  <form class="job-create" onsubmit={(event) => { event.preventDefault(); submit(); }}>
+    <div class="job-create-main">
+      <label>
+        Inspection type
+        <select class="input" bind:value={kind} disabled={!online || submitting} onchange={() => requestKey = ''}>
+          <option value="inspect">Standard</option><option value="deep">Deep</option>
+        </select>
+      </label>
+      <button class="btn btn-primary" type="submit" disabled={!online || submitting}>
+        <Play size={15} aria-hidden="true" />
+        {submitting ? 'Starting…' : 'Start inspection'}
+      </button>
+    </div>
+    <details class="job-advanced">
+      <summary>Scheduling options</summary>
+      <div>
+        <label>
+          Priority
+          <select class="input" bind:value={priority} disabled={!online || submitting} onchange={() => requestKey = ''}>
+            <option value={-1}>Low</option><option value={0}>Normal</option><option value={1}>High</option>
+          </select>
+        </label>
+        <label>
+          Delay in seconds
+          <input class="input" type="number" min="0" max="300" bind:value={delay} disabled={!online || submitting}
+                 oninput={() => requestKey = ''} />
+        </label>
+      </div>
+    </details>
+    {#if !online}<p>Connect this device to start an inspection.</p>{/if}
+  </form>
+
+  <div class="device-job-history">
+    <h2>Inspection history</h2>
     {#if error}<p role="alert">{error}</p>{/if}
     {#if loading}
       <p role="status">Loading jobs…</p>
     {:else if !jobs.some(job => job.device_id === device)}
       <p>No device jobs yet.</p>
     {:else}
-      <ul>
+      <ul class="device-job-list">
         {#each jobs.filter(job => job.device_id === device) as job (job.id)}
           <li>
-            <time datetime={job.created_at}>{new Date(job.created_at).toLocaleString()}</time>
-            <span class="status-dot" data-state={job.status} role="img" aria-label={job.status} title={job.status}></span>
-            <span> · {job.stage} ({job.progress}%){job.attempt ? ` · Attempt ${job.attempt}` : ''}</span>
-            {#if job.status === 'retrying' || (job.status === 'queued' && job.delay_seconds)}
-              <span> · Eligible <time datetime={job.available_at}>{new Date(job.available_at).toLocaleString()}</time></span>
-            {/if}
-            {#if job.finished_at}
-              <span> · Finished <time datetime={job.finished_at}>{new Date(job.finished_at).toLocaleString()}</time></span>
-            {/if}
-            {#if job.result?.os}
-              <span> · {job.result.os} / {job.result.arch}{job.result.entries !== undefined && job.result.entries !== null ? ` · ${job.result.entries} entries` : ''}</span>
-            {/if}
-            {#if ['queued', 'retrying', 'running'].includes(job.status)}
-              <button class="btn btn-sm" onclick={() => cancel(job.id)} disabled={cancelling !== ''}>Cancel</button>
-            {/if}
-            <button class="btn btn-sm" aria-expanded={artifactJob === job.id}
-                    onclick={() => artifactJob = artifactJob === job.id ? '' : job.id}>Artifacts</button>
+            <div class="device-job-row">
+              <div class="device-job-summary">
+                <div class="device-job-title">
+                  <span class="status-dot" data-state={job.status} aria-hidden="true"></span>
+                  <strong>{job.kind === 'deep' ? 'Deep inspection' : 'Standard inspection'}</strong>
+                  <span class="device-job-state">{job.status}</span>
+                </div>
+                <div class="device-job-meta">
+                  <time datetime={job.created_at}>{new Date(job.created_at).toLocaleString()}</time>
+                  {#if ['queued', 'retrying', 'running'].includes(job.status)}
+                    <span>{job.stage} · {job.progress}%</span>
+                  {/if}
+                  {#if job.status === 'retrying' || (job.status === 'queued' && job.delay_seconds)}
+                    <span>Eligible <time datetime={job.available_at}>{new Date(job.available_at).toLocaleString()}</time></span>
+                  {/if}
+                  {#if job.attempt > 1}<span>Attempt {job.attempt}</span>{/if}
+                  {#if job.finished_at}
+                    <span>Finished <time datetime={job.finished_at}>{new Date(job.finished_at).toLocaleString()}</time></span>
+                  {/if}
+                  {#if job.result?.os}
+                    <span>{job.result.os} / {job.result.arch}{job.result.entries != null ? ' · ' + job.result.entries + ' entries' : ''}</span>
+                  {/if}
+                </div>
+              </div>
+              <div class="device-job-actions">
+                <button class="btn btn-sm" aria-expanded={artifactJob === job.id}
+                        onclick={() => artifactJob = artifactJob === job.id ? '' : job.id}>Artifacts</button>
+                {#if ['queued', 'retrying', 'running'].includes(job.status)}
+                  <button class="btn btn-sm" onclick={() => cancel(job.id)} disabled={cancelling !== ''}>Cancel job</button>
+                {/if}
+              </div>
+            </div>
             {#if artifactJob === job.id}
               <Artifacts {token} jobId={job.id} />
             {/if}
@@ -137,3 +165,27 @@
     {/if}
   </div>
 </section>
+
+<style>
+  .device-job-workspace { display: grid; gap: 22px; padding: clamp(12px, 3vw, 24px); }
+  .job-create { display: grid; gap: 12px; padding-bottom: 18px; border-bottom: 1px solid var(--border); }
+  .job-create-main { display: flex; flex-wrap: wrap; align-items: end; gap: 10px; }
+  label { display: grid; gap: 5px; color: var(--text-secondary); font-size: 13px; }
+  .job-create-main label, .job-advanced label { min-width: 130px; }
+  .job-create-main :is(select, button), .job-advanced .input { min-height: 38px; }
+  .job-advanced summary { cursor: pointer; width: fit-content; color: var(--text-secondary); font-size: 13px; }
+  .job-advanced > div { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 10px; }
+  .job-create p, .device-job-history > p { margin: 0; color: var(--text-secondary); }
+  .device-job-history h2 { margin: 0 0 12px; font-size: 16px; }
+  .device-job-list { list-style: none; padding: 0; margin: 0; }
+  .device-job-list li { border-top: 1px solid var(--border); padding-block: 12px; }
+  .device-job-row { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 10px; }
+  .device-job-summary { min-width: 0; }
+  .device-job-title, .device-job-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 9px; }
+  .device-job-state { color: var(--text-secondary); text-transform: capitalize; }
+  .device-job-meta { display: flex; flex-wrap: wrap; gap: 5px 12px; margin-top: 5px; color: var(--text-secondary); font-size: 12px; }
+  @media (max-width: 680px) {
+    .job-create-main label { flex: 1 1 125px; min-width: 0; }
+    .job-create-main :is(select, button), .device-job-actions button { min-height: 44px; }
+  }
+</style>

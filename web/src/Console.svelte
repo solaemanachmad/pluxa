@@ -17,6 +17,7 @@
     Package,
     Terminal,
     Search,
+    SlidersHorizontal,
     Copy,
     Link,
     Maximize,
@@ -317,6 +318,19 @@
     audit: 'Activity',
     account: 'Account'
   };
+
+  const canManageExtensions = $derived(['admin', 'super_admin'].includes(currentUser?.role));
+
+  function prepareKaggleExtension() {
+    newExtName = 'Kaggle Research';
+    newExtSlug = 'kaggle';
+    newExtEndpoint = '';
+    newExtHealth = '';
+    newExtToken = '';
+    newExtAdminOnly = true;
+    extNotice = '';
+    showAddExt = true;
+  }
 
   function openIntegrations() {
     switchTab('extensions');
@@ -927,11 +941,13 @@
   const activeCapabilities = $derived(deviceCapabilities(selectedMachine?.raw));
   const canSendScreenInput = $derived(activeCapabilities.screenInput);
   let desktopWindowError = $state('');
+  let desktopWindowsLoading = $state(false);
   let desktopWindowDevice = $state('');
 
   async function readDesktopWindows() {
     const device = selectedDevice?.device_id;
-    if (!device || !activeCapabilities.windows) return;
+    if (!device || !activeCapabilities.windows || desktopWindowsLoading) return;
+    desktopWindowsLoading = true;
     desktopWindowError = '';
     desktopWindows = [];
     desktopWindowDevice = device;
@@ -939,9 +955,14 @@
       const response = await callMcpTool('desktop_windows', { device });
       const content = response.result?.content?.[0]?.text;
       if (response.result?.isError) throw new Error(content || 'Window list unavailable.');
-      if (selectedDevice?.device_id === device) desktopWindows = JSON.parse(content).windows;
+      if (selectedDevice?.device_id === device) {
+        desktopWindows = JSON.parse(content).windows || [];
+        if (!desktopWindows.length) desktopWindowError = 'No windows found.';
+      }
     } catch (error) {
       if (selectedDevice?.device_id === device) desktopWindowError = error.message;
+    } finally {
+      desktopWindowsLoading = false;
     }
   }
 
@@ -2360,22 +2381,6 @@
                                    callTool={callMcpTool} />
                 {/key}
               {/if}
-              {#if activeCapabilities.windows}
-                <div class="screen-toolbar">
-                  <button class="btn btn-sm" onclick={readDesktopWindows}>List windows</button>
-                  {#if desktopWindowDevice === selectedDevice.device_id && desktopWindows.length}
-                    <select class="input" aria-label="Focus desktop window" onchange={focusDesktopWindow}>
-                      <option value="">Entire screen</option>
-                      {#each desktopWindows as window (window.window_id)}
-                        <option value={window.window_id}>{window.title}</option>
-                      {/each}
-                    </select>
-                  {/if}
-                  {#if desktopWindowDevice === selectedDevice.device_id && desktopWindowError}
-                    <span role="status">{desktopWindowError}</span>
-                  {/if}
-                </div>
-              {/if}
               <div class="screen-toolbar">
                 <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
                   <button class="btn btn-sm" class:btn-emerald={screenAuto} onclick={() => { screenAuto = !screenAuto; if (screenAuto) captureScreenFrame(); }}>
@@ -2383,17 +2388,17 @@
                     <span>{screenAuto ? 'Live' : 'Start Live'}</span>
                   </button>
                   <button class="btn btn-sm" onclick={captureScreenFrame} disabled={screenLoading}>
+                    <RefreshCw size={15} aria-hidden="true" />
                     {screenLoading ? 'Capturing…' : 'Refresh'}
                   </button>
-                  <button class="btn btn-sm" type="button"
-                          aria-pressed={screenFocusMode}
-                          onclick={() => (screenFocusMode = !screenFocusMode)}>
-                    {#if screenFocusMode}<Minimize size={15} aria-hidden="true" /> Exit focus
-                    {:else}<Maximize size={15} aria-hidden="true" /> Focus{/if}
-                  </button>
+                  {#if screenFocusMode}
+                    <button class="btn btn-sm" type="button" onclick={() => (screenFocusMode = false)}>
+                      <Minimize size={15} aria-hidden="true" /> Exit focus
+                    </button>
+                  {/if}
                   <button class="btn btn-sm" type="button" aria-expanded={showScreenSizing}
                           aria-controls="screen-sizing" onclick={() => (showScreenSizing = !showScreenSizing)}>
-                    Display
+                    <SlidersHorizontal size={15} aria-hidden="true" /> Options
                   </button>
                   <button class="icon-btn" onclick={toggleScreenFullscreen} disabled={!screenImg}
                           aria-label={screenFullscreen ? 'Exit fullscreen' : 'Fullscreen'}
@@ -2408,6 +2413,11 @@
               </div>
 
               <div class="screen-sizing" id="screen-sizing" hidden={!showScreenSizing}>
+                {#if !screenFocusMode}
+                  <button class="btn btn-sm" type="button" onclick={() => { screenFocusMode = true; showScreenSizing = false; }}>
+                    <Maximize size={15} aria-hidden="true" /> Focus workspace
+                  </button>
+                {/if}
                 <label>
                   Screen height
                   <input type="range" min="35" max="95" step="5" value={screenHeight ?? 80}
@@ -2431,6 +2441,22 @@
                 <button class="btn btn-sm" type="button" aria-pressed={screenSizeMode === 'wide'}
                         onclick={() => (screenSizeMode = screenSizeMode === 'fit' ? 'wide' : 'fit')}>Fill width</button>
                 <button class="btn btn-sm" type="button" onclick={() => { screenHeight = null; screenSizeMode = 'fit'; }}>Reset</button>
+              {#if activeCapabilities.windows}
+                <div class="screen-window-options">
+                  <button class="btn btn-sm" onclick={readDesktopWindows} disabled={desktopWindowsLoading}>{desktopWindowsLoading ? 'Loading windows…' : 'List windows'}</button>
+                  {#if desktopWindowDevice === selectedDevice.device_id && desktopWindows.length}
+                    <select class="input" aria-label="Focus desktop window" onchange={focusDesktopWindow}>
+                      <option value="">Entire screen</option>
+                      {#each desktopWindows as window (window.window_id)}
+                        <option value={window.window_id}>{window.title}</option>
+                      {/each}
+                    </select>
+                  {/if}
+                  {#if desktopWindowDevice === selectedDevice.device_id && desktopWindowError}
+                    <span role="status">{desktopWindowError}</span>
+                  {/if}
+                </div>
+              {/if}
               </div>
 
               {#if screenError}
@@ -2629,41 +2655,6 @@
       <!-- 2.5 PLUGGABLE EXTENSIONS (CABUT-COLOK MCP MODULES) -->
       {#if activeTab === 'extensions'}
         <div class="integrations-page">
-          <div class="integration-grid">
-            <section class="card integration-card">
-              <h2>RustDesk</h2>
-              <p>Open a remote desktop session in the RustDesk client.</p>
-              <a href="https://rustdesk.com/docs/en/client/" target="_blank" rel="noreferrer">Set up RustDesk</a>
-            </section>
-            <section class="card integration-card">
-              <h2>Hermes</h2>
-              <p>Add Pluxa as an MCP server in your Hermes client.</p>
-              <div class="integration-links">
-                <button class="btn btn-sm" disabled={!mcpEndpoint}
-                        onclick={() => copyText(mcpEndpoint, 'hermes-mcp')}>
-                  {copiedKey === 'hermes-mcp' ? 'Copied' : 'Copy MCP URL'}
-                </button>
-                <a href="https://hermes-agent.nousresearch.com/docs/user-guide/features/mcp"
-                   target="_blank" rel="noreferrer">Setup guide</a>
-              </div>
-            </section>
-            <section class="card integration-card">
-              <h2>Kaggle</h2>
-              <p>Read notebook run status and output metadata through the Kaggle extension.</p>
-              {#if ['admin', 'super_admin'].includes(currentUser?.role) && !extensions.some(extension => extension.slug === 'kaggle')}
-                <button class="btn btn-sm" disabled={showAddExt} onclick={() => {
-                  newExtName = 'Kaggle Research';
-                  newExtSlug = 'kaggle';
-                  newExtEndpoint = '';
-                  newExtHealth = '';
-                  newExtToken = '';
-                  newExtAdminOnly = true;
-                  extNotice = '';
-                  showAddExt = true;
-                }}>Configure extension</button>
-              {/if}
-            </section>
-          </div>
           <div class="card">
             <div class="card-head">
               <div style="display:flex;align-items:center;gap:10px">
@@ -2671,22 +2662,28 @@
                 <span class="badge">{extensions.filter(e => e.enabled).length} active</span>
               </div>
               <div class="header-actions">
-                <button type="button" class="btn btn-sm" onclick={() => (activeTab = 'console')}>MCP diagnostics</button>
+                <button type="button" class="btn btn-sm" onclick={() => switchTab('console')}>Diagnostics</button>
                 <button class="hdr-ctrl hdr-icon" onclick={fetchExtensions} disabled={extLoading} title="Refresh">
                   <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg>
                 </button>
-                <button class="hdr-ctrl" class:hdr-primary={!showAddExt} class:hdr-secondary={showAddExt} onclick={() => (showAddExt = !showAddExt)}>
-                  {#if showAddExt}
-                    <span>Cancel</span>
-                  {:else}
-                    <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2.5"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
-                    <span>Add extension</span>
-                  {/if}
-                </button>
+                {#if canManageExtensions}
+                  <button type="button" class="btn btn-sm" class:btn-primary={!showAddExt}
+                          aria-expanded={showAddExt} onclick={() => (showAddExt = !showAddExt)}>
+                    {#if !showAddExt}<Plus size={15} aria-hidden="true" />{/if}
+                    {showAddExt ? 'Close form' : 'Add extension'}
+                  </button>
+                {/if}
               </div>
             </div>
 
-            {#if showAddExt}
+            <div class="extension-intro">
+              <p>Connect an MCP server to expose its tools through Pluxa.</p>
+              {#if canManageExtensions && !extensions.some(extension => extension.slug === 'kaggle')}
+                <button type="button" class="btn btn-sm" disabled={showAddExt} onclick={prepareKaggleExtension}>Kaggle template</button>
+              {/if}
+            </div>
+
+            {#if showAddExt && canManageExtensions}
               <form class="card-body" style="border-bottom:1px solid var(--border)" onsubmit={addExtension}>
                 <div class="field-grid-2">
                   <div>
@@ -2744,6 +2741,7 @@
                       </div>
                     </div>
 
+                    {#if canManageExtensions}
                     <div class="ext-actions">
                       <button
                         class="hdr-ctrl hdr-icon"
@@ -2765,15 +2763,16 @@
                         class="toggle-switch"
                         class:on={ex.enabled}
                         onclick={() => toggleExtension(ex.slug, !ex.enabled)}
-                        title={ex.enabled ? 'Disable Module' : 'Enable Module'}
-                        aria-label={`Toggle ${ex.name}`}
+                        title={ex.enabled ? 'Disable extension' : 'Enable extension'}
+                        aria-label={`Toggle ${ex.name}`} aria-pressed={ex.enabled}
                       >
                         <span class="toggle-knob"></span>
                       </button>
                     </div>
+                    {/if}
                   </div>
 
-                  {#if editingExtTokenSlug === ex.slug}
+                  {#if canManageExtensions && editingExtTokenSlug === ex.slug}
                     <form class="ext-token-bar" onsubmit={(e) => saveExtToken(ex.slug, e)}>
                       <input class="input mono ext-token-input" type="password" bind:value={extTokenDraft} placeholder={`Bearer token for ${ex.name} (empty to clear)`} />
                       <button class="hdr-ctrl hdr-primary" type="submit">Save</button>

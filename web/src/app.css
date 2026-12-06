@@ -2961,3 +2961,25 @@ html, body {
   .ws-view-select select { min-height: 44px; flex: 1; min-width: 0; color: var(--text); }
   .ws-screen-wrap { padding: 4px; }
 }
+
+/* Keep adjacent Files controls on one baseline. */
+.cloud-bar-right { --file-control-size: 36px; }
+.cloud-bar-right :is(.cloud-search, .icon-btn, .files-upload) {
+  box-sizing: border-box;
+  min-height: var(--file-control-size);
+  height: var(--file-control-size);
+}
+.cloud-bar-right .icon-btn { width: var(--file-control-size); }
+.screen-window-options, .extension-intro {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+}
+.screen-window-options { flex-basis: 100%; }
+.screen-window-options .input { max-width: min(320px, 100%); }
+.extension-intro { justify-content: space-between; padding: 12px 16px; border-bottom: 1px solid var(--border); }
+.extension-intro p { margin: 0; color: var(--text-secondary); font-size: 13px; }
+@media (max-width: 680px) {
+  .cloud-bar-right { --file-control-size: 44px; }
+}
