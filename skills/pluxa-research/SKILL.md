@@ -8,19 +8,17 @@ description: Structured workflow for academic paper search, arXiv/PDF RAG ingest
 Use this skill whenever the user asks to discover papers, ingest PDFs, index code references, verify citations, or connect literature directly to ML experiments.
 
 ## Workflow
-1. **Discover & verify papers**:
-   - Call `research-search_papers` (queries OpenAlex, Semantic Scholar, and arXiv with deduplication and direct PDF URLs).
-   - Call `research-lookup_doi` to verify bibliographic metadata via CrossRef when a DOI is available.
-   - For up-to-date library/framework docs, call `research-search_docs` (Context7 / PyPI).
+1. **Discover & verify papers / docs**:
+   - Call `research-find(query=...)` to search OpenAlex, Semantic Scholar, and arXiv with deduplication and direct PDF URLs, or `research-find(doi=...)` to verify a DOI via CrossRef.
+   - Call `research-docs` for up-to-date library/framework docs (Context7 / PyPI), or `research-fetch` to inspect a specific public page/API.
 2. **Ingest into the project knowledge base (RAG)**:
-   - For arXiv papers, call `research-ingest_arxiv(project, arxiv_id)` to fetch official metadata + PDF and store chunks in one step.
-   - For other open-access PDFs, call `research-ingest_pdf(project, title, pdf_url_or_key, ...)`.
-   - Query stored papers with `research-search_kb`, `research-list_papers`, and `research-get_paper`.
-3. **Track verified code references (`paper <-> code`)**:
-   - Whenever a paper has an official GitHub repository, HuggingFace model, or reference implementation, record it with `research-save_code_ref` (including `repo_or_url`, pinned `git_ref`/commit SHA, `file_path`, and linked `paper_id`).
-   - Retrieve saved references later with `research-list_code_refs`.
+   - Call `research-ingest(project, source=...)` to auto-ingest an arXiv ID/URL, public PDF URL, or storage key into the project RAG store.
+   - Manage and query stored literature with `research-kb`, `research-papers` (`list` | `get` | `review` | `delete`), and `research-notes` (`context` | `save` | `list` | `delete`).
+3. **Track verified code & dataset references (`paper <-> code`)**:
+   - Record official GitHub repositories, HuggingFace models, or reference code with `research-refs(action="save", project=..., title=..., repo_or_url=..., git_ref=..., file_path=..., paper_id=...)` and browse them with `research-refs(action="list", ...)`.
+   - Track research datasets with `research-datasets` and snapshot entire projects with `research-backup`.
 4. **Produce verified citations & manuscripts**:
-   - Always generate BibTeX with `research-cite_bibtex` (single DOI/arXiv/paper_id) or `research-export_bibtex` (project-wide) instead of inventing citations from memory.
-   - Use `research-paper_matrix` and `research-latex_manuscript` when drafting literature reviews or LaTeX papers.
+   - Always generate BibTeX with `research-cite` (`paper_id`, `doi`, `arxiv_id`, or `project`) instead of inventing citations from memory.
+   - Use `research-write` (`kind="matrix" | "table" | "manuscript" | "check"`) for literature matrices, experiment comparison tables, LaTeX drafts, and LaTeX syntax checks.
 5. **Bridge research to execution**:
    - When the user is ready to reproduce or extend a paper's code, hand off the saved GitHub repo + pinned commit SHA to the `pluxa-compute` workflow (`github_get_repo_ref` → `kaggle_prepare_run` → `kaggle_submit_run`).
