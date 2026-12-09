@@ -18,6 +18,8 @@
   import {
     AppWindow,
     ArrowLeft,
+    ArrowUpRight,
+    BookOpen,
     Check,
     Cpu,
     FolderOpen,
@@ -47,10 +49,12 @@
   } from '@lucide/svelte';
 
   let computeModPromise;
+  let researchModPromise;
   let terminalModPromise;
   let jobsModPromise;
   let skillsModPromise;
   const loadComputeWorkspace = () => (computeModPromise ??= import('./ComputeWorkspace.svelte'));
+  const loadResearchWorkspace = () => (researchModPromise ??= import('./ResearchWorkspace.svelte'));
   const loadInteractiveTerminal = () => (terminalModPromise ??= import('./InteractiveTerminal.svelte'));
   const loadJobs = () => (jobsModPromise ??= import('./Jobs.svelte'));
   const loadSkillsManager = () => (skillsModPromise ??= import('./SkillsManager.svelte'));
@@ -328,6 +332,7 @@
     fleet: 'Machines',
     jobs: 'Jobs',
     compute: 'Compute',
+    research: 'Research',
     files: 'Files',
     enroll: 'Add machine',
     extensions: 'Integrations',
@@ -526,7 +531,7 @@
     await fetchExtensions();
   }
 
-  const VALID_TABS = new Set(['fleet', 'jobs', 'compute', 'enroll', 'extensions', 'console', 'audit', 'account']);
+  const VALID_TABS = new Set(['fleet', 'jobs', 'compute', 'research', 'enroll', 'extensions', 'console', 'audit', 'account']);
 
   function syncConsoleUrl(push = false) {
     const params = new URLSearchParams(window.location.search);
@@ -1999,6 +2004,13 @@
           </span>
         </button>
 
+        <button class="side-item" class:active={activeTab === 'research'} aria-current={activeTab === 'research' ? 'page' : undefined} onclick={() => switchTab('research')} title="Research">
+          <span class="side-item-left">
+            <BookOpen size={16} strokeWidth={2} aria-hidden="true" />
+            {#if !sidebarCollapsed}<span>Research</span>{/if}
+          </span>
+        </button>
+
         <button class="side-item" class:active={activeTab === 'jobs'} aria-current={activeTab === 'jobs' ? 'page' : undefined} onclick={() => switchTab('jobs')} title="Jobs">
           <span class="side-item-left">
             <ListChecks size={16} strokeWidth={2} aria-hidden="true" />
@@ -2994,8 +3006,18 @@
                       </div>
                     </div>
 
-                    {#if canManageExtensions}
+                    {#if canManageExtensions || (ex.slug === 'research' && ex.enabled)}
                     <div class="ext-actions">
+                      {#if ex.slug === 'research' && ex.enabled}
+                        <IconButton
+                          label="Open Research workspace"
+                          onclick={() => switchTab('research')}
+                        >
+                          <ArrowUpRight size={15} aria-hidden="true" />
+                        </IconButton>
+                      {/if}
+
+                      {#if canManageExtensions}
                       <IconButton
                         label={ex.has_token ? 'Bearer token (configured)' : 'Set bearer token'}
                         expanded={editingExtTokenSlug === ex.slug}
@@ -3025,6 +3047,7 @@
                       >
                         <span class="toggle-knob"></span>
                       </button>
+                      {/if}
                     </div>
                     {/if}
                   </div>
@@ -3292,6 +3315,21 @@
         {/await}
       {/if}
 
+      {#if activeTab === 'research'}
+        {#await loadResearchWorkspace()}
+          <PageCard label="Research workspace"><div class="empty-state"><strong>Loading research workspace…</strong></div></PageCard>
+        {:then { default: ResearchWorkspace }}
+          <ResearchWorkspace
+            token={sessionToken}
+            onOpenIntegrations={() => {
+              integrationsTab = 'mcp';
+              openIntegrations();
+            }}
+            onOpenCompute={() => switchTab('compute')}
+          />
+        {/await}
+      {/if}
+
       <!-- 5. BALANCED TABBED ACCOUNT SETTINGS -->
       {#if activeTab === 'account'}
         <PageCard label="Account" className="account-page">
@@ -3531,15 +3569,9 @@
           aria-label="Compute" title="Compute" onclick={() => switchTab('compute')}>
     <Cpu size={22} strokeWidth={2} aria-hidden="true" />
   </button>
-  <button
-    class="mobile-bar-center"
-    class:active={activeTab === 'enroll'}
-    aria-current={activeTab === 'enroll' ? 'page' : undefined}
-    aria-label="Add machine"
-    title="Add machine"
-    onclick={() => switchTab('enroll')}
-  >
-    <Plus size={22} strokeWidth={2.2} aria-hidden="true" />
+  <button class:active={activeTab === 'research'} aria-current={activeTab === 'research' ? 'page' : undefined}
+          aria-label="Research" title="Research" onclick={() => switchTab('research')}>
+    <BookOpen size={22} strokeWidth={2} aria-hidden="true" />
   </button>
   <button class:active={activeTab === 'jobs'} aria-current={activeTab === 'jobs' ? 'page' : undefined}
           aria-label="Jobs" title="Jobs" onclick={() => switchTab('jobs')}>

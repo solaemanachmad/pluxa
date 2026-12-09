@@ -1308,4 +1308,35 @@ impl Db {
             .await?;
         Ok(res.rows_affected())
     }
+
+    /// Seeds a managed extension on startup or updates its token if empty/unchanged,
+    /// preserving any manual enable/disable preference set by an admin.
+    pub async fn ensure_managed_extension(
+        &self,
+        slug: &str,
+        name: &str,
+        endpoint: &str,
+        health_url: &str,
+        token: &str,
+        admin_only: bool,
+    ) -> Result<()> {
+        let id = format!("ext_{}", Uuid::new_v4().simple());
+        query(
+            "INSERT INTO extensions (id, slug, name, endpoint, health_url, token, enabled, admin_only)
+             VALUES ($1, $2, $3, $4, $5, $6, TRUE, $7)
+             ON CONFLICT (slug) DO UPDATE
+             SET token = CASE WHEN extensions.token = '' OR extensions.endpoint = EXCLUDED.endpoint THEN EXCLUDED.token ELSE extensions.token END,
+                 health_url = CASE WHEN extensions.health_url = '' THEN EXCLUDED.health_url ELSE extensions.health_url END",
+        )
+        .bind(&id)
+        .bind(slug)
+        .bind(name)
+        .bind(endpoint)
+        .bind(health_url)
+        .bind(token)
+        .bind(admin_only)
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
 }

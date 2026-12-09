@@ -14,6 +14,7 @@ mod provider;
 mod pty;
 mod registry;
 mod relay;
+mod research;
 mod runs;
 mod shield;
 mod skills;
@@ -25,7 +26,7 @@ use auth::PairStore;
 use axum::{
     extract::DefaultBodyLimit,
     middleware,
-    routing::{delete, get, patch, post},
+    routing::{any, delete, get, patch, post},
     Router,
 };
 use config::Config;
@@ -54,6 +55,24 @@ async fn main() -> anyhow::Result<()> {
     info!("Connecting to PostgreSQL database...");
     let db = Db::connect(&config.database_url).await?;
     info!("PostgreSQL connected and migrations verified.");
+
+    if !config.research_token.is_empty() {
+        let base = if !config.research_internal_url.is_empty() {
+            config.research_internal_url.as_str()
+        } else {
+            config.research_url.trim_end_matches('/')
+        };
+        let endpoint = format!("{base}/mcp");
+        let health = format!("{base}/health");
+        if let Err(err) = db
+            .ensure_managed_extension("research", "Research", &endpoint, &health, &config.research_token, false)
+            .await
+        {
+            tracing::warn!(%err, "Failed to auto-register Research extension");
+        } else {
+            info!(%endpoint, "Research extension synchronized.");
+        }
+    }
 
     let kaggle = kaggle::Service::from_env()?;
     let state = AppState {
@@ -121,6 +140,11 @@ async fn main() -> anyhow::Result<()> {
             post(portal::update_extension_token),
         )
         .route("/api/extensions/delete", post(portal::delete_extension))
+        .route("/api/research/status", get(research::status))
+        .route(
+            "/api/research/*path",
+            any(research::proxy).layer(DefaultBodyLimit::max(55 * 1024 * 1024)),
+        )
         .route("/api/skills", get(skills::list).post(skills::create))
         .route(
             "/api/skills/:slug",

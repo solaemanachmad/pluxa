@@ -154,9 +154,6 @@ jobs:
               fi
             fi
           fi
-          echo "==> Building & starting Pluxa Core..."
-          $DOCKER compose -f compose.yml up -d --build
-
           if [ ! -d ~/pluxa-research/.git ]; then
             git clone https://github.com/solaemanachmad/pluxa-research.git ~/pluxa-research
           fi
@@ -178,7 +175,24 @@ jobs:
             chmod 600 ~/pluxa-research/.env
           fi
 
-          echo "==> Building & starting Pluxa Research (v0.3.0)..."
+          RESEARCH_HUB_TOKEN=$(grep -E '^HUB_TOKEN=' ~/pluxa-research/.env | head -n1 | cut -d= -f2- | tr -d '\r')
+          if [ -n "$RESEARCH_HUB_TOKEN" ]; then
+            grep -vE '^(RESEARCH_TOKEN|RESEARCH_INTERNAL_URL)=' ~/pluxa/.env > ~/pluxa/.env.tmp || true
+            {
+              cat ~/pluxa/.env.tmp
+              echo "RESEARCH_INTERNAL_URL=http://pluxa-research:8000"
+              echo "RESEARCH_TOKEN=${RESEARCH_HUB_TOKEN}"
+            } > ~/pluxa/.env
+            rm -f ~/pluxa/.env.tmp
+            chmod 600 ~/pluxa/.env
+          fi
+
+          cd ~/pluxa
+          echo "==> Building & starting Pluxa Core..."
+          $DOCKER compose -f compose.yml up -d --build
+
+          cd ~/pluxa-research
+          echo "==> Building & starting Pluxa Research (v0.4.0)..."
           $DOCKER compose -f compose.pluxa.yml up -d --build
           $DOCKER image prune -f
 
