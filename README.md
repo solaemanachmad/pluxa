@@ -1,118 +1,85 @@
-# Pluxa (`pluxa.tech`) — Universal Multi-Device Remote MCP Hub & 9Router Stack
+# Pluxa
 
-A lightweight, high-performance **Cloud Relay MCP Hub (`hub`) + Multi-Device Agent (`agent`)** written in **Rust** with an embedded **Svelte 5** dashboard. Designed for self-hosting on **Oracle Cloud** under **`pluxa.tech`** (`mcp.pluxa.tech` & `router.pluxa.tech`) to securely connect workstations, lab machines, and Docker containers to any AI assistant.
+A self-hosted control plane and MCP hub for paired machines, Kaggle compute, and AI assistants.
 
-### Platform scope
-
-Pluxa manages paired devices, access policy, job history, and artifacts. The Hub exposes those capabilities through MCP for AI clients and through the Console for operators. Agent-advertised capabilities determine whether the Console offers live terminal or desktop actions.
-
-Use an established remote desktop client such as RustDesk for operator-driven remote sessions. Use an AI computer-use client such as Hermes when a model needs to operate a desktop. Keep these sessions under the chosen client's connection and consent controls. Pluxa's built-in Screen feature remains available on agents that advertise it.
-
-Research services can extend the Hub through MCP. The [Kaggle extension](extensions/kaggle/README.md) is an example for administrator-scoped notebook status and output metadata.
-
-### Supported AI Clients & LLMs
-- **WorkBuddy (Tencent WorkBuddy / CodeBuddy)**
-- **Claude (Claude.ai Web, Claude Desktop, Claude Code CLI)**
-- **ChatGPT (Custom MCP Connectors)**
-- **Gemini (Antigravity, Gemini CLI) & Qwen (Qwen-Agent / Qwen Coder)**
-- **Cursor, Windsurf, Cline, Roo Code, OpenWebUI**
-- **9Router** (`https://router.pluxa.tech/v1` — Unified Multi-Provider LLM Proxy, Auto-Fallback & Token Saver)
+Pluxa combines a Rust relay hub, a lightweight cross-platform device agent, and an embedded Svelte 5 console. It lets operators and MCP-compatible AI clients inspect devices, transfer files, run notebooks on Kaggle GPU or TPU hardware, and connect external MCP services from a single workspace.
 
 ---
 
-## Project Structure (Clean Single-Word Filenames)
+## Capabilities
+
+- **Machines** — Pair Windows, macOS, and Linux devices over an outbound encrypted tunnel with scoped Read, Workspace, or Full access. Browse files, transfer across devices, open a live terminal, or inspect the desktop screen.
+- **Compute** — Connect Kaggle and GitHub accounts to launch reproducible parallel runs pinned to Git commit SHAs across public or private repositories. Edit Kaggle notebooks directly in a full-page CodeMirror workspace with live session polling, formatted logs, and one-click output downloads. Browse personal, private, shared, and public Kaggle datasets.
+- **Jobs** — Track device inspections and cloud runs with timeline events, status updates, and downloadable output files.
+- **Integrations** — Manage encrypted account tokens, register remote MCP extensions such as [pluxa-research](https://github.com/solaemanachmad/pluxa-research), and author reusable Agent Skills.
+- **AI Clients** — Expose devices, compute tools, extensions, and skills over Streamable HTTP MCP with OAuth 2.0 for Claude, ChatGPT, Gemini, Cursor, and other MCP clients.
+
+---
+
+## Architecture
 
 ```text
 pluxa/
-├── Cargo.toml                # Cargo Workspace
-├── Caddyfile                 # Auto-HTTPS routing for pluxa.tech, mcp.pluxa.tech, router.pluxa.tech
-├── Dockerfile                # Multi-stage build (Svelte 5 + Rust Hub & Agent)
-├── compose.yml               # Cloud Stack: Caddy + Pluxa Hub + 9Router + Sandbox Container
-├── .github/workflows/
-│   └── deploy.yml            # CI/CD: Auto-builds Windows/Linux agents & deploys to Oracle Cloud
 ├── crates/
-│   ├── proto/                # JSON-RPC 2.0 MCP types, WebSocket frames, & Access policies
-│   │   └── src/
-│   │       ├── lib.rs
-│   │       ├── mcp.rs
-│   │       ├── frame.rs
-│   │       └── policy.rs
-│   ├── hub/                  # Cloud Relay & MCP Broker
-│   │   └── src/
-│   │       ├── main.rs
-│   │       ├── config.rs
-│   │       ├── auth.rs       # Pairing Code (PLX-XXXX) & Token Verification
-│   │       ├── registry.rs   # Multi-Device Routing & Registry
-│   │       ├── relay.rs      # Outbound WebSocket Multiplexer
-│   │       ├── mcp.rs        # Streamable HTTP MCP Endpoint (/mcp)
-│   │       └── portal.rs     # Embedded Svelte 5 Dashboard & Bootstrap Endpoints
-│   └── agent/                # Zero-Dependency Single-Binary Agent
-│       └── src/
-│           ├── main.rs
-│           ├── cli.rs        # Flags: --name, --mode, --workspace, --ephemeral
-│           ├── guard.rs      # Policy Enforcer (readonly / workspace / full)
-│           ├── pair.rs       # Interactive Device Code Pairing
-│           ├── tunnel.rs     # Auto-Reconnecting Outbound WebSocket
-│           └── modules/      # Plug-and-Play `Module` Trait Architecture
-│               ├── mod.rs
-│               ├── fs.rs     # fs_list, fs_read, fs_write
-│               ├── shell.rs  # shell_exec, sys_info
-│               └── bridge.rs # Extensible Plugin Template
-└── web/                      # Svelte 5 + Vite Dashboard Source
-    ├── package.json
-    ├── vite.config.js
-    ├── index.html
-    ├── install.ps1
-    ├── install.sh
-    └── src/
-        ├── main.js
-        ├── app.css
-        └── App.svelte
+│   ├── proto/     # Shared JSON-RPC, WebSocket frame, and policy types
+│   ├── hub/       # Axum API server, PostgreSQL store, OAuth 2.0, MCP broker, Kaggle & GitHub clients
+│   └── agent/     # Single-binary device agent for Windows, macOS, and Linux
+├── web/           # Svelte 5 + Vite console embedded into the hub binary
+├── compose.yml    # Production stack: Caddy, PostgreSQL, Hub, and Sandbox
+└── Caddyfile      # Automatic HTTPS routing
 ```
 
 ---
 
-## Step-by-Step Deployment Guide (`pluxa.tech` + GitHub + Oracle Cloud)
+## Self-Hosting
 
-### Step 1: Push This Project to Your GitHub Repository
+### 1. Configure DNS
+
+Point your root domain and MCP subdomain to your server's public IPv4 address:
+
+| Record | Host | Value |
+| --- | --- | --- |
+| A | `@` | `<SERVER_IP>` |
+| A | `mcp` | `<SERVER_IP>` |
+
+### 2. Start the stack
+
+Open TCP ports `80` and `443` on your host firewall, install Docker, then launch the stack:
+
 ```bash
-cd pluxa
-git init
-git add .
-git commit -m "Initial Pluxa MCP Hub and Agent release"
-git branch -M main
-git remote add origin https://github.com/<your-username>/pluxa.git
-git push -u origin main
+git clone https://github.com/solaemanachmad/pluxa.git ~/pluxa
+cd ~/pluxa
+cat <<'EOF' > .env
+PLUXA_TOKEN=replace-with-strong-secret
+PLUXA_KAGGLE_STORAGE_KEY=$(openssl rand -base64 32)
+POSTGRES_PASSWORD=replace-with-db-password
+EOF
+docker compose -f compose.yml up -d --build
 ```
 
-### Step 2: Configure Namecheap DNS for `pluxa.tech`
-In Namecheap → **Domain List** → `pluxa.tech` → **Manage** → **Advanced DNS**, add 3 **A Records** pointing to your Oracle Cloud VM Public IPv4 address:
-- **`A Record`** | Host: `@` | Value: `<ORACLE_PUBLIC_IP>`
-- **`A Record`** | Host: `mcp` | Value: `<ORACLE_PUBLIC_IP>`
-- **`A Record`** | Host: `router` | Value: `<ORACLE_PUBLIC_IP>`
+### 3. Pair a machine
 
-### Step 3: Prepare Oracle Cloud VM (Ubuntu)
-1. In **Oracle Cloud Console** (VCN → Security Lists → Ingress Rules), allow TCP ports **`80`** and **`443`** (0.0.0.0/0).
-2. SSH into your Oracle Cloud VM and install Docker + open OS firewall ports:
-   ```bash
-   curl -fsSL https://get.docker.com | sh
-   sudo usermod -aG docker $USER
-   sudo iptables -I INPUT -p tcp --dport 80 -j ACCEPT
-   sudo iptables -I INPUT -p tcp --dport 443 -j ACCEPT
-   sudo netfilter-persistent save || true
-   ```
-3. Clone your GitHub repository and start the stack:
-   ```bash
-   git clone https://github.com/<your-username>/pluxa.git ~/pluxa
-   cd ~/pluxa
-   echo "PLUXA_TOKEN=your-strong-master-token" > .env
-   docker compose -f compose.yml up -d --build
-   ```
+Sign in to your Console, open **Machines**, choose **Add machine**, and run the generated one-line installer on Windows, macOS, or Linux.
 
-### Step 4: Enable Automatic GitHub Actions Deployment (Optional)
-In your GitHub repository → **Settings → Secrets and variables → Actions**, add:
-- `ORACLE_HOST`: Your Oracle Cloud Public IP (or `mcp.pluxa.tech`)
-- `ORACLE_USER`: `ubuntu`
-- `ORACLE_SSH_KEY`: Your private SSH key for Oracle Cloud
+### 4. Connect an AI client
 
-Now every `git push` to `main` automatically compiles Windows/Linux agent binaries and updates your Oracle Cloud server!
+Add your MCP endpoint as a remote HTTP MCP server and complete OAuth 2.0 sign-in in the browser:
+
+```text
+https://mcp.pluxa.tech/mcp
+```
+
+---
+
+## Development
+
+```bash
+# Run Rust tests
+cargo test -p hub
+
+# Build the frontend bundle
+npm --prefix web install
+npm --prefix web run build
+```
+
+Production deployments are automated via `.github/workflows/deploy.yml`, which builds the Windows and macOS agent binaries and updates the host stack on every merge to `main`.
