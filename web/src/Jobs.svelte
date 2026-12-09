@@ -7,6 +7,7 @@
     Ban,
     CheckCircle2,
     Clock,
+    Download,
     File,
     ListChecks,
     LoaderCircle,
@@ -405,10 +406,26 @@
         {#if selectedItem.output_files && selectedItem.output_files.length > 0}
           <ul class="run-events">
             {#each selectedItem.output_files as f, i (i)}
-              <li>
-                <strong class="mono">{f.fileName || f.name || 'output'}</strong>
-                {#if f.totalBytes !== undefined}
-                  <span class="mono">{f.totalBytes} bytes</span>
+              {@const fname = f.fileName || f.name || 'output'}
+              <li class="job-output-row">
+                <span class="job-output-meta">
+                  <strong class="mono">{fname}</strong>
+                  {#if f.totalBytes !== undefined}
+                    <span class="mono">{f.totalBytes} bytes</span>
+                  {/if}
+                </span>
+                {#if f.url}
+                  <a
+                    class="icon-btn job-download-btn"
+                    href={f.url}
+                    download={fname}
+                    target="_blank"
+                    rel="noreferrer"
+                    aria-label={`Download ${fname}`}
+                    title={`Download ${fname}`}
+                  >
+                    <Download size={14} aria-hidden="true" />
+                  </a>
                 {/if}
               </li>
             {/each}
@@ -991,4 +1008,23 @@
   .job-reference { margin: 0 20px 12px; color: var(--text-secondary); font-size: 13px; }
   .job-reference summary { width: fit-content; cursor: pointer; }
   .job-reference code { display: block; margin-top: 5px; overflow-wrap: anywhere; }
+  .job-output-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+  }
+  .job-output-meta {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .job-download-btn {
+    text-decoration: none;
+    color: var(--text-secondary);
+    flex-shrink: 0;
+  }
 </style>

@@ -781,16 +781,7 @@ impl KaggleClient {
             .call(creds, "list_notebook_session_output", args)
             .await
             .ok()
-            .and_then(|body| {
-                body.get("files").and_then(Value::as_array).map(|entries| {
-                    entries
-                        .iter()
-                        .take(MAX_OUTPUT_FILES)
-                        .filter_map(|entry| entry.get("file_name").and_then(Value::as_str))
-                        .map(|name| json!({"fileName": name}))
-                        .collect::<Vec<_>>()
-                })
-            });
+            .map(|body| parse_session_output(&body).0);
         Ok(json!({
             "reference": reference,
             "url": format!("https://www.kaggle.com/code/{reference}"),
@@ -1080,7 +1071,7 @@ impl KaggleClient {
         let mut request = json!({
             "slug": target, "text": source, "language": "python", "kernelType": "notebook",
             "isPrivate": true, "enableGpu": accelerator == "gpu",
-            "enableTpu": accelerator == "tpu", "enableInternet": false
+            "enableTpu": accelerator == "tpu", "enableInternet": true
         });
         let existing = self
             .call(
@@ -1102,10 +1093,9 @@ impl KaggleClient {
                 if metadata["ref"] != target
                     || metadata["kernel_type"] != "notebook"
                     || metadata["language"] != "python"
-                    || metadata["is_private"] != true
                 {
                     return KaggleSubmitOutcome::Rejected(
-                        "Only private Python notebooks owned by this account can be updated."
+                        "Only Python notebooks owned by this account can be updated from GitHub runs."
                             .into(),
                     );
                 }
@@ -1115,6 +1105,20 @@ impl KaggleClient {
                     );
                 };
                 request["id"] = json!(id);
+                if let Some(is_priv) = metadata
+                    .get("is_private")
+                    .or_else(|| metadata.get("isPrivate"))
+                    .and_then(Value::as_bool)
+                {
+                    request["isPrivate"] = json!(is_priv);
+                }
+                if let Some(enable_net) = metadata
+                    .get("enable_internet")
+                    .or_else(|| metadata.get("enableInternet"))
+                    .and_then(Value::as_bool)
+                {
+                    request["enableInternet"] = json!(enable_net);
+                }
                 for (from, to) in [
                     ("title", "newTitle"),
                     ("dataset_data_sources", "datasetDataSources"),
@@ -1143,7 +1147,10 @@ impl KaggleClient {
                     .and_then(Value::as_str)
                     .is_some_and(|message| !message.is_empty()) =>
             {
-                KaggleSubmitOutcome::Rejected("Kaggle rejected the notebook submission.".into())
+                let msg = body["error"]
+                    .as_str()
+                    .unwrap_or("Kaggle rejected the notebook submission.");
+                KaggleSubmitOutcome::Rejected(msg.to_string())
             }
             Ok(body) => match body
                 .get("version_number")
@@ -1176,12 +1183,12 @@ impl KaggleClient {
         let Some((owner, slug)) = target.split_once('/') else {
             return KaggleSubmitOutcome::Rejected("Use owner/slug for the target notebook.".into());
         };
-        let ipynb = ensure_ipynb_json(source);
+        let mut kernel_type = "notebook".to_string();
+        let mut language = "python".to_string();
         let mut request = json!({
             "slug": target,
-            "text": ipynb,
-            "language": "python",
-            "kernelType": "notebook",
+            "language": language,
+            "kernelType": kernel_type,
             "isPrivate": true,
             "enableGpu": accelerator == "gpu",
             "enableTpu": accelerator == "tpu",
@@ -1211,6 +1218,25 @@ impl KaggleClient {
                     );
                 };
                 request["id"] = json!(id);
+                if let Some(kt) = metadata
+                    .get("kernel_type")
+                    .or_else(|| metadata.get("kernelType"))
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
+                    kernel_type = kt.to_lowercase();
+                    request["kernelType"] = json!(kernel_type);
+                }
+                if let Some(lang) = metadata
+                    .get("language")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
+                    language = lang.to_lowercase();
+                    request["language"] = json!(language);
+                }
                 if let Some(is_priv) = metadata
                     .get("is_private")
                     .or_else(|| metadata.get("isPrivate"))
@@ -1244,6 +1270,11 @@ impl KaggleClient {
             (_, Err(err)) => return KaggleSubmitOutcome::Rejected(err.to_string()),
             _ => return KaggleSubmitOutcome::Rejected("Unsupported notebook action.".into()),
         }
+        request["text"] = if kernel_type == "script" {
+            json!(source)
+        } else {
+            json!(ensure_ipynb_json(source))
+        };
         if let Some(datasets) = dataset_data_sources {
             request["datasetDataSources"] = json!(datasets);
         }
@@ -1510,20 +1541,32 @@ fn source_url(repo: &str, path: &str, revision: &str) -> Result<Url> {
 }
 
 async fn fetch_notebook_source(
+    state: &AppState,
+    user_id: &str,
     client: &reqwest::Client,
     repo: &str,
     path: &str,
     revision: &str,
 ) -> Result<String> {
-    let response = client
-        .get(source_url(repo, path, revision)?)
-        .send()
-        .await
-        .map_err(|_| anyhow!("Could not reach GitHub to fetch the notebook."))?;
-    ensure!(response.status().is_success(), "Could not read the notebook at that GitHub commit. Verify the repository is public and the path exists.");
-    let bytes = read_limited(response)
-        .await
-        .map_err(|_| anyhow!("Could not read the notebook source or it exceeds the size limit."))?;
+    let raw_url = source_url(repo, path, revision)?;
+    let public_bytes = match client.get(raw_url).send().await {
+        Ok(resp) if resp.status().is_success() => Some(
+            read_limited(resp)
+                .await
+                .map_err(|_| anyhow!("Could not read the notebook source or it exceeds the size limit."))?,
+        ),
+        _ => None,
+    };
+    let bytes = match public_bytes {
+        Some(b) => b,
+        None => crate::github_conn::fetch_raw_file_for_user(state, user_id, repo, path, revision)
+            .await
+            .map_err(|_| {
+                anyhow!(
+                    "Could not read the notebook at that GitHub commit. Verify the repository (or connected GitHub token) has access and the path exists."
+                )
+            })?,
+    };
     let source = String::from_utf8(bytes).map_err(|_| anyhow!("Notebook source must be UTF-8."))?;
     let notebook: Value =
         serde_json::from_str(&source).map_err(|_| anyhow!("Invalid notebook JSON."))?;
@@ -2553,10 +2596,16 @@ async fn step(state: &AppState) -> Result<()> {
             .await?;
             return Ok(());
         }
-        let source =
-            match fetch_notebook_source(&client.http, &run.git_ref, source_path, &run.revision)
-                .await
-            {
+        let source = match fetch_notebook_source(
+            state,
+            &run.user_id,
+            &client.http,
+            &run.git_ref,
+            source_path,
+            &run.revision,
+        )
+        .await
+        {
                 Ok(source) => source,
                 Err(error) => {
                     finish_kaggle_run(
@@ -3138,7 +3187,10 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(detail["status"], "COMPLETE");
-        assert_eq!(detail["files"], json!([{"fileName":"metrics.json"}]));
+        assert_eq!(
+            detail["files"],
+            json!([{"fileName":"metrics.json","url":"https://example.test/private"}])
+        );
 
         let submit = |accel| {
             client.push_notebook(
