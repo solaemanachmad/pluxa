@@ -43,6 +43,8 @@
     Plus,
     Plug,
     RefreshCw,
+    KeyRound,
+    Trash2,
     X,
   } from '@lucide/svelte';
 
@@ -338,17 +340,31 @@
     showAddExt = true;
   }
 
+  const ACCOUNT_PROVIDERS = [
+    { id: 'github', label: 'GitHub' },
+    { id: 'kaggle', label: 'Kaggle' },
+  ];
+
   function openIntegrations() {
-    expandProviderOnOpen = '';
     switchTab('extensions');
     fetchExtensions();
   }
 
   function openProviderAccounts(providerId = '') {
-    expandProviderOnOpen = providerId || '';
+    if (providerId && ACCOUNT_PROVIDERS.some((p) => p.id === providerId)) {
+      accountProvider = providerId;
+    }
     integrationsTab = 'accounts';
     switchTab('extensions');
     fetchExtensions();
+  }
+
+  function openAddAccount() {
+    if (accountProvider === 'kaggle') {
+      kaggleConnRef?.openAdd?.();
+    } else if (accountProvider === 'github') {
+      githubConnRef?.openAdd?.();
+    }
   }
 
   function modeLabel(mode) {
@@ -946,7 +962,9 @@
   let desktopWindowsLoading = $state(false);
   let desktopWindowDevice = $state('');
   let showWindowsDialog = $state(false);
-  let expandProviderOnOpen = $state('');
+  let accountProvider = $state('github');
+  let githubConnRef = $state(null);
+  let kaggleConnRef = $state(null);
 
   async function readDesktopWindows() {
     const device = selectedDevice?.device_id;
@@ -1882,17 +1900,17 @@
           </span>
         </button>
 
-        <button class="side-item" class:active={activeTab === 'jobs'} aria-current={activeTab === 'jobs' ? 'page' : undefined} onclick={() => switchTab('jobs')} title="Jobs">
-          <span class="side-item-left">
-            <ListChecks size={16} strokeWidth={2} aria-hidden="true" />
-            {#if !sidebarCollapsed}<span>Jobs</span>{/if}
-          </span>
-        </button>
-
         <button class="side-item" class:active={activeTab === 'compute'} aria-current={activeTab === 'compute' ? 'page' : undefined} onclick={() => switchTab('compute')} title="Compute">
           <span class="side-item-left">
             <Cpu size={16} strokeWidth={2} aria-hidden="true" />
             {#if !sidebarCollapsed}<span>Compute</span>{/if}
+          </span>
+        </button>
+
+        <button class="side-item" class:active={activeTab === 'jobs'} aria-current={activeTab === 'jobs' ? 'page' : undefined} onclick={() => switchTab('jobs')} title="Jobs">
+          <span class="side-item-left">
+            <ListChecks size={16} strokeWidth={2} aria-hidden="true" />
+            {#if !sidebarCollapsed}<span>Jobs</span>{/if}
           </span>
         </button>
 
@@ -2741,6 +2759,7 @@
           {#snippet header()}
             <SegmentedTabs
               ariaLabel="Integrations sections"
+              className="integrations-subtabs"
               maxWidth="300px"
               value={integrationsTab}
               onChange={(next) => (integrationsTab = next)}
@@ -2750,7 +2769,39 @@
               ]}
             />
 
-            {#if integrationsTab === 'mcp'}
+            {#if integrationsTab === 'accounts'}
+              <div class="header-actions integrations-account-controls">
+                <div class="provider-picker integrations-provider-picker">
+                  <span class="provider-picker-icon" aria-hidden="true">
+                    {#if accountProvider === 'kaggle'}
+                      <svg viewBox="0 0 24 24" width="14" height="14" fill="#20BEFF">
+                        <path d="M18.825 23.859c-.022.092-.117.141-.281.141h-3.139c-.187 0-.351-.082-.492-.248l-5.178-6.589-1.448 1.374v5.111c0 .235-.117.352-.351.352H5.505c-.236 0-.354-.117-.354-.352V.353c0-.233.118-.353.354-.353h2.431c.234 0 .351.12.351.353v14.343l6.203-6.272c.165-.165.33-.246.495-.246h3.239c.144 0 .236.06.281.18.046.149.034.255-.036.315l-6.555 6.344 6.836 8.507c.095.104.117.208.075.339"/>
+                      </svg>
+                    {:else}
+                      <svg viewBox="0 0 24 24" width="14" height="14" fill="currentColor">
+                        <path d="M12 .5C5.65.5.5 5.65.5 12a11.5 11.5 0 0 0 7.86 10.91c.58.11.79-.25.79-.55 0-.27-.01-1-.02-1.96-3.2.7-3.88-1.54-3.88-1.54-.52-1.33-1.28-1.69-1.28-1.69-1.05-.72.08-.7.08-.7 1.16.08 1.77 1.19 1.77 1.19 1.03 1.77 2.7 1.26 3.36.96.1-.75.4-1.26.73-1.55-2.55-.29-5.24-1.28-5.24-5.68 0-1.25.45-2.28 1.19-3.08-.12-.29-.52-1.46.11-3.04 0 0 .97-.31 3.16 1.18a10.9 10.9 0 0 1 5.76 0c2.19-1.49 3.16-1.18 3.16-1.18.63 1.58.23 2.75.11 3.04.74.8 1.19 1.83 1.19 3.08 0 4.41-2.69 5.39-5.25 5.67.41.36.78 1.07.78 2.15 0 1.55-.01 2.8-.01 3.18 0 .31.21.67.8.55A11.5 11.5 0 0 0 23.5 12C23.5 5.65 18.35.5 12 .5z"/>
+                      </svg>
+                    {/if}
+                  </span>
+                  <select
+                    class="select provider-picker-select"
+                    aria-label="Account provider"
+                    bind:value={accountProvider}
+                  >
+                    {#each ACCOUNT_PROVIDERS as item (item.id)}
+                      <option value={item.id}>{item.label}</option>
+                    {/each}
+                  </select>
+                </div>
+                <IconButton
+                  label={accountProvider === 'kaggle' ? 'Add Kaggle account' : 'Add GitHub account'}
+                  variant="primary"
+                  onclick={openAddAccount}
+                >
+                  <Plus size={16} aria-hidden="true" />
+                </IconButton>
+              </div>
+            {:else}
               <div class="header-actions">
                 <button type="button" class="btn btn-sm" onclick={() => switchTab('console')}>Diagnostics</button>
                 <IconButton label="Refresh extensions" className="toolbar-refresh" disabled={extLoading} onclick={fetchExtensions}>
@@ -2758,12 +2809,11 @@
                 </IconButton>
                 {#if canManageExtensions}
                   <IconButton
-                    label={showAddExt ? 'Close form' : 'Add extension'}
-                    variant={showAddExt ? 'default' : 'primary'}
-                    expanded={showAddExt}
-                    onclick={() => (showAddExt = !showAddExt)}
+                    label="Add extension"
+                    variant="primary"
+                    onclick={() => (showAddExt = true)}
                   >
-                    {#if showAddExt}<X size={16} aria-hidden="true" />{:else}<Plus size={16} aria-hidden="true" />{/if}
+                    <Plus size={16} aria-hidden="true" />
                   </IconButton>
                 {/if}
               </div>
@@ -2771,52 +2821,22 @@
           {/snippet}
 
           {#if integrationsTab === 'accounts'}
-            <div class="card-body integrations-accounts-body">
-              <GitHubConnections token={sessionToken} initialExpanded={expandProviderOnOpen === 'github'} embedded={true} />
-              <KaggleConnections token={sessionToken} initialExpanded={expandProviderOnOpen === 'kaggle'} embedded={true} />
+            <div class="card-body">
+              {#if accountProvider === 'github'}
+                <GitHubConnections bind:this={githubConnRef} token={sessionToken} bare={true} />
+              {:else if accountProvider === 'kaggle'}
+                <KaggleConnections bind:this={kaggleConnRef} token={sessionToken} bare={true} />
+              {/if}
             </div>
           {:else}
             <div class="extension-intro">
               <p>Connect an MCP server to expose its tools through Pluxa.</p>
             </div>
 
-            {#if showAddExt && canManageExtensions}
-              <form class="card-body" style="border-bottom:1px solid var(--border)" onsubmit={addExtension}>
-                <div class="field-grid-2">
-                  <div>
-                    <label class="field-label" for="ext-name">Name</label>
-                    <input id="ext-name" class="input" type="text" required bind:value={newExtName} placeholder="Research" />
-                  </div>
-                  <div>
-                    <label class="field-label" for="ext-slug">Slug</label>
-                    <input id="ext-slug" class="input mono" type="text" required bind:value={newExtSlug} placeholder="research" />
-                  </div>
-                </div>
-                <div class="field-grid-2">
-                  <div>
-                    <label class="field-label" for="ext-ep">MCP Endpoint</label>
-                    <input id="ext-ep" class="input mono" type="url" required bind:value={newExtEndpoint} placeholder="https://extension.example/mcp" />
-                  </div>
-                  <div>
-                    <label class="field-label" for="ext-hp">Health URL</label>
-                    <input id="ext-hp" class="input mono" type="url" bind:value={newExtHealth} placeholder="https://extension.example/health" />
-                  </div>
-                </div>
-                <div class="field">
-                  <label class="field-label" for="ext-tok">Bearer Token</label>
-                  <input id="ext-tok" class="input mono" type="password" bind:value={newExtToken} placeholder="Optional" />
-                </div>
-                <div class="field">
-                  <label><input type="checkbox" bind:checked={newExtAdminOnly} disabled={newExtSlug.trim().toLowerCase() === 'kaggle'} /> Administrators only</label>
-                </div>
-                <button class="hdr-ctrl hdr-primary" type="submit">Add extension</button>
-              </form>
-            {/if}
-
             {#if extensions.length === 0}
               <div class="empty-state">
-                <svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="var(--text-muted)" stroke-width="1.6"><path d="M12 22v-5"/><path d="M9 8V2"/><path d="M15 8V2"/><path d="M18 8v5a4 4 0 0 1-4 4h-4a4 4 0 0 1-4-4V8Z"/></svg>
-                <span>No MCP extensions configured. </span>
+                <Plug size={24} strokeWidth={1.6} color="var(--text-muted)" aria-hidden="true" />
+                <span>No MCP extensions configured.</span>
               </div>
             {:else}
               <div class="machine-table">
@@ -2839,18 +2859,22 @@
 
                     {#if canManageExtensions}
                     <div class="ext-actions">
-                      <button
-                        class="hdr-ctrl hdr-icon"
-                        class:active-btn={editingExtTokenSlug === ex.slug}
+                      <IconButton
+                        label={ex.has_token ? 'Bearer token (configured)' : 'Set bearer token'}
+                        expanded={editingExtTokenSlug === ex.slug}
                         onclick={() => { editingExtTokenSlug = editingExtTokenSlug === ex.slug ? '' : ex.slug; extTokenDraft = ''; }}
-                        title={ex.has_token ? 'Bearer Token (configured)' : 'Set Bearer Token'}
                       >
-                        <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke={ex.has_token ? 'var(--emerald)' : 'currentColor'} stroke-width="2"><path d="M21 2l-2 2m-7.61 7.61a5.5 5.5 0 1 1-7.778 7.778 5.5 5.5 0 0 1 7.777-7.777zm0 0L15.5 7.5m0 0l3 3L22 7l-3-3m-3.5 3.5L19 4"/></svg>
-                      </button>
+                        <KeyRound size={15} color={ex.has_token ? 'var(--emerald)' : 'currentColor'} aria-hidden="true" />
+                      </IconButton>
 
-                      <button class="hdr-ctrl hdr-icon danger" onclick={() => deleteExtension(ex.slug)} title="Remove Module">
-                        <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/></svg>
-                      </button>
+                      <IconButton
+                        label={`Remove ${ex.name}`}
+                        title="Remove extension"
+                        variant="danger"
+                        onclick={() => deleteExtension(ex.slug)}
+                      >
+                        <Trash2 size={15} aria-hidden="true" />
+                      </IconButton>
 
                       <span class="ext-sep" aria-hidden="true"></span>
 
@@ -2871,10 +2895,10 @@
                   {#if canManageExtensions && editingExtTokenSlug === ex.slug}
                     <form class="ext-token-bar" onsubmit={(e) => saveExtToken(ex.slug, e)}>
                       <input class="input mono ext-token-input" type="password" bind:value={extTokenDraft} placeholder={`Bearer token for ${ex.name} (empty to clear)`} />
-                      <button class="hdr-ctrl hdr-primary" type="submit">Save</button>
-                      <button class="hdr-ctrl hdr-icon" type="button" onclick={() => (editingExtTokenSlug = '')} title="Cancel">
-                        <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
-                      </button>
+                      <button class="btn btn-sm btn-primary" type="submit">Save</button>
+                      <IconButton label="Cancel" onclick={() => (editingExtTokenSlug = '')}>
+                        <X size={15} aria-hidden="true" />
+                      </IconButton>
                     </form>
                   {/if}
                 {/each}
@@ -2882,6 +2906,45 @@
             {/if}
           {/if}
         </PageCard>
+
+        <Dialog open={showAddExt && canManageExtensions} title="Add MCP extension" maxWidth="500px" onClose={() => (showAddExt = false)}>
+          <form class="modal-form" onsubmit={addExtension}>
+            <div class="field-grid-2">
+              <div>
+                <label class="field-label" for="ext-name">Name</label>
+                <input id="ext-name" class="input" type="text" required bind:value={newExtName} placeholder="Research" />
+              </div>
+              <div>
+                <label class="field-label" for="ext-slug">Slug</label>
+                <input id="ext-slug" class="input mono" type="text" required bind:value={newExtSlug} placeholder="research" />
+              </div>
+            </div>
+            <div class="field-grid-2">
+              <div>
+                <label class="field-label" for="ext-ep">MCP Endpoint</label>
+                <input id="ext-ep" class="input mono" type="url" required bind:value={newExtEndpoint} placeholder="https://extension.example/mcp" />
+              </div>
+              <div>
+                <label class="field-label" for="ext-hp">Health URL</label>
+                <input id="ext-hp" class="input mono" type="url" bind:value={newExtHealth} placeholder="https://extension.example/health" />
+              </div>
+            </div>
+            <div class="field">
+              <label class="field-label" for="ext-tok">Bearer Token</label>
+              <input id="ext-tok" class="input mono" type="password" bind:value={newExtToken} placeholder="Optional" />
+            </div>
+            <div class="field" style="margin-bottom:4px">
+              <label style="display:inline-flex;align-items:center;gap:8px;font-size:13px;cursor:pointer">
+                <input type="checkbox" bind:checked={newExtAdminOnly} disabled={newExtSlug.trim().toLowerCase() === 'kaggle'} />
+                <span>Administrators only</span>
+              </label>
+            </div>
+            <div class="dialog-actions">
+              <button type="button" class="btn btn-sm" onclick={() => (showAddExt = false)}>Cancel</button>
+              <button class="btn btn-sm btn-primary" type="submit">Add extension</button>
+            </div>
+          </form>
+        </Dialog>
       {/if}
 
       <!-- 3. FOCUSED TOOL CONSOLE -->
@@ -2994,16 +3057,16 @@
       {/if}
 
       {#if activeTab === 'audit'}
-        <div class="card">
-          <div class="card-head">
+        <PageCard label="Recent Executions">
+          {#snippet header()}
             <h2>Recent Executions</h2>
-            <button type="button" class="icon-btn toolbar-refresh" onclick={fetchAuditLogs} aria-label="Refresh activity" title="Refresh activity">
-                  <RefreshCw size={16} aria-hidden="true" />
-            </button>
-          </div>
+            <IconButton label="Refresh activity" className="toolbar-refresh" onclick={fetchAuditLogs}>
+              <RefreshCw size={16} aria-hidden="true" />
+            </IconButton>
+          {/snippet}
           {#if auditLogs.length === 0}
             <div class="empty-state">
-              <svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="var(--text-muted)" stroke-width="1.6"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/></svg>
+              <History size={24} strokeWidth={1.6} color="var(--text-muted)" aria-hidden="true" />
               <span>No executions yet.</span>
             </div>
           {:else}
@@ -3023,9 +3086,13 @@
                     <tr>
                       <td>
                         {#if log.ok}
-                          <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="var(--emerald)" stroke-width="2.4" title="OK"><polyline points="20 6 9 17 4 12"/></svg>
+                          <span title="OK" aria-label="OK" style="display:inline-flex;color:var(--emerald)">
+                            <Check size={15} strokeWidth={2.4} aria-hidden="true" />
+                          </span>
                         {:else}
-                          <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="var(--red)" stroke-width="2.4" title="Error"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+                          <span title="Error" aria-label="Error" style="display:inline-flex;color:var(--red)">
+                            <X size={15} strokeWidth={2.4} aria-hidden="true" />
+                          </span>
                         {/if}
                       </td>
                       <td class="mono">{log.device_id}</td>
@@ -3038,7 +3105,7 @@
               </table>
             </div>
           {/if}
-        </div>
+        </PageCard>
       {/if}
 
       {#if activeTab === 'compute'}
@@ -3084,8 +3151,8 @@
           {#if accountTab === 'profile'}
             <div class="card-body">
               <div class="field">
-                <span class="field-label">Email</span>
-                <div class="input mono" style="opacity:0.75">{currentUser?.email || ''}</div>
+                <label class="field-label" for="prof-email">Email</label>
+                <input id="prof-email" class="input mono" type="email" value={currentUser?.email || ''} readonly disabled style="opacity:0.75" />
               </div>
               <form onsubmit={handleUpdateProfile}>
                 <label class="field-label" for="prof-user">Username</label>
@@ -3181,9 +3248,9 @@
                       <span class="mono" style="font-size:12.5px">{s.label}</span>
                       <span style="font-size:11.5px;color:var(--text-muted);margin-left:8px">{new Date(s.created_at).toLocaleDateString()}</span>
                     </div>
-                    <button class="icon-btn danger" onclick={() => revokeSession(s.id)} title="Revoke Session">
-                      <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/></svg>
-                    </button>
+                    <IconButton label="Revoke session" title="Revoke Session" variant="danger" onclick={() => revokeSession(s.id)}>
+                      <Trash2 size={15} aria-hidden="true" />
+                    </IconButton>
                   </div>
                 {/each}
               {/if}
