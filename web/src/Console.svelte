@@ -118,6 +118,15 @@
   let driveView = $state('list');
   let compactFiles = $state(false);
   let openFileMenu = $state('');
+  let fileMenuUp = $state(false);
+  let actionMenuUp = $state(false);
+
+  function shouldOpenMenuUp(event) {
+    const rect = event?.currentTarget?.getBoundingClientRect?.();
+    if (!rect) return false;
+    const clearance = window.innerWidth <= 820 ? 270 : 210;
+    return window.innerHeight - rect.bottom < clearance && rect.top > 160;
+  }
   let driveSearch = $state('');
   let driveUploadBusy = $state(false);
   let driveUploadInput = $state(null);
@@ -2053,13 +2062,15 @@
                       onclick={(e) => {
                         e.stopPropagation();
                         openStatusId = '';
-                        openActionMenuId = openActionMenuId === m.device_id ? '' : m.device_id;
+                        const opening = openActionMenuId !== m.device_id;
+                        actionMenuUp = opening ? shouldOpenMenuUp(e) : false;
+                        openActionMenuId = opening ? m.device_id : '';
                       }}
                     >
                       <Ellipsis size={16} aria-hidden="true" />
                     </button>
                     {#if openActionMenuId === m.device_id}
-                      <div class="row-menu" role="menu" aria-label={`Actions for ${m.name}`}>
+                      <div class="row-menu" class:row-menu-up={actionMenuUp} role="menu" aria-label={`Actions for ${m.name}`}>
                         <button
                           type="button"
                           role="menuitem"
@@ -2359,13 +2370,15 @@
                       title={`Actions for ${entry.name}`}
                       onclick={(e) => {
                         e.stopPropagation();
-                        openFileMenu = openFileMenu === entry.name ? '' : entry.name;
+                        const opening = openFileMenu !== entry.name;
+                        fileMenuUp = opening ? shouldOpenMenuUp(e) : false;
+                        openFileMenu = opening ? entry.name : '';
                       }}
                     >
                       <Ellipsis size={15} aria-hidden="true" />
                     </button>
                     {#if openFileMenu === entry.name}
-                      <div class="row-menu" role="menu" aria-label={`Actions for ${entry.name}`}>
+                      <div class="row-menu" class:row-menu-up={fileMenuUp} role="menu" aria-label={`Actions for ${entry.name}`}>
                         <button
                           type="button"
                           role="menuitem"

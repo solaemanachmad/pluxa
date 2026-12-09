@@ -10,6 +10,14 @@
   let loading = $state(true);
   let expanded = $state(false);
   let openConnMenu = $state('');
+  let connMenuUp = $state(false);
+
+  function shouldOpenMenuUp(event) {
+    const rect = event?.currentTarget?.getBoundingClientRect?.();
+    if (!rect) return false;
+    const clearance = window.innerWidth <= 820 ? 290 : 220;
+    return window.innerHeight - rect.bottom < clearance && rect.top > 160;
+  }
 
   $effect(() => {
     if (initialExpanded) expanded = true;
@@ -343,13 +351,15 @@
                 title={'Actions for ' + connection.label}
                 onclick={(e) => {
                   e.stopPropagation();
-                  openConnMenu = openConnMenu === connection.id ? '' : connection.id;
+                  const opening = openConnMenu !== connection.id;
+                  connMenuUp = opening ? shouldOpenMenuUp(e) : false;
+                  openConnMenu = opening ? connection.id : '';
                 }}
               >
                 <Ellipsis size={16} aria-hidden="true" />
               </button>
               {#if openConnMenu === connection.id}
-                <div class="row-menu" role="menu" aria-label={'Actions for ' + connection.label}>
+                <div class="row-menu" class:row-menu-up={connMenuUp} role="menu" aria-label={'Actions for ' + connection.label}>
                   <button type="button" role="menuitem" disabled={busy} onclick={() => { openConnMenu = ''; verifyIdentity(connection.id); }}>
                     Verify
                   </button>
