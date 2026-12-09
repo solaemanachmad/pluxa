@@ -8,11 +8,13 @@
     onClose,
     maxWidth = '540px',
     role = 'dialog',
+    closeOnBackdrop = true,
     children,
   } = $props();
 
   let dialogEl = $state(null);
   let previousFocus = null;
+  let backdropPointerDown = false;
   const titleId = `dialog-title-${Math.random().toString(36).slice(2, 9)}`;
 
   function getFocusable() {
@@ -82,7 +84,14 @@
   <div
     class="modal-backdrop"
     role="presentation"
-    onclick={(event) => event.target === event.currentTarget && onClose?.()}
+    onpointerdown={(event) => {
+      backdropPointerDown = event.target === event.currentTarget;
+    }}
+    onclick={(event) => {
+      const shouldClose = closeOnBackdrop && backdropPointerDown && event.target === event.currentTarget;
+      backdropPointerDown = false;
+      if (shouldClose) onClose?.();
+    }}
   >
     <div
       bind:this={dialogEl}

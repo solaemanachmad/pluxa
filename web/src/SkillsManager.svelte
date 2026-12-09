@@ -251,6 +251,7 @@
   open={modalOpen}
   title={editingSlug ? `Edit skill: ${editingSlug}` : 'Add or import Agent Skill'}
   maxWidth="620px"
+  closeOnBackdrop={false}
   onClose={() => { if (!busy) modalOpen = false; }}
 >
   <form class="skill-form modal-form" onsubmit={save}>

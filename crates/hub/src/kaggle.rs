@@ -119,7 +119,9 @@ fn disabled() -> Response {
 
 #[derive(Deserialize)]
 pub struct ConnectionInput {
+    #[serde(default)]
     label: String,
+    #[serde(default)]
     notebook: String,
     token: Option<String>,
 }
@@ -194,16 +196,16 @@ pub async fn create(
             "Sign in to add a Kaggle connection.",
         );
     };
-    let label = input.label.trim();
+    let raw_label = input.label.trim();
     let notebook = input.notebook.trim();
     let token = input.token.as_deref().unwrap_or_default().trim();
-    if !valid_label(label)
+    if (!raw_label.is_empty() && !valid_label(raw_label))
         || (!notebook.is_empty() && !valid_notebook(notebook))
         || !valid_token(token)
     {
         return error(
             StatusCode::BAD_REQUEST,
-            "Provide a connection name, a Kaggle API token, and optionally an owner/slug notebook.",
+            "Provide a Kaggle API token, and optionally a connection name or owner/slug notebook.",
         );
     }
     let Some(service) = &state.kaggle else {
@@ -225,17 +227,48 @@ pub async fn create(
     {
         return database_error();
     }
+    let label = if raw_label.is_empty() {
+        let existing: Vec<String> = query("SELECT label FROM kaggle_connections WHERE user_id = $1")
+            .bind(&user)
+            .fetch_all(&mut *tx)
+            .await
+            .map(|rows| rows.into_iter().map(|r| r.get::<String, _>("label")).collect())
+            .unwrap_or_default();
+        let base = notebook
+            .split('/')
+            .next()
+            .filter(|s| !s.is_empty())
+            .unwrap_or("Kaggle");
+        let candidate = base.chars().take(64).collect::<String>();
+        if !existing.iter().any(|l| l == &candidate) {
+            candidate
+        } else {
+            let mut chosen = candidate;
+            for n in 2..=99 {
+                let suffix = format!(" {n}");
+                let max_base = 64usize.saturating_sub(suffix.len());
+                let next = format!("{}{}", base.chars().take(max_base).collect::<String>(), suffix);
+                if !existing.iter().any(|l| l == &next) {
+                    chosen = next;
+                    break;
+                }
+            }
+            chosen
+        }
+    } else {
+        raw_label.to_string()
+    };
     let result = query(
         "INSERT INTO kaggle_connections (id, user_id, label, notebook, sealed_token)
          SELECT $1, $2, $3, $4, $5 WHERE (SELECT COUNT(*) FROM kaggle_connections WHERE user_id = $2) < 16
          ON CONFLICT (user_id, label) DO NOTHING",
-    ).bind(&id).bind(&user).bind(label).bind(notebook).bind(sealed).execute(&mut *tx).await;
+    ).bind(&id).bind(&user).bind(&label).bind(notebook).bind(sealed).execute(&mut *tx).await;
     match result {
         Ok(result) if result.rows_affected() == 0 => error(
             StatusCode::CONFLICT,
             "The name is in use or you reached the connection limit.",
         ),
-        Ok(_) if tx.commit().await.is_ok() => (StatusCode::CREATED, Json(json!({"id": id}))),
+        Ok(_) if tx.commit().await.is_ok() => (StatusCode::CREATED, Json(json!({"id": id, "label": label}))),
         _ => database_error(),
     }
 }
@@ -1078,9 +1111,20 @@ pub async fn verify(
         Err(err) => return error(StatusCode::BAD_GATEWAY, &err.to_string()),
     };
     match query(
-        "UPDATE kaggle_connections
-         SET kaggle_username = $1, checked_at = NOW(), updated_at = NOW()
-         WHERE id = $2 AND user_id = $3 AND sealed_token = $4",
+        "UPDATE kaggle_connections kc
+         SET kaggle_username = $1,
+             label = CASE
+                 WHEN (kc.label = 'Kaggle' OR kc.label ~ '^Kaggle [0-9]+$')
+                      AND NOT EXISTS (
+                          SELECT 1 FROM kaggle_connections other
+                          WHERE other.user_id = kc.user_id AND other.id <> kc.id AND other.label = $1
+                      )
+                 THEN $1
+                 ELSE kc.label
+             END,
+             checked_at = NOW(),
+             updated_at = NOW()
+         WHERE kc.id = $2 AND kc.user_id = $3 AND kc.sealed_token = $4",
     )
     .bind(&verified_username)
     .bind(&id)

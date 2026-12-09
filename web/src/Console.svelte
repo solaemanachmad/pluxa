@@ -3044,7 +3044,7 @@
           {/if}
         </PageCard>
 
-        <Dialog open={showAddExt && canManageExtensions} title="Add MCP extension" maxWidth="500px" onClose={() => (showAddExt = false)}>
+        <Dialog open={showAddExt && canManageExtensions} title="Add MCP extension" maxWidth="500px" closeOnBackdrop={false} onClose={() => (showAddExt = false)}>
           <form class="modal-form" onsubmit={addExtension}>
             <div class="field" style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
               <span class="field-label" style="margin:0">Preset</span>
@@ -3503,6 +3503,7 @@
   role="alertdialog"
   title="Revoke device access"
   maxWidth="440px"
+  closeOnBackdrop={false}
   onClose={() => !revokeBusy && (revokeTarget = null)}
 >
   <div class="card-body">

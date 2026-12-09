@@ -160,7 +160,7 @@ async fn main() -> anyhow::Result<()> {
         )
         .route(
             "/api/github/connections/:id",
-            delete(github_conn::disconnect),
+            patch(github_conn::update).delete(github_conn::disconnect),
         )
         .route(
             "/api/github/connections/:id/repos",

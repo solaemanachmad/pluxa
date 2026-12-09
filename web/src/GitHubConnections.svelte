@@ -14,6 +14,7 @@
     if (initialExpanded) expanded = true;
   });
   let adding = $state(false);
+  let editingId = $state('');
   let busy = $state(false);
   let label = $state('');
   let pat = $state('');
@@ -45,10 +46,18 @@
     if (busy) return;
     busy = true;
     try {
-      const res = await request('', 'POST', { label: label.trim(), token: pat.trim() });
-      notify(`Connected GitHub @${res.connection.github_username}.`);
+      if (editingId) {
+        const data = { label: label.trim() };
+        if (pat.trim()) data.token = pat.trim();
+        await request('/' + encodeURIComponent(editingId), 'PATCH', data);
+        notify('GitHub connection updated.');
+      } else {
+        const res = await request('', 'POST', { label: label.trim(), token: pat.trim() });
+        notify(`Connected GitHub @${res.connection.github_username}.`);
+      }
       label = '';
       pat = '';
+      editingId = '';
       adding = false;
       await load();
     } catch (err) {
@@ -72,10 +81,15 @@
     }
   }
 
-  export function openAdd() {
-    label = '';
+  function openForm(conn) {
+    editingId = conn?.id ?? '';
+    label = conn?.label ?? '';
     pat = '';
     adding = true;
+  }
+
+  export function openAdd() {
+    openForm();
   }
 
   onMount(load);
@@ -116,6 +130,7 @@
             className="conn-row-menu"
             label={`Actions for ${conn.label}`}
             items={[
+              { label: 'Edit', disabled: busy, onclick: () => openForm(conn) },
               { label: 'Disconnect', danger: true, disabled: busy, onclick: () => disconnect(conn) },
             ]}
           />
@@ -144,28 +159,28 @@
   </ConnectionSection>
 {/if}
 
-<Dialog open={adding} title="Add GitHub account" maxWidth="440px" onClose={() => { if (!busy) { adding = false; pat = ''; } }}>
+<Dialog open={adding} title={editingId ? 'Edit GitHub account' : 'Add GitHub account'} maxWidth="440px" closeOnBackdrop={false} onClose={() => { if (!busy) { adding = false; editingId = ''; pat = ''; } }}>
   <form class="gh-form modal-form" onsubmit={save}>
     <label>
-      Connection name
-      <input class="input" bind:value={label} placeholder="Personal / Work" maxlength="64" required />
+      {editingId ? 'Connection name' : 'Connection name (optional)'}
+      <input class="input" bind:value={label} placeholder={editingId ? 'Personal / Work' : 'Auto from GitHub username'} maxlength="64" required={Boolean(editingId)} />
     </label>
     <label>
-      Personal Access Token
+      {editingId ? 'Personal Access Token (optional)' : 'Personal Access Token'}
       <input
         class="input"
         type="password"
         bind:value={pat}
-        placeholder="github_pat_... or ghp_..."
+        placeholder={editingId ? 'Leave blank to keep saved token' : 'github_pat_... or ghp_...'}
         maxlength="512"
         autocomplete="off"
-        required
+        required={!editingId}
       />
     </label>
     <div class="dialog-actions">
-      <button type="button" class="btn btn-sm" disabled={busy} onclick={() => { adding = false; pat = ''; }}>Cancel</button>
+      <button type="button" class="btn btn-sm" disabled={busy} onclick={() => { adding = false; editingId = ''; pat = ''; }}>Cancel</button>
       <button type="submit" class="btn btn-sm btn-primary" disabled={busy}>
-        {busy ? 'Verifying…' : 'Verify & save'}
+        {busy ? (editingId ? 'Saving…' : 'Verifying…') : (editingId ? 'Save changes' : 'Verify & save')}
       </button>
     </div>
   </form>
