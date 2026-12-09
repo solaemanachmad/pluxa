@@ -61,6 +61,7 @@
     sessionToken,
     currentUser,
     mcpEndpoint,
+    researchUrl = '',
     devices,
     pairedDevices,
     refreshStatus,
@@ -3045,6 +3046,37 @@
 
         <Dialog open={showAddExt && canManageExtensions} title="Add MCP extension" maxWidth="500px" onClose={() => (showAddExt = false)}>
           <form class="modal-form" onsubmit={addExtension}>
+            <div class="field" style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+              <span class="field-label" style="margin:0">Preset</span>
+              <button
+                type="button"
+                class="btn btn-sm"
+                onclick={() => {
+                  const base = (researchUrl || 'https://research.pluxa.tech').replace(/\/+$/, '');
+                  newExtName = 'Research';
+                  newExtSlug = 'research';
+                  newExtEndpoint = `${base}/mcp`;
+                  newExtHealth = `${base}/health`;
+                  newExtAdminOnly = false;
+                }}
+              >
+                Pluxa Research
+              </button>
+              <button
+                type="button"
+                class="btn btn-sm"
+                onclick={() => {
+                  newExtName = '';
+                  newExtSlug = '';
+                  newExtEndpoint = '';
+                  newExtHealth = '';
+                  newExtToken = '';
+                  newExtAdminOnly = true;
+                }}
+              >
+                Custom
+              </button>
+            </div>
             <div class="field-grid-2">
               <div>
                 <label class="field-label" for="ext-name">Name</label>
