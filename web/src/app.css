@@ -2876,15 +2876,16 @@ html, body {
 
 /* Shared surface treatment for public and operator navigation. */
 :root {
-  --shell-gutter: clamp(16px, 3vw, 36px);
+  --shell-gutter: clamp(14px, 3vw, 28px);
   --glass-surface: color-mix(in srgb, var(--surface) 88%, transparent);
   --glass-filter: blur(18px) saturate(135%);
 }
+html { scrollbar-gutter: stable; }
 .console-content { min-width: 0; }
 .console-header {
   background: var(--glass-surface);
   backdrop-filter: var(--glass-filter);
-  padding-inline: max(var(--shell-gutter), calc((100% - 1180px) / 2 + var(--shell-gutter)));
+  padding-inline: max(var(--shell-gutter), calc((100% - 1120px) / 2 + var(--shell-gutter)));
   min-height: 64px;
 }
 .console-content .console-body,
@@ -3024,9 +3025,7 @@ html, body {
   .ws-tabs .ws-tab { min-height: 44px; }
 }
 
-/* Device workspaces use the full content column. Lists own their layout. */
-.console-content .machine-workspace { max-width: none; }
-.console-content:has(.machine-workspace) .console-header { padding-inline: var(--shell-gutter); }
+/* Keep workspace and list cards aligned to the same container width. */
 .fleet-card, .ws-shell { overflow: visible; }
 .ws-shell .ws-bar { border-radius: inherit; border-end-start-radius: 0; border-end-end-radius: 0; }
 .ws-shell .file-list { max-height: none; overflow: visible; margin: 0; gap: 0; }
@@ -3266,20 +3265,27 @@ textarea.textarea {
   max-width: 100%;
   overflow-x: clip;
 }
-.console-content .console-body {
+.console-content .console-body,
+.console-content:has(.fleet-card) .console-body {
   box-sizing: border-box;
   width: 100%;
   min-width: 0;
   max-width: 1120px;
   margin-inline: auto;
-  padding-inline: clamp(12px, 3vw, 28px);
+  padding-inline: var(--shell-gutter);
 }
+.console-content .console-body > *,
 .console-content .console-body > .narrow-stack,
 .console-content .console-body > .integrations-page {
+  box-sizing: border-box;
   width: 100%;
   max-width: 100%;
+  margin-inline: 0;
 }
 .console-content .console-body .card {
+  box-sizing: border-box;
+  width: 100%;
+  max-width: 100%;
   border-radius: 12px;
   background: linear-gradient(135deg, var(--accent-bg), transparent 19rem), var(--surface);
   box-shadow: none;

@@ -543,8 +543,7 @@
 
 <style>
   .compute-shell {
-    display: grid;
-    gap: 14px;
+    display: block;
     width: 100%;
     max-width: 100%;
   }
