@@ -49,9 +49,11 @@
   let computeModPromise;
   let terminalModPromise;
   let jobsModPromise;
+  let skillsModPromise;
   const loadComputeWorkspace = () => (computeModPromise ??= import('./ComputeWorkspace.svelte'));
   const loadInteractiveTerminal = () => (terminalModPromise ??= import('./InteractiveTerminal.svelte'));
   const loadJobs = () => (jobsModPromise ??= import('./Jobs.svelte'));
+  const loadSkillsManager = () => (skillsModPromise ??= import('./SkillsManager.svelte'));
 
   let {
     theme,
@@ -350,9 +352,21 @@
     { id: 'kaggle', label: 'Kaggle' },
   ];
 
+  async function fetchSkillsCount() {
+    if (!sessionToken) return;
+    try {
+      const r = await fetch('/api/skills', { headers: { Authorization: `Bearer ${sessionToken}` } });
+      const j = await r.json();
+      if (r.ok && Array.isArray(j.skills)) {
+        activeSkillsCount = j.skills.filter((s) => s.enabled).length;
+      }
+    } catch {}
+  }
+
   function openIntegrations() {
     switchTab('extensions');
     fetchExtensions();
+    fetchSkillsCount();
   }
 
   function openProviderAccounts(providerId = '') {
@@ -970,6 +984,8 @@
   let accountProvider = $state('github');
   let githubConnRef = $state(null);
   let kaggleConnRef = $state(null);
+  let skillsMgrRef = $state(null);
+  let activeSkillsCount = $state(3);
 
   async function readDesktopWindows() {
     const device = selectedDevice?.device_id;
@@ -2843,12 +2859,13 @@
             <SegmentedTabs
               ariaLabel="Integrations sections"
               className="integrations-subtabs"
-              maxWidth="300px"
+              maxWidth="360px"
               value={integrationsTab}
               onChange={(next) => (integrationsTab = next)}
               items={[
                 { id: 'accounts', label: 'Accounts' },
-                { id: 'mcp', label: 'MCP extensions', badge: extensions.filter(e => e.enabled).length },
+                { id: 'mcp', label: 'MCP', badge: extensions.filter(e => e.enabled).length },
+                { id: 'skills', label: 'Skills', badge: activeSkillsCount },
               ]}
             />
 
@@ -2884,6 +2901,15 @@
                   <Plus size={16} aria-hidden="true" />
                 </IconButton>
               </div>
+            {:else if integrationsTab === 'skills'}
+              <div class="header-actions">
+                <IconButton label="Refresh skills" className="toolbar-refresh" onclick={() => skillsMgrRef?.refresh?.()}>
+                  <RefreshCw size={16} aria-hidden="true" />
+                </IconButton>
+                <IconButton label="Add or import skill" variant="primary" onclick={() => skillsMgrRef?.openAdd?.()}>
+                  <Plus size={16} aria-hidden="true" />
+                </IconButton>
+              </div>
             {:else}
               <div class="header-actions">
                 <button type="button" class="btn btn-sm" onclick={() => switchTab('console')}>Diagnostics</button>
@@ -2910,6 +2936,18 @@
               {:else if accountProvider === 'kaggle'}
                 <KaggleConnections bind:this={kaggleConnRef} token={sessionToken} bare={true} />
               {/if}
+            </div>
+          {:else if integrationsTab === 'skills'}
+            <div class="card-body">
+              {#await loadSkillsManager()}
+                <div class="empty-state"><strong>Loading skills…</strong></div>
+              {:then { default: SkillsManager }}
+                <SkillsManager
+                  bind:this={skillsMgrRef}
+                  token={sessionToken}
+                  onCountChange={(n) => (activeSkillsCount = n)}
+                />
+              {/await}
             </div>
           {:else}
             <div class="extension-intro">

@@ -16,6 +16,7 @@ mod registry;
 mod relay;
 mod runs;
 mod shield;
+mod skills;
 mod terminal;
 mod totp;
 mod trace;
@@ -120,6 +121,11 @@ async fn main() -> anyhow::Result<()> {
             post(portal::update_extension_token),
         )
         .route("/api/extensions/delete", post(portal::delete_extension))
+        .route("/api/skills", get(skills::list).post(skills::create))
+        .route(
+            "/api/skills/:slug",
+            patch(skills::update).delete(skills::remove),
+        )
         .route("/api/audit", get(portal::audit_logs))
         .route(
             "/api/artifacts",

@@ -399,6 +399,19 @@ impl Db {
                 UNIQUE (user_id, label)
             )"#,
             r#"CREATE INDEX IF NOT EXISTS idx_github_connections_user ON github_connections (user_id, created_at DESC)"#,
+            r#"CREATE TABLE IF NOT EXISTS agent_skills (
+                id TEXT PRIMARY KEY,
+                user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                slug TEXT NOT NULL,
+                name TEXT NOT NULL,
+                description TEXT NOT NULL,
+                content TEXT NOT NULL,
+                enabled BOOLEAN NOT NULL DEFAULT TRUE,
+                created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+                updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+                UNIQUE (user_id, slug)
+            )"#,
+            r#"CREATE INDEX IF NOT EXISTS idx_agent_skills_user ON agent_skills (user_id, slug ASC)"#,
         ];
 
         let mut transaction = self.pool.begin().await?;

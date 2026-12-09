@@ -1,5 +1,6 @@
 use crate::auth::{self, AuthPrincipal};
 use crate::ext;
+use crate::skills;
 use crate::AppState;
 use base64::{engine::general_purpose::STANDARD, Engine};
 use sha2::{Digest, Sha256};
@@ -28,7 +29,9 @@ fn default_annotations(name: &str) -> Value {
         | "kaggle_prepare_run"
         | "kaggle_get_run"
         | "github_list_repos"
-        | "github_get_repo_ref" => json!({
+        | "github_get_repo_ref"
+        | "skills_list"
+        | "skill_read" => json!({
             "readOnlyHint": true,
             "destructiveHint": false,
             "idempotentHint": true,
@@ -88,7 +91,8 @@ pub async fn mcp_handler(
             let result = json!({
                 "protocolVersion": "2025-03-26",
                 "capabilities": {
-                    "tools": { "listChanged": true }
+                    "tools": { "listChanged": true },
+                    "prompts": { "listChanged": true }
                 },
                 "serverInfo": {
                     "name": "pluxa",
@@ -97,7 +101,7 @@ pub async fn mcp_handler(
                     "description": "Self-hosted multi-device MCP control plane for files, terminal, desktop automation, and pluggable extensions.",
                     "websiteUrl": state.config.public_url
                 },
-                "instructions": "Use 'devices' for connected machines. For cloud ML: use 'github_list_repos' / 'github_get_repo_ref' for GitHub sources, 'kaggle_list_connections' / 'kaggle_list_notebooks' / 'kaggle_prepare_run' (only target is required; defaults to push + cpu and auto-resolves GitHub SHA) / 'kaggle_submit_run' / 'kaggle_get_run' for Kaggle, and 'research_*' tools for research notes."
+                "instructions": "Call 'skills_list' / 'skill_read' (or MCP prompts) for workflow SOPs before complex operations. Use 'devices' for connected machines. For cloud ML: use 'github_list_repos' / 'github_get_repo_ref' for GitHub sources, 'kaggle_list_connections' / 'kaggle_list_notebooks' / 'kaggle_prepare_run' (only target is required; defaults to push + cpu and auto-resolves GitHub SHA) / 'kaggle_submit_run' / 'kaggle_get_run' for Kaggle, and 'research_*' tools for research notes."
             });
             (StatusCode::OK, Json(JsonRpcResponse::ok(id, result))).into_response()
         }
@@ -106,6 +110,24 @@ pub async fn mcp_handler(
         }
         "tools/list" => {
             let mut tools = vec![
+                ToolSpec {
+                    name: "skills_list".into(),
+                    description: "List enabled Pluxa Agent Skills (SKILL.md workflows) available to your account.".into(),
+                    input_schema: json!({ "type": "object", "properties": {} }),
+                    annotations: Some(default_annotations("skills_list")),
+                },
+                ToolSpec {
+                    name: "skill_read".into(),
+                    description: "Read the full SKILL.md instructions for an enabled Pluxa Agent Skill by slug.".into(),
+                    input_schema: json!({
+                        "type": "object",
+                        "properties": {
+                            "slug": { "type": "string", "description": "Skill slug (e.g. pluxa-compute, pluxa-machines)" }
+                        },
+                        "required": ["slug"]
+                    }),
+                    annotations: Some(default_annotations("skill_read")),
+                },
                 ToolSpec {
                     name: "devices".to_string(),
                     description: "List all online machines and containers belonging to your Pluxa account.".to_string(),
@@ -318,6 +340,89 @@ pub async fn mcp_handler(
             let val = serde_json::to_value(tool_result).unwrap_or_else(|_| json!({}));
             (StatusCode::OK, Json(JsonRpcResponse::ok(id, val))).into_response()
         }
+        "prompts/list" => {
+            match skills::list_skills_for_user(&state, &principal.user_id).await {
+                Ok(list) => {
+                    let prompts: Vec<Value> = list
+                        .into_iter()
+                        .filter(|s| s.enabled)
+                        .map(|s| {
+                            json!({
+                                "name": s.slug,
+                                "title": s.name,
+                                "description": s.description,
+                                "arguments": [
+                                    {
+                                        "name": "task",
+                                        "description": "Optional specific goal or context for this skill",
+                                        "required": false
+                                    }
+                                ]
+                            })
+                        })
+                        .collect();
+                    (
+                        StatusCode::OK,
+                        Json(JsonRpcResponse::ok(id, json!({ "prompts": prompts }))),
+                    )
+                        .into_response()
+                }
+                Err(err) => (
+                    StatusCode::OK,
+                    Json(JsonRpcResponse::err(id, -32603, format!("Failed to list skills: {err}"))),
+                )
+                    .into_response(),
+            }
+        }
+        "prompts/get" => {
+            let params = req.params.unwrap_or_else(|| json!({}));
+            let name = params
+                .get("name")
+                .and_then(Value::as_str)
+                .unwrap_or_default();
+            let task = params
+                .get("arguments")
+                .and_then(|a| a.get("task"))
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+
+            match skills::get_enabled_skill_for_user(&state, &principal.user_id, name).await {
+                Ok(Some(skill)) => {
+                    let mut text = skill.raw_md;
+                    if let Some(t) = task {
+                        text.push_str(&format!("\n\n---\nUser task: {t}\n"));
+                    }
+                    let result = json!({
+                        "description": skill.description,
+                        "messages": [
+                            {
+                                "role": "user",
+                                "content": {
+                                    "type": "text",
+                                    "text": text
+                                }
+                            }
+                        ]
+                    });
+                    (StatusCode::OK, Json(JsonRpcResponse::ok(id, result))).into_response()
+                }
+                Ok(None) => (
+                    StatusCode::OK,
+                    Json(JsonRpcResponse::err(
+                        id,
+                        -32602,
+                        format!("Skill '{}' not found or disabled.", name),
+                    )),
+                )
+                    .into_response(),
+                Err(err) => (
+                    StatusCode::OK,
+                    Json(JsonRpcResponse::err(id, -32603, format!("Failed to load skill: {err}"))),
+                )
+                    .into_response(),
+            }
+        }
         other => (
             StatusCode::OK,
             Json(JsonRpcResponse::err(
@@ -338,6 +443,35 @@ async fn dispatch_tool(
 ) -> ToolResult {
     let started = Instant::now();
     match name {
+        "skills_list" => match skills::list_skills_for_user(state, &principal.user_id).await {
+            Ok(list) => {
+                let items: Vec<Value> = list
+                    .into_iter()
+                    .filter(|s| s.enabled)
+                    .map(|s| {
+                        json!({
+                            "slug": s.slug,
+                            "name": s.name,
+                            "description": s.description,
+                            "source": s.source,
+                        })
+                    })
+                    .collect();
+                ToolResult::text(serde_json::to_string_pretty(&json!({ "skills": items })).unwrap_or_default())
+            }
+            Err(err) => ToolResult::error(format!("Failed to list skills: {err}")),
+        },
+        "skill_read" => {
+            let slug = args.get("slug").and_then(Value::as_str).unwrap_or_default();
+            if slug.trim().is_empty() {
+                return ToolResult::error("Missing 'slug' parameter.");
+            }
+            match skills::get_enabled_skill_for_user(state, &principal.user_id, slug).await {
+                Ok(Some(skill)) => ToolResult::text(skill.raw_md),
+                Ok(None) => ToolResult::error(format!("Skill '{}' not found or disabled.", slug)),
+                Err(err) => ToolResult::error(format!("Failed to read skill: {err}")),
+            }
+        }
         "pty_session" => ToolResult::error("Interactive PTY sessions require a console login."),
         "devices" | "list_devices" => {
             let devices = state
