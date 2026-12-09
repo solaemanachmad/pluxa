@@ -34,10 +34,16 @@ fn default_annotations(name: &str) -> Value {
             "idempotentHint": true,
             "openWorldHint": false
         }),
-        "write" | "transfer" | "clip" => json!({
+        "write" | "mkdir" | "transfer" | "clip" => json!({
             "readOnlyHint": false,
             "destructiveHint": false,
             "idempotentHint": true,
+            "openWorldHint": false
+        }),
+        "delete" => json!({
+            "readOnlyHint": false,
+            "destructiveHint": true,
+            "idempotentHint": false,
             "openWorldHint": false
         }),
         _ => json!({

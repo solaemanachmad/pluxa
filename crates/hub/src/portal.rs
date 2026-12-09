@@ -1087,6 +1087,8 @@ pub async fn style_css() -> impl IntoResponse {
     )
 }
 
+include!(concat!(env!("OUT_DIR"), "/web_chunks.rs"));
+
 pub async fn app_js() -> impl IntoResponse {
     (
         [
@@ -1095,6 +1097,22 @@ pub async fn app_js() -> impl IntoResponse {
         ],
         include_str!("../../../web/dist/app.js"),
     )
+}
+
+pub async fn chunk_js(Path(name): Path<String>) -> impl IntoResponse {
+    if let Some(body) = get_chunk(&name) {
+        (
+            StatusCode::OK,
+            [
+                (header::CONTENT_TYPE, "application/javascript; charset=utf-8"),
+                (header::CACHE_CONTROL, "public, max-age=31536000, immutable"),
+            ],
+            body,
+        )
+            .into_response()
+    } else {
+        StatusCode::NOT_FOUND.into_response()
+    }
 }
 
 #[derive(Debug, Default, Deserialize)]

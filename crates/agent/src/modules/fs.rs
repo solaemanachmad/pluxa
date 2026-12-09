@@ -73,6 +73,33 @@ impl Module for FsModule {
                 }),
                 annotations: None,
             },
+            ToolSpec {
+                name: "mkdir".to_string(),
+                description: "Create a new directory (and missing parents) on the target machine (requires workspace or full mode).".to_string(),
+                input_schema: json!({
+                    "type": "object",
+                    "properties": {
+                        "device": { "type": "string", "description": "Target machine name or ID" },
+                        "path": { "type": "string", "description": "Directory path to create" }
+                    },
+                    "required": ["path"]
+                }),
+                annotations: None,
+            },
+            ToolSpec {
+                name: "delete".to_string(),
+                description: "Delete a file or directory on the target machine (requires workspace or full mode).".to_string(),
+                input_schema: json!({
+                    "type": "object",
+                    "properties": {
+                        "device": { "type": "string", "description": "Target machine name or ID" },
+                        "path": { "type": "string", "description": "File or directory path to delete" },
+                        "recursive": { "type": "boolean", "description": "Required when deleting a non-empty directory" }
+                    },
+                    "required": ["path"]
+                }),
+                annotations: None,
+            },
         ]
     }
 
@@ -92,7 +119,7 @@ impl Module for FsModule {
         } else {
             path.clone()
         };
-        if matches!(tool, "write" | "fs_write" | "rename") {
+        if matches!(tool, "write" | "fs_write" | "rename" | "mkdir" | "delete") {
             guard.ensure_write_allowed()?;
         }
         let new_target = if tool == "rename" {
@@ -227,6 +254,59 @@ impl Module for FsModule {
                         "from": path.display().to_string(),
                         "to": new_path.display().to_string(),
                         "status": "renamed"
+                    }))
+                }
+                "mkdir" => {
+                    anyhow::ensure!(
+                        relative != Path::new(".") && !relative.as_os_str().is_empty(),
+                        "Directory path cannot be workspace root"
+                    );
+                    if let Some(dir) = &workspace {
+                        dir.create_dir_all(&relative)?;
+                    } else {
+                        std::fs::create_dir_all(&path)?;
+                    }
+                    Ok(json!({
+                        "path": path.display().to_string(),
+                        "status": "created"
+                    }))
+                }
+                "delete" => {
+                    let recursive = args.get("recursive").and_then(Value::as_bool).unwrap_or(false);
+                    anyhow::ensure!(
+                        relative != Path::new(".") && !relative.as_os_str().is_empty(),
+                        "Cannot delete workspace root"
+                    );
+                    if let Some(dir) = &workspace {
+                        let meta = dir.symlink_metadata(&relative)?;
+                        if meta.is_dir() {
+                            if recursive {
+                                dir.remove_dir_all(&relative)?;
+                            } else {
+                                dir.remove_dir(&relative)?;
+                            }
+                        } else {
+                            dir.remove_file(&relative)?;
+                        }
+                    } else {
+                        anyhow::ensure!(
+                            path.parent().is_some(),
+                            "Refusing to delete filesystem root"
+                        );
+                        let meta = std::fs::symlink_metadata(&path)?;
+                        if meta.is_dir() {
+                            if recursive {
+                                std::fs::remove_dir_all(&path)?;
+                            } else {
+                                std::fs::remove_dir(&path)?;
+                            }
+                        } else {
+                            std::fs::remove_file(&path)?;
+                        }
+                    }
+                    Ok(json!({
+                        "path": path.display().to_string(),
+                        "status": "deleted"
                     }))
                 }
                 other => Err(anyhow!("Unsupported fs tool: {}", other)),
@@ -377,4 +457,70 @@ fn file_entry(name: &std::ffi::OsStr, directory: bool, size: u64) -> Value {
         "type": if directory { "dir" } else { "file" },
         "size": size
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use proto::AccessMode;
+
+    #[tokio::test]
+    async fn mkdir_and_delete_respect_workspace_and_readonly() {
+        let root = std::env::temp_dir().join(format!("pluxa-fs-test-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&root).unwrap();
+
+        let ws_guard = Guard::new(AccessMode::Workspace, root.clone()).unwrap();
+        let ro_guard = Guard::new(AccessMode::Readonly, root.clone()).unwrap();
+
+        // Readonly rejects mkdir and delete
+        assert!(FsModule
+            .execute("mkdir", json!({ "path": "blocked" }), &ro_guard)
+            .await
+            .is_err());
+
+        // Workspace creates nested folder & file
+        FsModule
+            .execute("mkdir", json!({ "path": "notes/sub" }), &ws_guard)
+            .await
+            .unwrap();
+        assert!(root.join("notes/sub").is_dir());
+
+        FsModule
+            .execute(
+                "write",
+                json!({ "path": "notes/sub/hello.txt", "content": "hi" }),
+                &ws_guard,
+            )
+            .await
+            .unwrap();
+        assert!(root.join("notes/sub/hello.txt").is_file());
+
+        // Refuses deleting workspace root
+        assert!(FsModule
+            .execute("delete", json!({ "path": ".", "recursive": true }), &ws_guard)
+            .await
+            .is_err());
+
+        // Refuses non-recursive delete of non-empty dir
+        assert!(FsModule
+            .execute("delete", json!({ "path": "notes", "recursive": false }), &ws_guard)
+            .await
+            .is_err());
+
+        // Deletes single file
+        FsModule
+            .execute("delete", json!({ "path": "notes/sub/hello.txt" }), &ws_guard)
+            .await
+            .unwrap();
+        assert!(!root.join("notes/sub/hello.txt").exists());
+
+        // Recursive delete removes folder tree
+        FsModule
+            .execute("delete", json!({ "path": "notes", "recursive": true }), &ws_guard)
+            .await
+            .unwrap();
+        assert!(!root.join("notes").exists());
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
 }

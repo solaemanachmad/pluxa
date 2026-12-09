@@ -25,7 +25,7 @@ impl AccessMode {
     pub fn allows_tool(&self, tool: &str) -> bool {
         match tool {
             "run" | "shell_exec" | "pty_session" => self.allows_shell(),
-            "write" | "fs_write" => self.allows_write(),
+            "write" | "fs_write" | "rename" | "mkdir" | "delete" => self.allows_write(),
             "screen" | "click" | "type" | "scroll" | "open" | "clip" | "desktop_windows"
             | "desktop_focus" => *self == Self::Full,
             _ => true,
@@ -63,6 +63,11 @@ mod tests {
     fn readonly_denies_mutation_and_shell() {
         assert!(!AccessMode::Readonly.allows_write());
         assert!(!AccessMode::Readonly.allows_shell());
+        assert!(!AccessMode::Readonly.allows_tool("mkdir"));
+        assert!(!AccessMode::Readonly.allows_tool("delete"));
+        assert!(!AccessMode::Readonly.allows_tool("rename"));
+        assert!(AccessMode::Workspace.allows_tool("mkdir"));
+        assert!(AccessMode::Workspace.allows_tool("delete"));
     }
     #[test]
     fn full_mode_preserves_owner_capabilities() {

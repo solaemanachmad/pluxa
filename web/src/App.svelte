@@ -2,9 +2,12 @@
   import Notifications from './Notifications.svelte';
   import { onMount } from 'svelte';
   import Home from './Home.svelte';
-  import Docs from './Docs.svelte';
   import Auth from './Auth.svelte';
-  import Console from './Console.svelte';
+
+  let consoleModPromise;
+  let docsModPromise;
+  const loadConsole = () => (consoleModPromise ??= import('./Console.svelte'));
+  const loadDocs = () => (docsModPromise ??= import('./Docs.svelte'));
 
   let route = $state(window.location.pathname || '/');
   let theme = $state('dark');
@@ -131,20 +134,24 @@
 </script>
 
 {#if route === '/console' && authenticated}
-  <Console
-    {theme}
-    {toggleTheme}
-    {sessionToken}
-    {currentUser}
-    {mcpEndpoint}
-    {routerUrl}
-    {researchUrl}
-    {devices}
-    {pairedDevices}
-    {refreshStatus}
-    {onSignOut}
-    {navigate}
-  />
+  {#await loadConsole()}
+    <div style="min-height:100vh;display:grid;place-items:center;color:var(--text-muted);font-size:13.5px">Loading console…</div>
+  {:then { default: Console }}
+    <Console
+      {theme}
+      {toggleTheme}
+      {sessionToken}
+      {currentUser}
+      {mcpEndpoint}
+      {routerUrl}
+      {researchUrl}
+      {devices}
+      {pairedDevices}
+      {refreshStatus}
+      {onSignOut}
+      {navigate}
+    />
+  {/await}
 {:else if route === '/login' || route === '/signup' || route === '/forgot' || (route === '/console' && !authenticated)}
   <Auth
     initialMode={route === '/signup' ? 'register' : route === '/forgot' ? 'forgot' : 'login'}
@@ -155,7 +162,11 @@
     {onAuthenticated}
   />
 {:else if route === '/docs'}
-  <Docs {theme} {toggleTheme} {authenticated} />
+  {#await loadDocs()}
+    <div style="min-height:100vh;display:grid;place-items:center;color:var(--text-muted);font-size:13.5px">Loading docs…</div>
+  {:then { default: Docs }}
+    <Docs {theme} {toggleTheme} {authenticated} />
+  {/await}
 {:else}
   <Home
     {theme}

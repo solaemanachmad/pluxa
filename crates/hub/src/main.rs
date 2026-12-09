@@ -79,6 +79,7 @@ async fn main() -> anyhow::Result<()> {
         .route("/docs", get(portal::index_page))
         .route("/style.css", get(portal::style_css))
         .route("/app.js", get(portal::app_js))
+        .route("/chunks/:name", get(portal::chunk_js))
         .route("/win", get(portal::install_ps1))
         .route("/sh", get(portal::install_sh))
         .route("/bin/agent.exe", get(portal::download_win_agent))

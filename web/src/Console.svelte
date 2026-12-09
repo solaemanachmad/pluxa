@@ -4,14 +4,11 @@
   import AccountMenu from './AccountMenu.svelte';
   import KaggleConnections from './KaggleConnections.svelte';
   import GitHubConnections from './GitHubConnections.svelte';
-  import ComputeWorkspace from './ComputeWorkspace.svelte';
   import { onMount, tick } from 'svelte';
-  import InteractiveTerminal from './InteractiveTerminal.svelte';
   import Artifacts from './Artifacts.svelte';
   import RemoteClipboard from './RemoteClipboard.svelte';
   import { deviceCapabilities } from './deviceCapabilities.js';
   import DeviceJobs from './DeviceJobs.svelte';
-  import Jobs from './Jobs.svelte';
   import PluxaLogo from './PluxaLogo.svelte';
   import Dialog from './Dialog.svelte';
   import PageCard from './ui/PageCard.svelte';
@@ -24,6 +21,7 @@
     Check,
     Cpu,
     FolderOpen,
+    FolderPlus,
     History,
     Keyboard,
     Mouse,
@@ -47,6 +45,13 @@
     Trash2,
     X,
   } from '@lucide/svelte';
+
+  let computeModPromise;
+  let terminalModPromise;
+  let jobsModPromise;
+  const loadComputeWorkspace = () => (computeModPromise ??= import('./ComputeWorkspace.svelte'));
+  const loadInteractiveTerminal = () => (terminalModPromise ??= import('./InteractiveTerminal.svelte'));
+  const loadJobs = () => (jobsModPromise ??= import('./Jobs.svelte'));
 
   let {
     theme,
@@ -1778,6 +1783,61 @@
     }
   }
 
+  async function createDriveFolder() {
+    if (!driveDevice || !canWriteDrive) return;
+    const folderName = prompt('New folder name:')?.trim();
+    if (!folderName) return;
+    if (folderName === '.' || folderName === '..' || folderName.includes('/') || folderName.includes('\\')) {
+      notify('Folder name cannot contain / or \\.', 'error');
+      return;
+    }
+    try {
+      const targetPath = driveAgentPath(driveEntryPath(folderName));
+      const j = await callMcpTool('mkdir', {
+        device: driveDevice,
+        path: targetPath
+      });
+      if (j.error || j.result?.isError) {
+        notify(j.error?.message || j.result?.content?.[0]?.text || 'Create folder failed.', 'error');
+      } else {
+        notify(`Created folder ${folderName}`);
+        await loadDriveDir(drivePath || '.');
+      }
+    } catch (error) {
+      notify(error.message || 'Create folder failed.', 'error');
+    }
+  }
+
+  async function deleteDriveEntry(entry, e) {
+    if (e) e.stopPropagation();
+    if (!driveDevice || selectedDevice?.mode === 'readonly') return;
+    const isDir = entry.type === 'dir';
+    const message = isDir
+      ? `Delete folder "${entry.name}" and all of its contents?`
+      : `Delete file "${entry.name}"?`;
+    if (!confirm(message)) return;
+    try {
+      const targetPath = driveAgentPath(driveEntryPath(entry.name));
+      const j = await callMcpTool('delete', {
+        device: driveDevice,
+        path: targetPath,
+        recursive: isDir
+      });
+      if (j.error || j.result?.isError) {
+        notify(j.error?.message || j.result?.content?.[0]?.text || 'Delete failed.', 'error');
+      } else {
+        notify(`Deleted ${entry.name}`);
+        if (driveOpenFile?.path === driveEntryPath(entry.name)) {
+          driveOpenFile = null;
+          driveEditing = false;
+        }
+        await loadDriveDir(drivePath || '.');
+      }
+    } catch (error) {
+      notify(error.message || 'Delete failed.', 'error');
+    }
+  }
+
   async function downloadDriveFile(entry, e) {
     if (e) e.stopPropagation();
     if (!driveDevice || entry.type === 'dir') return;
@@ -2191,6 +2251,15 @@
               </div>
               {/if}
 
+              <IconButton
+                label="New folder"
+                disabled={!canWriteDrive}
+                title={!canWriteDrive ? 'This destination is read-only' : 'New folder'}
+                onclick={createDriveFolder}
+              >
+                <FolderPlus size={16} aria-hidden="true" />
+              </IconButton>
+
               <input bind:this={driveUploadInput} type="file" multiple hidden onchange={handleDriveUpload} />
               <button class="btn btn-sm btn-primary files-upload" onclick={() => driveUploadInput?.click()} disabled={driveUploadBusy || !canWriteDrive} title={!canWriteDrive ? 'This destination does not allow uploads' : 'Choose files to upload'}>
                 <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
@@ -2302,6 +2371,11 @@
                           <svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
                         </button>
                       {/if}
+                      {#if selectedDevice.mode !== 'readonly'}
+                        <button class="file-copy-btn" onclick={(e) => deleteDriveEntry(entry, e)} aria-label={`Delete ${entry.name}`} title="Delete">
+                          <Trash2 size={12} aria-hidden="true" />
+                        </button>
+                      {/if}
                     </div>
                   </div>
                 </div>
@@ -2336,7 +2410,12 @@
                       { label: 'Open', onclick: () => openDriveEntry(entry) },
                       ...(entry.type !== 'dir' ? [{ label: 'Download', onclick: (e) => downloadDriveFile(entry, e) }] : []),
                       { label: 'Copy', onclick: (e) => copyDriveFile(entry, e) },
-                      ...(selectedDevice.mode !== 'readonly' ? [{ label: 'Rename', onclick: (e) => renameDriveEntry(entry, e) }] : []),
+                      ...(selectedDevice.mode !== 'readonly'
+                        ? [
+                            { label: 'Rename', onclick: (e) => renameDriveEntry(entry, e) },
+                            { label: 'Delete', danger: true, onclick: (e) => deleteDriveEntry(entry, e) },
+                          ]
+                        : []),
                     ]}
                   />
                 </div>
@@ -2355,7 +2434,11 @@
             <div class="term-welcome">This agent does not offer screen capture.</div>
           {:else if inspectorTab === 'shell' && activeCapabilities.interactiveTerminal}
             {#key selectedDevice.device_id}
-              <InteractiveTerminal token={sessionToken} device={selectedDevice.device_id} />
+              {#await loadInteractiveTerminal()}
+                <div class="term-welcome">Loading terminal…</div>
+              {:then { default: InteractiveTerminal }}
+                <InteractiveTerminal token={sessionToken} device={selectedDevice.device_id} />
+              {/await}
             {/key}
           {:else if inspectorTab === 'shell'}
             {#if terminalJobs.length || terminalHistoryError}
@@ -3053,7 +3136,11 @@
 
       <!-- 4. ACTIVITY LOG -->
       {#if activeTab === 'jobs'}
-        <Jobs token={sessionToken} machines={allMachines} />
+        {#await loadJobs()}
+          <PageCard label="Jobs"><div class="empty-state"><strong>Loading jobs…</strong></div></PageCard>
+        {:then { default: Jobs }}
+          <Jobs token={sessionToken} machines={allMachines} />
+        {/await}
       {/if}
 
       {#if activeTab === 'audit'}
@@ -3109,11 +3196,15 @@
       {/if}
 
       {#if activeTab === 'compute'}
-        <ComputeWorkspace
-          token={sessionToken}
-          onSubmitted={() => switchTab('jobs')}
-          onOpenConnections={(providerId) => openProviderAccounts(providerId)}
-        />
+        {#await loadComputeWorkspace()}
+          <PageCard label="Compute workspace"><div class="empty-state"><strong>Loading compute workspace…</strong></div></PageCard>
+        {:then { default: ComputeWorkspace }}
+          <ComputeWorkspace
+            token={sessionToken}
+            onSubmitted={() => switchTab('jobs')}
+            onOpenConnections={(providerId) => openProviderAccounts(providerId)}
+          />
+        {/await}
       {/if}
 
       <!-- 5. BALANCED TABBED ACCOUNT SETTINGS -->
