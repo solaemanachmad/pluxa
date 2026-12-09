@@ -684,8 +684,20 @@ impl KaggleClient {
         page_size: u32,
         search: &str,
     ) -> Result<Vec<NotebookSummary>> {
+        self.list_notebooks_with_group(creds, "PROFILE", page, page_size, search)
+            .await
+    }
+
+    pub async fn list_notebooks_with_group(
+        &self,
+        creds: &KaggleCredentials,
+        group: &str,
+        page: u32,
+        page_size: u32,
+        search: &str,
+    ) -> Result<Vec<NotebookSummary>> {
         let mut args =
-            json!({"group":"PROFILE", "page":page.max(1), "pageSize":page_size.clamp(1,50)});
+            json!({"group": group, "page": page.max(1), "pageSize": page_size.clamp(1, 50)});
         if !search.trim().is_empty() {
             args["search"] = json!(search.trim());
         }
@@ -872,6 +884,20 @@ impl KaggleClient {
             "cpu"
         };
 
+        let dataset_data_sources: Vec<String> = meta
+            .and_then(|m| {
+                m.get("dataset_data_sources")
+                    .or_else(|| m.get("datasetDataSources"))
+                    .and_then(Value::as_array)
+            })
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(Value::as_str)
+                    .map(ToString::to_string)
+                    .collect()
+            })
+            .unwrap_or_default();
+
         Ok(json!({
             "reference": reference,
             "title": title,
@@ -883,6 +909,7 @@ impl KaggleClient {
             "is_private": is_private,
             "accelerator": accelerator,
             "enable_internet": enable_internet,
+            "dataset_data_sources": dataset_data_sources,
             "source": source,
             "files": files,
         }))
@@ -891,16 +918,15 @@ impl KaggleClient {
     async fn search_datasets(
         &self,
         creds: &KaggleCredentials,
+        group: &str,
         search: &str,
         page: u32,
     ) -> Result<Vec<Value>> {
-        let body = self
-            .call(
-                creds,
-                "search_datasets",
-                json!({"search": search, "page": page, "pageSize": 20}),
-            )
-            .await?;
+        let mut args = json!({"group": group, "page": page.max(1), "pageSize": 20});
+        if !search.trim().is_empty() {
+            args["search"] = json!(search.trim());
+        }
+        let body = self.call(creds, "search_datasets", args).await?;
         let results = body.get("datasets").and_then(Value::as_array);
         if results.is_none()
             && body
@@ -915,16 +941,93 @@ impl KaggleClient {
             .take(20)
             .filter_map(|dataset| {
                 let reference = dataset["ref"].as_str()?;
-                valid_notebook(reference).then(|| {
-                    json!({
-                        "reference": reference,
-                        "title": dataset.get("title").and_then(Value::as_str).unwrap_or(reference),
-                        "version": dataset.get("current_version_number").and_then(Value::as_u64),
-                        "url": format!("https://www.kaggle.com/datasets/{reference}"),
-                    })
-                })
+                if !valid_notebook(reference) {
+                    return None;
+                }
+                let slug = reference.split_once('/').map(|(_, s)| s).unwrap_or(reference);
+                Some(json!({
+                    "reference": reference,
+                    "title": dataset.get("title").and_then(Value::as_str).unwrap_or(reference),
+                    "subtitle": dataset.get("subtitle").and_then(Value::as_str).unwrap_or(""),
+                    "owner": dataset.get("owner_ref").or_else(|| dataset.get("owner_name")).and_then(Value::as_str).unwrap_or(""),
+                    "is_private": dataset.get("is_private").or_else(|| dataset.get("isPrivate")).and_then(Value::as_bool),
+                    "total_bytes": dataset.get("total_bytes").or_else(|| dataset.get("totalBytes")).and_then(Value::as_i64),
+                    "version": dataset.get("current_version_number").or_else(|| dataset.get("currentVersionNumber")).and_then(Value::as_u64),
+                    "last_updated": dataset.get("last_updated").or_else(|| dataset.get("lastUpdated")).and_then(Value::as_str),
+                    "input_path": format!("/kaggle/input/{slug}"),
+                    "url": format!("https://www.kaggle.com/datasets/{reference}"),
+                }))
             })
             .collect())
+    }
+
+    pub async fn read_dataset_detail(
+        &self,
+        creds: &KaggleCredentials,
+        reference: &str,
+    ) -> Result<Value> {
+        let Some((owner, slug)) = reference.split_once('/') else {
+            anyhow::bail!("Use owner/slug for the Kaggle dataset reference.");
+        };
+        if !valid_notebook(reference) {
+            anyhow::bail!("Invalid Kaggle dataset reference.");
+        }
+        let info = self
+            .call(
+                creds,
+                "get_dataset_info",
+                json!({"ownerSlug": owner, "datasetSlug": slug}),
+            )
+            .await
+            .ok();
+        let files_resp = self
+            .call(
+                creds,
+                "list_dataset_files",
+                json!({"ownerSlug": owner, "datasetSlug": slug, "pageSize": 50}),
+            )
+            .await
+            .ok();
+
+        if info.is_none() && files_resp.is_none() {
+            anyhow::bail!("Could not load dataset details from Kaggle.");
+        }
+
+        let files: Vec<Value> = files_resp
+            .as_ref()
+            .and_then(|b| {
+                b.get("dataset_files")
+                    .or_else(|| b.get("datasetFiles"))
+                    .and_then(Value::as_array)
+            })
+            .or_else(|| info.as_ref().and_then(|b| b.get("files").and_then(Value::as_array)))
+            .map(|arr| {
+                arr.iter()
+                    .take(50)
+                    .filter_map(|f| {
+                        let name = f.get("name").or_else(|| f.get("ref")).and_then(Value::as_str)?;
+                        Some(json!({
+                            "name": name,
+                            "total_bytes": f.get("total_bytes").or_else(|| f.get("totalBytes")).and_then(Value::as_i64),
+                            "file_type": f.get("file_type").or_else(|| f.get("fileType")).and_then(Value::as_str).unwrap_or(""),
+                        }))
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+
+        Ok(json!({
+            "reference": reference,
+            "title": info.as_ref().and_then(|b| b.get("title")).and_then(Value::as_str).unwrap_or(slug),
+            "subtitle": info.as_ref().and_then(|b| b.get("subtitle")).and_then(Value::as_str).unwrap_or(""),
+            "owner": info.as_ref().and_then(|b| b.get("owner_ref").or_else(|| b.get("owner_name"))).and_then(Value::as_str).unwrap_or(owner),
+            "is_private": info.as_ref().and_then(|b| b.get("is_private").or_else(|| b.get("isPrivate"))).and_then(Value::as_bool),
+            "total_bytes": info.as_ref().and_then(|b| b.get("total_bytes").or_else(|| b.get("totalBytes"))).and_then(Value::as_i64),
+            "version": info.as_ref().and_then(|b| b.get("current_version_number").or_else(|| b.get("currentVersionNumber"))).and_then(Value::as_u64),
+            "input_path": format!("/kaggle/input/{slug}"),
+            "url": format!("https://www.kaggle.com/datasets/{reference}"),
+            "files": files,
+        }))
     }
 
     async fn push_notebook(
@@ -1031,6 +1134,7 @@ impl KaggleClient {
         title: &str,
         accelerator: &str,
         enable_internet: bool,
+        dataset_data_sources: Option<&[String]>,
         source: &str,
     ) -> KaggleSubmitOutcome {
         let Some((owner, slug)) = target.split_once('/') else {
@@ -1103,6 +1207,9 @@ impl KaggleClient {
             }
             (_, Err(err)) => return KaggleSubmitOutcome::Rejected(err.to_string()),
             _ => return KaggleSubmitOutcome::Rejected("Unsupported notebook action.".into()),
+        }
+        if let Some(datasets) = dataset_data_sources {
+            request["datasetDataSources"] = json!(datasets);
         }
         match self.call(creds, "save_notebook", request).await {
             Ok(body)
@@ -1307,6 +1414,7 @@ pub struct ListNotebooksQuery {
     pub page_size: Option<u32>,
     pub search: Option<String>,
     pub notebook: Option<String>,
+    pub group: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -1500,8 +1608,12 @@ pub async fn notebooks(
     let page = q.page.unwrap_or(1).max(1);
     let page_size = q.page_size.unwrap_or(20).clamp(1, 50);
     let search = q.search.as_deref().unwrap_or("");
+    let group = match q.group.as_deref().map(str::trim).unwrap_or("mine") {
+        "shared" | "collaboration" | "COLLABORATION" => "COLLABORATION",
+        _ => "PROFILE",
+    };
     match client
-        .list_owned_notebooks(&creds, page, page_size, search)
+        .list_notebooks_with_group(&creds, group, page, page_size, search)
         .await
     {
         Ok(list) => (
@@ -1579,6 +1691,8 @@ pub struct SaveNotebookInput {
     accelerator: String,
     #[serde(default = "default_true")]
     enable_internet: bool,
+    #[serde(default)]
+    dataset_data_sources: Option<Vec<String>>,
 }
 
 pub async fn save_notebook_direct(
@@ -1604,6 +1718,28 @@ pub async fn save_notebook_direct(
     if input.source.trim().is_empty() || input.source.len() > 2_000_000 {
         return error(StatusCode::BAD_REQUEST, "Notebook source must be between 1 byte and 2 MB.");
     }
+    let clean_datasets = match input.dataset_data_sources {
+        Some(list) => {
+            let mut out = Vec::new();
+            for item in list.into_iter().take(20) {
+                let norm = item.trim().to_lowercase();
+                if norm.is_empty() {
+                    continue;
+                }
+                if !valid_notebook(&norm) {
+                    return error(
+                        StatusCode::BAD_REQUEST,
+                        "Attached dataset references must use owner/dataset-slug format.",
+                    );
+                }
+                if !out.contains(&norm) {
+                    out.push(norm);
+                }
+            }
+            Some(out)
+        }
+        None => None,
+    };
     let (kaggle_username, creds, _) = match load_connection_creds(&state, &user, &id).await {
         Ok(pair) => pair,
         Err((code, msg)) => return error(code, &msg),
@@ -1635,6 +1771,7 @@ pub async fn save_notebook_direct(
             input.title.trim(),
             &accel,
             input.enable_internet,
+            clean_datasets.as_deref(),
             &input.source,
         )
         .await
@@ -1667,8 +1804,10 @@ pub async fn save_notebook_direct(
 
 #[derive(Deserialize)]
 pub struct SearchDatasetsQuery {
+    #[serde(default)]
     search: String,
     page: Option<u32>,
+    group: Option<String>,
 }
 
 pub async fn datasets(
@@ -1680,16 +1819,23 @@ pub async fn datasets(
     let Some(user) = owner(&state, &headers).await else {
         return error(
             StatusCode::UNAUTHORIZED,
-            "Sign in to search Kaggle datasets.",
+            "Sign in to browse Kaggle datasets.",
         );
     };
     let search = q.search.trim();
-    if search.is_empty() || search.len() > 120 {
+    if search.len() > 120 {
         return error(
             StatusCode::BAD_REQUEST,
-            "Enter a dataset search term between 1 and 120 characters.",
+            "Dataset search term must be 120 characters or fewer.",
         );
     }
+    let group_key = q.group.as_deref().map(str::trim).unwrap_or("my");
+    let group_enum = match group_key {
+        "private" | "myPrivate" => "DATASET_SELECTION_GROUP_MY_PRIVATE",
+        "shared" | "collaboration" => "DATASET_SELECTION_GROUP_USER_SHARED_WITH_ME",
+        "public" => "DATASET_SELECTION_GROUP_PUBLIC",
+        _ => "DATASET_SELECTION_GROUP_MY",
+    };
     let Some(service) = &state.kaggle else {
         return disabled();
     };
@@ -1697,17 +1843,59 @@ pub async fn datasets(
         Ok(pair) => pair,
         Err((code, msg)) => return error(code, &msg),
     };
-    if !state.kaggle_limit.allow(&user, 20, 60).await {
+    if !state.kaggle_limit.allow(&user, 30, 60).await {
         return error(
             StatusCode::TOO_MANY_REQUESTS,
             "Wait before searching again.",
         );
     }
     let page = q.page.unwrap_or(1).clamp(1, 100);
-    match service.0.client.search_datasets(&creds, search, page).await {
+    match service
+        .0
+        .client
+        .search_datasets(&creds, group_enum, search, page)
+        .await
+    {
         Ok(datasets) => (
             StatusCode::OK,
-            Json(json!({"datasets": datasets, "page": page})),
+            Json(json!({"ok": true, "datasets": datasets, "page": page, "group": group_key})),
+        ),
+        Err(err) => error(StatusCode::BAD_GATEWAY, &err.to_string()),
+    }
+}
+
+#[derive(Deserialize)]
+pub struct DatasetDetailQuery {
+    dataset: String,
+}
+
+pub async fn dataset_detail(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    Query(q): Query<DatasetDetailQuery>,
+) -> Response {
+    let Some(user) = owner(&state, &headers).await else {
+        return error(
+            StatusCode::UNAUTHORIZED,
+            "Sign in to inspect Kaggle datasets.",
+        );
+    };
+    let reference = q.dataset.trim().to_lowercase();
+    if !valid_notebook(&reference) {
+        return error(StatusCode::BAD_REQUEST, "Use owner/slug for the dataset reference.");
+    }
+    let (_, creds, _) = match load_connection_creds(&state, &user, &id).await {
+        Ok(pair) => pair,
+        Err((code, msg)) => return error(code, &msg),
+    };
+    let Some(service) = &state.kaggle else {
+        return disabled();
+    };
+    match service.0.client.read_dataset_detail(&creds, &reference).await {
+        Ok(detail) => (
+            StatusCode::OK,
+            Json(json!({"ok": true, "dataset": detail})),
         ),
         Err(err) => error(StatusCode::BAD_GATEWAY, &err.to_string()),
     }
@@ -2759,7 +2947,10 @@ mod tests {
             2
         );
         assert_eq!(
-            client.search_datasets(&creds, "input", 1).await.unwrap()[0]["version"],
+            client
+                .search_datasets(&creds, "DATASET_SELECTION_GROUP_MY", "input", 1)
+                .await
+                .unwrap()[0]["version"],
             2
         );
         let detail = client

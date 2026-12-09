@@ -4,7 +4,9 @@
   import {
     BookOpen,
     Code2,
+    Copy,
     Cpu,
+    Database,
     ExternalLink,
     FileText,
     GitBranch,
@@ -14,6 +16,7 @@
     RefreshCw,
     Settings,
     Trash2,
+    X,
   } from '@lucide/svelte';
   import Dialog from './Dialog.svelte';
   import PageCard from './ui/PageCard.svelte';
@@ -28,7 +31,7 @@
   ];
 
   let provider = $state(COMPUTE_PROVIDERS[0].id);
-  let subTab = $state('run'); // 'run' | 'notebooks'
+  let subTab = $state('run'); // 'run' | 'notebooks' | 'datasets'
 
   let kaggleConns = $state([]);
   let githubConns = $state([]);
@@ -56,6 +59,18 @@
   let nbLoading = $state(false);
   let nbPage = $state(1);
   let nbSearch = $state('');
+  let nbGroup = $state('mine'); // 'mine' | 'shared'
+
+  // Dataset Discovery & Inspector
+  let datasets = $state([]);
+  let dsLoading = $state(false);
+  let dsLoadedOnce = $state(false);
+  let dsPage = $state(1);
+  let dsSearch = $state('');
+  let dsGroup = $state('my'); // 'my' | 'private' | 'shared' | 'public'
+  let dsModalOpen = $state(false);
+  let dsDetailLoading = $state(false);
+  let dsDetail = $state(null);
 
   // Notebook Modal (Create / Open & Edit)
   let nbModalOpen = $state(false);
@@ -72,6 +87,8 @@
   let nbFiles = $state([]);
   let nbAccel = $state('gpu');
   let nbInternet = $state(true);
+  let nbDatasets = $state([]);
+  let nbDatasetDraft = $state('');
   let nbRawSource = $state('');
   let nbCells = $state([]);
   let nbBaseJson = $state(null);
@@ -81,12 +98,44 @@
   const searchLooksLikeRef = $derived(
     /^[a-z0-9_-]+\/[a-z0-9_-]+$/i.test(normalizeRef(nbSearch))
   );
+  const dsSearchLooksLikeRef = $derived(
+    /^[a-z0-9_-]+\/[a-z0-9_-]+$/i.test(normalizeDatasetRef(dsSearch))
+  );
 
   function normalizeRef(value) {
     const trimmed = value.trim();
     if (!trimmed) return '';
     const link = trimmed.match(/^https:\/\/(?:www\.)?kaggle\.com\/code\/([^/?#]+)\/([^/?#]+)\/?(?:[?#].*)?$/i);
     return (link ? `${link[1]}/${link[2]}` : trimmed).toLowerCase();
+  }
+
+  function normalizeDatasetRef(value) {
+    const trimmed = value.trim();
+    if (!trimmed) return '';
+    const link = trimmed.match(/^https:\/\/(?:www\.)?kaggle\.com\/datasets\/([^/?#]+)\/([^/?#]+)\/?(?:[?#].*)?$/i);
+    return (link ? `${link[1]}/${link[2]}` : trimmed).toLowerCase();
+  }
+
+  function formatBytes(bytes) {
+    const n = Number(bytes);
+    if (!Number.isFinite(n) || n <= 0) return '';
+    const units = ['B', 'KB', 'MB', 'GB', 'TB'];
+    let i = 0;
+    let val = n;
+    while (val >= 1024 && i < units.length - 1) {
+      val /= 1024;
+      i++;
+    }
+    return `${val >= 10 || i === 0 ? val.toFixed(0) : val.toFixed(1)} ${units[i]}`;
+  }
+
+  async function copyText(text, label = 'Copied') {
+    try {
+      await navigator.clipboard.writeText(text);
+      notify(`${label}: ${text}`);
+    } catch {
+      notify('Could not copy to clipboard.', 'error');
+    }
   }
 
   async function loadAll() {
@@ -164,7 +213,11 @@
     if (!connId) return;
     nbLoading = true;
     try {
-      const params = new URLSearchParams({ page: String(page), page_size: '20' });
+      const params = new URLSearchParams({
+        page: String(page),
+        page_size: '20',
+        group: nbGroup,
+      });
       if (nbSearch.trim()) params.set('search', nbSearch.trim());
       const res = await fetch(
         `/api/kaggle/connections/${encodeURIComponent(connId)}/notebooks?${params}`,
@@ -179,6 +232,84 @@
     } finally {
       nbLoading = false;
     }
+  }
+
+  async function fetchDatasets(connId = browseConnId, page = 1) {
+    if (!connId) return;
+    dsLoading = true;
+    try {
+      const params = new URLSearchParams({
+        page: String(page),
+        group: dsGroup,
+      });
+      if (dsSearch.trim()) params.set('search', dsSearch.trim());
+      const res = await fetch(
+        `/api/kaggle/connections/${encodeURIComponent(connId)}/datasets?${params}`,
+        { headers: { Authorization: 'Bearer ' + token } }
+      );
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Could not load datasets.');
+      datasets = data.datasets || [];
+      dsPage = page;
+      dsLoadedOnce = true;
+    } catch (e) {
+      notify(e.message, 'error');
+    } finally {
+      dsLoading = false;
+    }
+  }
+
+  async function openDataset(reference) {
+    const cleanRef = normalizeDatasetRef(reference);
+    if (!browseConnId || !cleanRef) return;
+    const slug = cleanRef.split('/')[1] || cleanRef;
+    dsDetail = {
+      reference: cleanRef,
+      title: slug,
+      subtitle: '',
+      input_path: `/kaggle/input/${slug}`,
+      url: `https://www.kaggle.com/datasets/${cleanRef}`,
+      files: [],
+    };
+    dsDetailLoading = true;
+    dsModalOpen = true;
+    try {
+      const params = new URLSearchParams({ dataset: cleanRef });
+      const res = await fetch(
+        `/api/kaggle/connections/${encodeURIComponent(browseConnId)}/datasets/detail?${params}`,
+        { headers: { Authorization: 'Bearer ' + token } }
+      );
+      const data = await res.json();
+      if (!res.ok || !data.ok) throw new Error(data.error || 'Could not load dataset details.');
+      dsDetail = data.dataset || dsDetail;
+    } catch (e) {
+      notify(e.message, 'error');
+    } finally {
+      dsDetailLoading = false;
+    }
+  }
+
+  function switchSubTab(next) {
+    subTab = next;
+    if (next === 'datasets' && browseConnId && !dsLoadedOnce && !dsLoading) {
+      fetchDatasets(browseConnId, 1);
+    }
+  }
+
+  function addDraftDataset(rawRef = nbDatasetDraft) {
+    const clean = normalizeDatasetRef(rawRef);
+    if (!clean || !/^[a-z0-9_-]+\/[a-z0-9_-]+$/i.test(clean)) {
+      notify('Use owner/dataset-slug format to attach a dataset.', 'error');
+      return;
+    }
+    if (!nbDatasets.includes(clean)) {
+      nbDatasets = [...nbDatasets, clean];
+    }
+    nbDatasetDraft = '';
+  }
+
+  function removeDraftDataset(ref) {
+    nbDatasets = nbDatasets.filter((d) => d !== ref);
   }
 
   function parseNotebookSource(source) {
@@ -265,8 +396,10 @@
     nbCells = nbCells.filter((c) => c.id !== id);
   }
 
-  function openNewNotebook() {
+  function openNewNotebook(initialDatasetRef = '') {
     if (!browseConnId) return;
+    const cleanDs = normalizeDatasetRef(initialDatasetRef);
+    const dsSlug = cleanDs ? cleanDs.split('/')[1] : '';
     nbModalMode = 'create';
     nbModalTab = 'editor';
     nbEditorView = 'cells';
@@ -279,11 +412,20 @@
     nbFiles = [];
     nbAccel = 'gpu';
     nbInternet = true;
+    nbDatasets = cleanDs ? [cleanDs] : [];
+    nbDatasetDraft = '';
     nbBaseJson = null;
     nbCells = [
-      { id: nextCellId++, type: 'code', source: 'import torch\nprint("CUDA:", torch.cuda.is_available())\n' },
+      {
+        id: nextCellId++,
+        type: 'code',
+        source: cleanDs
+          ? `import os, torch\nprint("CUDA:", torch.cuda.is_available())\nprint("Dataset files:", os.listdir("/kaggle/input/${dsSlug}"))\n`
+          : 'import torch\nprint("CUDA:", torch.cuda.is_available())\n',
+      },
     ];
     nbRawSource = serializeNotebookCells(nbCells, null);
+    dsModalOpen = false;
     nbModalOpen = true;
   }
 
@@ -299,6 +441,8 @@
     nbFailure = '';
     nbUrl = `https://www.kaggle.com/code/${cleanRef}`;
     nbFiles = [];
+    nbDatasets = [];
+    nbDatasetDraft = '';
     nbModalOpen = true;
     try {
       const params = new URLSearchParams({ notebook: cleanRef });
@@ -316,6 +460,7 @@
       nbFiles = nb.files || [];
       nbAccel = nb.accelerator || 'gpu';
       nbInternet = nb.enable_internet !== false;
+      nbDatasets = Array.isArray(nb.dataset_data_sources) ? nb.dataset_data_sources : [];
       nbRawSource = nb.source || '';
       const parsed = parseNotebookSource(nbRawSource);
       nbBaseJson = parsed.base;
@@ -353,6 +498,7 @@
             source,
             accelerator: nbAccel,
             enable_internet: nbInternet,
+            dataset_data_sources: nbDatasets,
           }),
         }
       );
@@ -475,10 +621,11 @@
         ariaLabel="Compute workspace views"
         className="compute-subtabs"
         value={subTab}
-        onChange={(next) => (subTab = next)}
+        onChange={switchSubTab}
         items={[
           { id: 'run', label: 'Run', icon: Layers },
           { id: 'notebooks', label: 'Notebooks', icon: BookOpen },
+          { id: 'datasets', label: 'Datasets', icon: Database },
         ]}
       />
     {/if}
@@ -663,7 +810,7 @@
           </div>
         </form>
     </div>
-  {:else}
+  {:else if subTab === 'notebooks'}
     <div class="card-body">
         <form
           class="compute-browser-tools"
@@ -672,40 +819,56 @@
             fetchNotebooks(browseConnId, 1);
           }}
         >
-          <select
-            class="select compute-account-select"
-            bind:value={browseConnId}
-            onchange={() => fetchNotebooks(browseConnId, 1)}
-            aria-label="Browse account"
-          >
-            {#each kaggleConns as conn (conn.id)}
-              <option value={conn.id}>
-                {conn.kaggle_username ? `@${conn.kaggle_username}` : conn.label}
-              </option>
-            {/each}
-          </select>
-          <input
-            class="input"
-            type="search"
-            bind:value={nbSearch}
-            placeholder="Search notebooks or owner/slug…"
-            aria-label="Search notebooks"
-          />
-          <IconButton
-            label="Refresh notebooks"
-            disabled={nbLoading}
-            onclick={() => fetchNotebooks(browseConnId, 1)}
-          >
-            <RefreshCw size={15} class={nbLoading ? 'spin' : ''} aria-hidden="true" />
-          </IconButton>
-          <IconButton
-            label="New notebook"
-            variant="primary"
-            disabled={nbLoading || !browseConnId}
-            onclick={openNewNotebook}
-          >
-            <Plus size={16} aria-hidden="true" />
-          </IconButton>
+          <div class="compute-filter-pair">
+            <select
+              class="select compute-account-select"
+              bind:value={browseConnId}
+              onchange={() => {
+                dsLoadedOnce = false;
+                fetchNotebooks(browseConnId, 1);
+              }}
+              aria-label="Browse account"
+            >
+              {#each kaggleConns as conn (conn.id)}
+                <option value={conn.id}>
+                  {conn.kaggle_username ? `@${conn.kaggle_username}` : conn.label}
+                </option>
+              {/each}
+            </select>
+            <select
+              class="select compute-scope-select"
+              bind:value={nbGroup}
+              onchange={() => fetchNotebooks(browseConnId, 1)}
+              aria-label="Notebook scope"
+            >
+              <option value="mine">Mine</option>
+              <option value="shared">Shared</option>
+            </select>
+          </div>
+          <div class="compute-search-row">
+            <input
+              class="input"
+              type="search"
+              bind:value={nbSearch}
+              placeholder="Search notebooks or owner/slug…"
+              aria-label="Search notebooks"
+            />
+            <IconButton
+              label="Refresh notebooks"
+              disabled={nbLoading}
+              onclick={() => fetchNotebooks(browseConnId, 1)}
+            >
+              <RefreshCw size={15} class={nbLoading ? 'spin' : ''} aria-hidden="true" />
+            </IconButton>
+            <IconButton
+              label="New notebook"
+              variant="primary"
+              disabled={nbLoading || !browseConnId}
+              onclick={() => openNewNotebook()}
+            >
+              <Plus size={16} aria-hidden="true" />
+            </IconButton>
+          </div>
         </form>
 
         {#if searchLooksLikeRef}
@@ -725,10 +888,14 @@
           <p class="compute-muted">Loading notebooks…</p>
         {:else if notebooks.length === 0}
           <div class="compute-empty-nb">
-            <p class="compute-muted">No owned notebooks found on page {nbPage}.</p>
-            <button type="button" class="btn btn-sm btn-primary" onclick={openNewNotebook}>
-              Create notebook
-            </button>
+            <p class="compute-muted">
+              No {nbGroup === 'shared' ? 'shared' : 'owned'} notebooks found on page {nbPage}.
+            </p>
+            {#if nbGroup === 'mine'}
+              <button type="button" class="btn btn-sm btn-primary" onclick={() => openNewNotebook()}>
+                Create notebook
+              </button>
+            {/if}
           </div>
         {:else}
           <div class="compute-nb-list">
@@ -739,7 +906,12 @@
                   class="compute-nb-open"
                   onclick={() => openNotebook(nb.reference, 'editor')}
                 >
-                  <span class="compute-nb-title">{nb.title || nb.reference}</span>
+                  <div class="compute-nb-head">
+                    <span class="compute-nb-title">{nb.title || nb.reference}</span>
+                    {#if nb.is_private}
+                      <span class="badge">Private</span>
+                    {/if}
+                  </div>
                   <span class="mono compute-nb-ref">{nb.reference}</span>
                 </button>
                 <RowMenu
@@ -766,6 +938,131 @@
             <button type="button" class="btn btn-sm" disabled={nbPage <= 1 || nbLoading} onclick={() => fetchNotebooks(browseConnId, nbPage - 1)}>Prev</button>
             <span>Page {nbPage}</span>
             <button type="button" class="btn btn-sm" disabled={notebooks.length < 20 || nbLoading} onclick={() => fetchNotebooks(browseConnId, nbPage + 1)}>Next</button>
+          </div>
+        {/if}
+    </div>
+  {:else}
+    <div class="card-body">
+        <form
+          class="compute-browser-tools"
+          onsubmit={(e) => {
+            e.preventDefault();
+            fetchDatasets(browseConnId, 1);
+          }}
+        >
+          <div class="compute-filter-pair">
+            <select
+              class="select compute-account-select"
+              bind:value={browseConnId}
+              onchange={() => fetchDatasets(browseConnId, 1)}
+              aria-label="Browse account"
+            >
+              {#each kaggleConns as conn (conn.id)}
+                <option value={conn.id}>
+                  {conn.kaggle_username ? `@${conn.kaggle_username}` : conn.label}
+                </option>
+              {/each}
+            </select>
+            <select
+              class="select compute-scope-select"
+              bind:value={dsGroup}
+              onchange={() => fetchDatasets(browseConnId, 1)}
+              aria-label="Dataset scope"
+            >
+              <option value="my">Mine</option>
+              <option value="private">Private</option>
+              <option value="shared">Shared</option>
+              <option value="public">Public</option>
+            </select>
+          </div>
+          <div class="compute-search-row">
+            <input
+              class="input"
+              type="search"
+              bind:value={dsSearch}
+              placeholder="Search datasets or owner/slug…"
+              aria-label="Search datasets"
+            />
+            <IconButton
+              label="Refresh datasets"
+              disabled={dsLoading}
+              onclick={() => fetchDatasets(browseConnId, 1)}
+            >
+              <RefreshCw size={15} class={dsLoading ? 'spin' : ''} aria-hidden="true" />
+            </IconButton>
+          </div>
+        </form>
+
+        {#if dsSearchLooksLikeRef}
+          <div class="compute-quick-open">
+            <span class="mono">{normalizeDatasetRef(dsSearch)}</span>
+            <button
+              type="button"
+              class="btn btn-sm"
+              onclick={() => openDataset(dsSearch)}
+            >
+              Inspect dataset
+            </button>
+          </div>
+        {/if}
+
+        {#if dsLoading}
+          <p class="compute-muted">Loading datasets…</p>
+        {:else if datasets.length === 0}
+          <p class="compute-muted">
+            No {dsGroup === 'shared' ? 'shared' : dsGroup === 'private' ? 'private' : dsGroup === 'public' ? 'public' : 'owned'} datasets found on page {dsPage}.
+          </p>
+        {:else}
+          <div class="compute-nb-list">
+            {#each datasets as ds (ds.reference)}
+              <div class="compute-nb-row">
+                <button
+                  type="button"
+                  class="compute-nb-open"
+                  onclick={() => openDataset(ds.reference)}
+                >
+                  <div class="compute-nb-head">
+                    <span class="compute-nb-title">{ds.title || ds.reference}</span>
+                    {#if ds.is_private}
+                      <span class="badge">Private</span>
+                    {/if}
+                    {#if ds.version}
+                      <span class="badge mono">v{ds.version}</span>
+                    {/if}
+                  </div>
+                  <div class="compute-ds-meta">
+                    <span class="mono compute-nb-ref">{ds.reference}</span>
+                    {#if formatBytes(ds.total_bytes)}
+                      <span class="compute-ds-size">· {formatBytes(ds.total_bytes)}</span>
+                    {/if}
+                  </div>
+                </button>
+                <RowMenu
+                  label={`Actions for ${ds.title || ds.reference}`}
+                  items={[
+                    { label: 'View files', onclick: () => openDataset(ds.reference) },
+                    {
+                      label: 'Copy /kaggle/input path',
+                      onclick: () => copyText(ds.input_path, 'Copied path'),
+                    },
+                    {
+                      label: 'New notebook with dataset',
+                      onclick: () => openNewNotebook(ds.reference),
+                    },
+                    {
+                      label: 'Open on Kaggle',
+                      onclick: () =>
+                        window.open(ds.url, '_blank', 'noopener,noreferrer'),
+                    },
+                  ]}
+                />
+              </div>
+            {/each}
+          </div>
+          <div class="compute-pager">
+            <button type="button" class="btn btn-sm" disabled={dsPage <= 1 || dsLoading} onclick={() => fetchDatasets(browseConnId, dsPage - 1)}>Prev</button>
+            <span>Page {dsPage}</span>
+            <button type="button" class="btn btn-sm" disabled={datasets.length < 20 || dsLoading} onclick={() => fetchDatasets(browseConnId, dsPage + 1)}>Next</button>
           </div>
         {/if}
     </div>
@@ -940,6 +1237,55 @@
           ></textarea>
         {/if}
 
+        <div class="nb-datasets-box">
+          <span class="field-label">Attached datasets ({nbDatasets.length})</span>
+          {#if nbDatasets.length > 0}
+            <div class="nb-dataset-chips">
+              {#each nbDatasets as dsRef (dsRef)}
+                <span class="nb-ds-chip mono">
+                  {dsRef}
+                  <button
+                    type="button"
+                    class="nb-ds-remove"
+                    aria-label={`Detach ${dsRef}`}
+                    onclick={() => removeDraftDataset(dsRef)}
+                  >
+                    <X size={12} aria-hidden="true" />
+                  </button>
+                </span>
+              {/each}
+            </div>
+          {/if}
+          <div class="nb-ds-add-row">
+            <input
+              class="input mono"
+              type="text"
+              list="kaggle-known-datasets"
+              bind:value={nbDatasetDraft}
+              placeholder="Attach dataset (owner/slug)"
+              onkeydown={(e) => {
+                if (e.key === 'Enter') {
+                  e.preventDefault();
+                  addDraftDataset();
+                }
+              }}
+            />
+            <datalist id="kaggle-known-datasets">
+              {#each datasets as ds (ds.reference)}
+                <option value={ds.reference}>{ds.title}</option>
+              {/each}
+            </datalist>
+            <button
+              type="button"
+              class="btn btn-sm"
+              disabled={!nbDatasetDraft.trim()}
+              onclick={() => addDraftDataset()}
+            >
+              Attach
+            </button>
+          </div>
+        </div>
+
         <div class="nb-runtime-row">
           <label class="field nb-accel-field">
             <span class="field-label">Accelerator</span>
@@ -981,6 +1327,96 @@
   {/if}
 </Dialog>
 
+<Dialog
+  open={dsModalOpen}
+  title={dsDetail?.title || dsDetail?.reference || 'Kaggle dataset'}
+  maxWidth="620px"
+  onClose={() => (dsModalOpen = false)}
+>
+  {#if dsDetail}
+    <div class="ds-detail">
+      <div class="nb-modal-meta">
+        <span class="mono nb-ref-pill">{dsDetail.reference}</span>
+        {#if dsDetail.is_private}
+          <span class="badge">Private</span>
+        {:else if dsDetail.is_private === false}
+          <span class="badge">Public</span>
+        {/if}
+        {#if dsDetail.version}
+          <span class="badge mono">v{dsDetail.version}</span>
+        {/if}
+        {#if formatBytes(dsDetail.total_bytes)}
+          <span class="badge">{formatBytes(dsDetail.total_bytes)}</span>
+        {/if}
+        {#if dsDetail.url}
+          <a class="nb-ext-link" href={dsDetail.url} target="_blank" rel="noreferrer">
+            Kaggle <ExternalLink size={12} aria-hidden="true" />
+          </a>
+        {/if}
+      </div>
+
+      {#if dsDetail.subtitle}
+        <p class="compute-muted">{dsDetail.subtitle}</p>
+      {/if}
+
+      <div class="ds-path-row">
+        <span class="field-label" style="margin:0">Notebook input path</span>
+        <div class="ds-path-box">
+          <code class="mono">{dsDetail.input_path}</code>
+          <IconButton
+            label="Copy input path"
+            onclick={() => copyText(dsDetail.input_path, 'Copied path')}
+          >
+            <Copy size={14} aria-hidden="true" />
+          </IconButton>
+        </div>
+      </div>
+
+      <div class="nb-files-head">
+        <span>Files ({dsDetail.files?.length || 0})</span>
+        <IconButton
+          label="Refresh dataset"
+          disabled={dsDetailLoading}
+          onclick={() => openDataset(dsDetail.reference)}
+        >
+          <RefreshCw size={14} class={dsDetailLoading ? 'spin' : ''} aria-hidden="true" />
+        </IconButton>
+      </div>
+
+      {#if dsDetailLoading}
+        <p class="compute-muted">Loading dataset files…</p>
+      {:else if !dsDetail.files || dsDetail.files.length === 0}
+        <p class="compute-muted">No files listed for this dataset.</p>
+      {:else}
+        <ul class="nb-files-list">
+          {#each dsDetail.files as file (file.name)}
+            <li class="ds-file-row">
+              <span class="mono ds-file-name">{file.name}</span>
+              {#if formatBytes(file.total_bytes)}
+                <span class="compute-ds-size">{formatBytes(file.total_bytes)}</span>
+              {/if}
+            </li>
+          {/each}
+        </ul>
+      {/if}
+
+      <div class="dialog-actions">
+        <button
+          type="button"
+          class="btn btn-sm btn-primary"
+          style="margin-right:auto"
+          onclick={() => openNewNotebook(dsDetail.reference)}
+        >
+          New notebook with dataset
+        </button>
+        <button type="button" class="btn btn-sm" onclick={() => (dsModalOpen = false)}>
+          Close
+        </button>
+      </div>
+    </div>
+  {/if}
+</Dialog>
+
 <style>
   :global(.compute-shell) {
     display: block;
@@ -1019,7 +1455,7 @@
     grid-column: 2;
     justify-self: end;
     width: auto;
-    min-width: 224px;
+    min-width: 286px;
   }
   .compute-bar-actions {
     grid-column: 3;
@@ -1081,12 +1517,28 @@
     gap: 8px;
     margin-bottom: 12px;
   }
-  .compute-account-select {
-    width: auto;
-    max-width: 170px;
+  .compute-filter-pair {
+    display: flex;
+    align-items: center;
+    gap: 8px;
     flex-shrink: 0;
   }
-  .compute-browser-tools .input { flex: 1; min-width: 0; }
+  .compute-account-select {
+    width: auto;
+    max-width: 155px;
+  }
+  .compute-scope-select {
+    width: auto;
+    min-width: 96px;
+  }
+  .compute-search-row {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex: 1;
+    min-width: 0;
+  }
+  .compute-search-row .input { flex: 1; min-width: 0; }
   .compute-quick-open {
     display: flex;
     align-items: center;
@@ -1299,6 +1751,101 @@
     border-radius: 6px;
     font-size: 12px;
   }
+  .compute-nb-head {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+  }
+  .compute-ds-meta {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+  }
+  .compute-ds-size {
+    font-size: 12px;
+    color: var(--text-muted);
+    white-space: nowrap;
+    flex-shrink: 0;
+  }
+  .nb-datasets-box {
+    display: grid;
+    gap: 8px;
+    padding: 10px 12px;
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    background: var(--bg-subtle, transparent);
+  }
+  .nb-dataset-chips {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+  .nb-ds-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 4px 8px;
+    border: 1px solid var(--border);
+    border-radius: 999px;
+    font-size: 11.5px;
+    background: var(--bg-card, transparent);
+  }
+  .nb-ds-remove {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    padding: 0;
+    border: 0;
+    background: none;
+    color: var(--text-muted);
+    cursor: pointer;
+  }
+  .nb-ds-remove:hover { color: var(--danger, #ef4444); }
+  .nb-ds-add-row {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+  .nb-ds-add-row .input { flex: 1; min-width: 0; }
+  .ds-detail {
+    display: grid;
+    gap: 12px;
+  }
+  .ds-path-row {
+    display: grid;
+    gap: 6px;
+  }
+  .ds-path-box {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 6px 8px 6px 10px;
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    background: var(--bg-subtle, transparent);
+    font-size: 12.5px;
+    min-width: 0;
+  }
+  .ds-path-box code {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .ds-file-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+  }
+  .ds-file-name {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    min-width: 0;
+  }
   :global(.compute-shell), :global(.compute-shell .card-body) {
     min-width: 0;
     max-width: 100%;
@@ -1334,11 +1881,22 @@
       min-width: 0;
     }
     .compute-browser-tools {
-      flex-wrap: wrap;
+      flex-direction: column;
+      align-items: stretch;
     }
-    .compute-account-select {
+    .compute-filter-pair {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+      width: 100%;
+    }
+    .compute-account-select,
+    .compute-scope-select {
+      width: 100%;
       max-width: 100%;
-      flex: 1 1 100%;
+      min-width: 0;
+    }
+    .compute-search-row {
+      width: 100%;
     }
     .compute-target-row {
       grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
