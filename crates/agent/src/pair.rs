@@ -4,7 +4,7 @@ use serde::Deserialize;
 use serde_json::json;
 use std::path::PathBuf;
 use std::time::Duration;
-use tracing::info;
+use tracing::{info, warn};
 
 #[derive(Deserialize)]
 struct PairStartResp {
@@ -85,15 +85,36 @@ pub async fn acquire_token(
 
     let client = reqwest::Client::new();
     let req_url = format!("{}/api/pair/request", http_base);
-    let response = client
-        .post(&req_url)
-        .json(&json!({
-            "device_id": device_id,
-            "os": os,
-            "mode": mode,
-        }))
-        .send()
-        .await?;
+    let mut last_err = None;
+    let mut response = None;
+    for attempt in 1..=3 {
+        match client
+            .post(&req_url)
+            .json(&json!({
+                "device_id": device_id,
+                "os": os,
+                "mode": mode,
+            }))
+            .send()
+            .await
+        {
+            Ok(resp) => {
+                response = Some(resp);
+                break;
+            }
+            Err(err) => {
+                warn!("Pairing request attempt {attempt}/3 failed: {err}");
+                last_err = Some(err);
+                if attempt < 3 {
+                    tokio::time::sleep(Duration::from_secs(2)).await;
+                }
+            }
+        }
+    }
+    let response = match response {
+        Some(r) => r,
+        None => return Err(last_err.unwrap().into()),
+    };
     if response.status() == reqwest::StatusCode::TOO_MANY_REQUESTS {
         return Err(anyhow!("Pairing is rate limited. Wait one minute before restarting the agent."));
     }
