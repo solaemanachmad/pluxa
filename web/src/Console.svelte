@@ -343,6 +343,16 @@
 
   const canManageExtensions = $derived(['admin', 'super_admin'].includes(currentUser?.role));
 
+  const EXTENSION_WORKSPACES = [
+    { slug: 'research', tab: 'research', label: 'Research', icon: BookOpen },
+  ];
+
+  const activeExtensionWorkspaces = $derived(
+    EXTENSION_WORKSPACES.filter((ws) =>
+      extensions.some((ex) => ex.slug === ws.slug && ex.enabled)
+    )
+  );
+
   function prepareKaggleExtension() {
     newExtName = 'Kaggle Research';
     newExtSlug = 'kaggle';
@@ -2004,13 +2014,6 @@
           </span>
         </button>
 
-        <button class="side-item" class:active={activeTab === 'research'} aria-current={activeTab === 'research' ? 'page' : undefined} onclick={() => switchTab('research')} title="Research">
-          <span class="side-item-left">
-            <BookOpen size={16} strokeWidth={2} aria-hidden="true" />
-            {#if !sidebarCollapsed}<span>Research</span>{/if}
-          </span>
-        </button>
-
         <button class="side-item" class:active={activeTab === 'jobs'} aria-current={activeTab === 'jobs' ? 'page' : undefined} onclick={() => switchTab('jobs')} title="Jobs">
           <span class="side-item-left">
             <ListChecks size={16} strokeWidth={2} aria-hidden="true" />
@@ -2026,6 +2029,25 @@
             {#if !sidebarCollapsed}<span>Integrations</span>{/if}
           </span>
         </button>
+
+        {#if activeExtensionWorkspaces.length > 0}
+          <div class="side-nav-sep" role="separator"></div>
+          {#each activeExtensionWorkspaces as ws (ws.slug)}
+            {@const WsIcon = ws.icon}
+            <button
+              class="side-item"
+              class:active={activeTab === ws.tab}
+              aria-current={activeTab === ws.tab ? 'page' : undefined}
+              onclick={() => switchTab(ws.tab)}
+              title={ws.label}
+            >
+              <span class="side-item-left">
+                <WsIcon size={16} strokeWidth={2} aria-hidden="true" />
+                {#if !sidebarCollapsed}<span>{ws.label}</span>{/if}
+              </span>
+            </button>
+          {/each}
+        {/if}
       </nav>
     </div>
   </aside>
@@ -3569,10 +3591,6 @@
           aria-label="Compute" title="Compute" onclick={() => switchTab('compute')}>
     <Cpu size={22} strokeWidth={2} aria-hidden="true" />
   </button>
-  <button class:active={activeTab === 'research'} aria-current={activeTab === 'research' ? 'page' : undefined}
-          aria-label="Research" title="Research" onclick={() => switchTab('research')}>
-    <BookOpen size={22} strokeWidth={2} aria-hidden="true" />
-  </button>
   <button class:active={activeTab === 'jobs'} aria-current={activeTab === 'jobs' ? 'page' : undefined}
           aria-label="Jobs" title="Jobs" onclick={() => switchTab('jobs')}>
     <ListChecks size={22} strokeWidth={2} aria-hidden="true" />
@@ -3581,4 +3599,16 @@
           aria-label="Integrations" title="Integrations" onclick={openIntegrations}>
     <Plug size={22} strokeWidth={2} aria-hidden="true" />
   </button>
+  {#each activeExtensionWorkspaces as ws (ws.slug)}
+    {@const WsIcon = ws.icon}
+    <button
+      class:active={activeTab === ws.tab}
+      aria-current={activeTab === ws.tab ? 'page' : undefined}
+      aria-label={ws.label}
+      title={ws.label}
+      onclick={() => switchTab(ws.tab)}
+    >
+      <WsIcon size={22} strokeWidth={2} aria-hidden="true" />
+    </button>
+  {/each}
 </nav>
