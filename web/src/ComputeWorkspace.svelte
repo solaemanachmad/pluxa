@@ -13,6 +13,9 @@
     Settings,
     Trash2,
   } from '@lucide/svelte';
+  import PageCard from './ui/PageCard.svelte';
+  import SegmentedTabs from './ui/SegmentedTabs.svelte';
+  import IconButton from './ui/IconButton.svelte';
 
   let { token, onSubmitted, onOpenConnections } = $props();
 
@@ -243,9 +246,8 @@
   onMount(loadAll);
 </script>
 
-<section class="card compute-shell" aria-label="Compute workspace">
-  <!-- Extensible Provider & View Navigation -->
-  <div class="card-head compute-bar">
+<PageCard label="Compute workspace" className="compute-shell" headerClass="compute-bar">
+  {#snippet header()}
     <div class="compute-providers" role="tablist" aria-label="Compute providers">
       <button
         type="button"
@@ -264,37 +266,22 @@
 
     <div class="compute-bar-right">
       {#if kaggleConns.length > 0}
-        <div class="mode-segment compute-subtabs" role="tablist" aria-label="Kaggle workspace views">
-          <button
-            type="button"
-            role="tab"
-            aria-selected={subTab === 'run'}
-            class="mode-opt"
-            class:active={subTab === 'run'}
-            onclick={() => (subTab = 'run')}
-          >
-            <Layers size={13} aria-hidden="true" />
-            <span>Run</span>
-          </button>
-          <button
-            type="button"
-            role="tab"
-            aria-selected={subTab === 'notebooks'}
-            class="mode-opt"
-            class:active={subTab === 'notebooks'}
-            onclick={() => (subTab = 'notebooks')}
-          >
-            <BookOpen size={13} aria-hidden="true" />
-            <span>Notebooks</span>
-          </button>
-        </div>
-        <button type="button" class="icon-btn" onclick={onOpenConnections}
-                aria-label="Manage accounts" title="Manage accounts">
+        <SegmentedTabs
+          ariaLabel="Kaggle workspace views"
+          className="compute-subtabs"
+          value={subTab}
+          onChange={(next) => (subTab = next)}
+          items={[
+            { id: 'run', label: 'Run', icon: Layers },
+            { id: 'notebooks', label: 'Notebooks', icon: BookOpen },
+          ]}
+        />
+        <IconButton label="Manage accounts" onclick={onOpenConnections}>
           <Settings size={16} aria-hidden="true" />
-        </button>
+        </IconButton>
       {/if}
     </div>
-  </div>
+  {/snippet}
 
   {#if loading}
     <div class="empty-state"><strong>Loading compute workspace…</strong></div>
@@ -539,15 +526,15 @@
         {/if}
     </div>
   {/if}
-</section>
+</PageCard>
 
 <style>
-  .compute-shell {
+  :global(.compute-shell) {
     display: block;
     width: 100%;
     max-width: 100%;
   }
-  .compute-bar {
+  :global(.compute-bar) {
     display: flex;
     align-items: center;
     justify-content: space-between;
@@ -584,14 +571,9 @@
     color: var(--text);
     background: var(--surface-raised);
   }
-  .compute-subtabs {
+  :global(.compute-subtabs) {
     width: auto;
     grid-template-columns: repeat(2, minmax(92px, 1fr));
-  }
-  .compute-shell h2 {
-    display: flex;
-    align-items: center;
-    gap: 8px;
   }
   .compute-form {
     display: grid;
@@ -698,11 +680,11 @@
     gap: 6px;
     font-size: 13px;
   }
-  .compute-shell, .compute-shell .card, .compute-shell .card-body {
+  :global(.compute-shell), :global(.compute-shell .card-body) {
     min-width: 0;
     max-width: 100%;
   }
-  .compute-shell :is(input, select) {
+  :global(.compute-shell) :is(input, select) {
     min-width: 0;
     max-width: 100%;
   }

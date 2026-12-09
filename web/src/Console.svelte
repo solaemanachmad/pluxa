@@ -14,12 +14,15 @@
   import Jobs from './Jobs.svelte';
   import PluxaLogo from './PluxaLogo.svelte';
   import Dialog from './Dialog.svelte';
+  import PageCard from './ui/PageCard.svelte';
+  import SegmentedTabs from './ui/SegmentedTabs.svelte';
+  import RowMenu from './ui/RowMenu.svelte';
+  import IconButton from './ui/IconButton.svelte';
   import {
     AppWindow,
     ArrowLeft,
     Check,
     Cpu,
-    Ellipsis,
     FolderOpen,
     History,
     Keyboard,
@@ -61,7 +64,6 @@
   let sidebarCollapsed = $state(false);
   let showConnectModal = $state(false);
   let openStatusId = $state('');
-  let openActionMenuId = $state('');
   let revokeTarget = $state(null);
   let revokeBusy = $state(false);
   let pendingUrlDeviceId = $state('');
@@ -117,16 +119,6 @@
   let driveLoading = $state(false);
   let driveView = $state('list');
   let compactFiles = $state(false);
-  let openFileMenu = $state('');
-  let fileMenuUp = $state(false);
-  let actionMenuUp = $state(false);
-
-  function shouldOpenMenuUp(event) {
-    const rect = event?.currentTarget?.getBoundingClientRect?.();
-    if (!rect) return false;
-    const clearance = window.innerWidth <= 820 ? 270 : 210;
-    return window.innerHeight - rect.bottom < clearance && rect.top > 160;
-  }
   let driveSearch = $state('');
   let driveUploadBusy = $state(false);
   let driveUploadInput = $state(null);
@@ -532,7 +524,6 @@
     selectedDeviceId = null;
     pendingUrlDeviceId = '';
     screenAuto = false;
-    openActionMenuId = '';
     openStatusId = '';
     syncConsoleUrl(push);
   }
@@ -544,7 +535,6 @@
     const nextTab = tabParam && VALID_TABS.has(tabParam) ? tabParam : 'fleet';
     activeTab = nextTab;
     screenAuto = false;
-    openActionMenuId = '';
     openStatusId = '';
 
     if (nextTab === 'fleet') {
@@ -602,16 +592,10 @@
     };
     const onDocClick = (event) => {
       const target = event.target instanceof Element ? event.target : null;
-      if (!target?.closest('.row-menu-wrap')) {
-        openActionMenuId = '';
-        openFileMenu = '';
-      }
       if (!target?.closest('.machine-state-wrap')) openStatusId = '';
     };
     const onDocKey = (event) => {
       if (event.key === 'Escape') {
-        openActionMenuId = '';
-        openFileMenu = '';
         openStatusId = '';
       }
     };
@@ -733,7 +717,6 @@
     inspectorTab = !machine.online && !['jobs', 'artifacts'].includes(tab) ? 'jobs' : tab;
     if (!machine.online) screenAuto = false;
     playDevice = machine.device_id;
-    openActionMenuId = '';
     openStatusId = '';
     syncConsoleUrl(pushUrl);
     if (changed) {
@@ -1940,7 +1923,7 @@
     <main class="console-body" class:machine-workspace={activeTab === 'fleet' && selectedDevice}>
       <!-- 1. UNIFIED MACHINES TABLE -->
       {#if activeTab === 'fleet' && !selectedDevice}
-        <section class="card fleet-card" aria-label="Machines">
+        <PageCard label="Machines" className="fleet-card">
           {#if allMachines.length > 0}
             <div class="fleet-toolbar">
               <label class="fleet-search-field">
@@ -1949,14 +1932,12 @@
                        oninput={() => syncConsoleUrl(false)}
                        aria-label="Search machines" placeholder="Search machines" />
               </label>
-              <button class="icon-btn fleet-refresh" onclick={() => refreshStatus()}
-                      aria-label="Refresh machines" title="Refresh machines">
+              <IconButton label="Refresh machines" className="fleet-refresh" onclick={() => refreshStatus()}>
                 <RefreshCw size={16} aria-hidden="true" />
-              </button>
-              <button class="icon-btn btn-primary fleet-enroll" onclick={() => switchTab('enroll')}
-                      aria-label="Add machine" title="Add machine">
+              </IconButton>
+              <IconButton label="Add machine" variant="primary" className="fleet-enroll" onclick={() => switchTab('enroll')}>
                 <Plus size={16} aria-hidden="true" />
-              </button>
+              </IconButton>
             </div>
           {/if}
           {#if allMachines.length === 0}
@@ -2034,7 +2015,6 @@
                         aria-label={`Status: ${stateLabel}${!m.online && !m.awaitingConnection && m.last_seen ? `, last seen ${formatRelative(m.last_seen)}` : ''}`}
                         onclick={(e) => {
                           e.stopPropagation();
-                          openActionMenuId = '';
                           openStatusId = openStatusId === m.device_id ? '' : m.device_id;
                         }}
                       >
@@ -2051,57 +2031,19 @@
                     </div>
                   </div>
 
-                  <div class="m-actions row-menu-wrap">
-                    <button
-                      type="button"
-                      class="icon-btn"
-                      aria-haspopup="menu"
-                      aria-expanded={openActionMenuId === m.device_id}
-                      aria-label={`Actions for ${m.name}`}
-                      title={`Actions for ${m.name}`}
-                      onclick={(e) => {
-                        e.stopPropagation();
-                        openStatusId = '';
-                        const opening = openActionMenuId !== m.device_id;
-                        actionMenuUp = opening ? shouldOpenMenuUp(e) : false;
-                        openActionMenuId = opening ? m.device_id : '';
-                      }}
-                    >
-                      <Ellipsis size={16} aria-hidden="true" />
-                    </button>
-                    {#if openActionMenuId === m.device_id}
-                      <div class="row-menu" class:row-menu-up={actionMenuUp} role="menu" aria-label={`Actions for ${m.name}`}>
-                        <button
-                          type="button"
-                          role="menuitem"
-                          onclick={(e) => {
-                            openActionMenuId = '';
-                            startRename(m, e);
-                          }}
-                        >
-                          Rename
-                        </button>
-                        {#if m.paired}
-                          <button
-                            type="button"
-                            role="menuitem"
-                            class="danger"
-                            onclick={(e) => {
-                              openActionMenuId = '';
-                              requestRevoke(m, e);
-                            }}
-                          >
-                            Revoke access
-                          </button>
-                        {/if}
-                      </div>
-                    {/if}
-                  </div>
+                  <RowMenu
+                    className="m-actions"
+                    label={`Actions for ${m.name}`}
+                    items={[
+                      { label: 'Rename', onclick: (e) => startRename(m, e) },
+                      ...(m.paired ? [{ label: 'Revoke access', danger: true, onclick: (e) => requestRevoke(m, e) }] : []),
+                    ]}
+                  />
                 </div>
               {/each}
             </div>
           {/if}
-        </section>
+        </PageCard>
       {/if}
 
       <!-- 1.5 FULL-CANVAS MACHINE WORKSPACE (FILES / TERMINAL / SCREEN) -->
@@ -2360,72 +2302,17 @@
                     </span>
                   </button>
 
-                  <div class="file-row-actions row-menu-wrap">
-                    <button
-                      type="button"
-                      class="icon-btn"
-                      aria-haspopup="menu"
-                      aria-expanded={openFileMenu === entry.name}
-                      aria-label={`Actions for ${entry.name}`}
-                      title={`Actions for ${entry.name}`}
-                      onclick={(e) => {
-                        e.stopPropagation();
-                        const opening = openFileMenu !== entry.name;
-                        fileMenuUp = opening ? shouldOpenMenuUp(e) : false;
-                        openFileMenu = opening ? entry.name : '';
-                      }}
-                    >
-                      <Ellipsis size={15} aria-hidden="true" />
-                    </button>
-                    {#if openFileMenu === entry.name}
-                      <div class="row-menu" class:row-menu-up={fileMenuUp} role="menu" aria-label={`Actions for ${entry.name}`}>
-                        <button
-                          type="button"
-                          role="menuitem"
-                          onclick={() => {
-                            openFileMenu = '';
-                            openDriveEntry(entry);
-                          }}
-                        >
-                          Open
-                        </button>
-                        {#if entry.type !== 'dir'}
-                          <button
-                            type="button"
-                            role="menuitem"
-                            onclick={(e) => {
-                              openFileMenu = '';
-                              downloadDriveFile(entry, e);
-                            }}
-                          >
-                            Download
-                          </button>
-                        {/if}
-                        <button
-                          type="button"
-                          role="menuitem"
-                          onclick={(e) => {
-                            openFileMenu = '';
-                            copyDriveFile(entry, e);
-                          }}
-                        >
-                          Copy
-                        </button>
-                        {#if selectedDevice.mode !== 'readonly'}
-                          <button
-                            type="button"
-                            role="menuitem"
-                            onclick={(e) => {
-                              openFileMenu = '';
-                              renameDriveEntry(entry, e);
-                            }}
-                          >
-                            Rename
-                          </button>
-                        {/if}
-                      </div>
-                    {/if}
-                  </div>
+                  <RowMenu
+                    className="file-row-actions"
+                    iconSize={15}
+                    label={`Actions for ${entry.name}`}
+                    items={[
+                      { label: 'Open', onclick: () => openDriveEntry(entry) },
+                      ...(entry.type !== 'dir' ? [{ label: 'Download', onclick: (e) => downloadDriveFile(entry, e) }] : []),
+                      { label: 'Copy', onclick: (e) => copyDriveFile(entry, e) },
+                      ...(selectedDevice.mode !== 'readonly' ? [{ label: 'Rename', onclick: (e) => renameDriveEntry(entry, e) }] : []),
+                    ]}
+                  />
                 </div>
               {/each}
             </div>
@@ -2730,160 +2617,150 @@
 
       <!-- 2. SINGLE-COLUMN FOCUSED ENROLL FLOW -->
       {#if activeTab === 'enroll'}
-        <div class="narrow-stack">
-          <div class="card">
-            <div class="card-head">
-              <div style="display:flex;align-items:center;gap:10px">
-                <span class="step-num">1</span>
-                <h2>Run Agent</h2>
+        <PageCard label="Add machine" className="enroll-page">
+          {#snippet header()}
+            <h2>Add machine</h2>
+            <div class="os-bar">
+              <button class="os-logo-btn" class:active={enrollOs === 'windows'} onclick={() => (enrollOs = 'windows')} title="Windows">
+                <svg viewBox="0 0 24 24" width="15" height="15" fill="currentColor"><path d="M3 5.3v6.35h7.25V4.3L3 5.3zm0 13.4l7.25 1V12.4H3v6.3zm8.1 1.12L21 21.2v-8.8h-9.9v7.42zm0-15.64v7.47H21V2.8l-9.9 1.38z"/></svg>
+              </button>
+              <button class="os-logo-btn" class:active={enrollOs === 'linux'} onclick={() => (enrollOs = 'linux')} title="Linux / macOS">
+                <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/></svg>
+              </button>
+            </div>
+          {/snippet}
+
+          <div class="card-body integrations-accounts-body">
+            <div class="embedded-conn">
+              <div class="card-head">
+                <div style="display:flex;align-items:center;gap:10px">
+                  <span class="step-num">1</span>
+                  <h2>Run Agent</h2>
+                </div>
               </div>
-              <div class="os-bar">
-                <button class="os-logo-btn" class:active={enrollOs === 'windows'} onclick={() => (enrollOs = 'windows')} title="Windows">
-                  <svg viewBox="0 0 24 24" width="15" height="15" fill="currentColor"><path d="M3 5.3v6.35h7.25V4.3L3 5.3zm0 13.4l7.25 1V12.4H3v6.3zm8.1 1.12L21 21.2v-8.8h-9.9v7.42zm0-15.64v7.47H21V2.8l-9.9 1.38z"/></svg>
-                </button>
-                <button class="os-logo-btn" class:active={enrollOs === 'linux'} onclick={() => (enrollOs = 'linux')} title="Linux / macOS">
-                  <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/></svg>
-                </button>
+              <div class="card-body">
+                <div class="field">
+                  <div class="mode-segment" role="radiogroup" aria-label="Access Mode">
+                    <button type="button" class="mode-opt" class:active={builderMode === 'readonly'} onclick={() => (builderMode = 'readonly')}>
+                      <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg>
+                      <span>Read Only</span>
+                    </button>
+                    <button type="button" class="mode-opt" class:active={builderMode === 'workspace'} onclick={() => (builderMode = 'workspace')}>
+                      <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg>
+                      <span>Workspace</span>
+                    </button>
+                    <button type="button" class="mode-opt" class:active={builderMode === 'full'} onclick={() => (builderMode = 'full')}>
+                      <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg>
+                      <span>Full</span>
+                    </button>
+                  </div>
+                </div>
+
+                <div class="code-line">
+                  <span>{customCli}</span>
+                  <button class="icon-btn" onclick={() => copyText(customCli, 'c-cli')} title="Copy Command">
+                    {#if copiedKey === 'c-cli'}
+                      <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="var(--emerald)" stroke-width="2.5"><polyline points="20 6 9 17 4 12"/></svg>
+                    {:else}
+                      <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
+                    {/if}
+                  </button>
+                </div>
+
+                <p class="pair-instruction">Open the approval link shown by the agent to review it without typing a code.</p>
+                <div style="margin-top:12px">
+                  <button class="options-toggle" type="button" onclick={() => (showEnrollOptions = !showEnrollOptions)}>
+                    <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" style={showEnrollOptions ? 'transform:rotate(90deg);transition:transform 0.14s' : 'transition:transform 0.14s'}><polyline points="9 18 15 12 9 6"/></svg>
+                    <span>Options</span>
+                  </button>
+
+                  {#if showEnrollOptions}
+                    <div class="options-panel">
+                      <div class="field-grid-2">
+                        <div>
+                          <label class="field-label" for="e-name">Name</label>
+                          <input id="e-name" class="input mono" type="text" bind:value={builderName} placeholder="Auto (hostname)" />
+                        </div>
+                        <div>
+                          <label class="field-label" for="e-dir">Directory</label>
+                          <input id="e-dir" class="input mono" type="text" bind:value={builderDir} placeholder="Auto (workspace)" />
+                        </div>
+                      </div>
+                      <label style="display:flex;align-items:center;gap:8px;cursor:pointer;font-size:12.5px;color:var(--text-secondary)">
+                        <input type="checkbox" bind:checked={builderEphemeral} />
+                        <span>Ephemeral session</span>
+                      </label>
+                    </div>
+                  {/if}
+                </div>
               </div>
             </div>
 
-            <div class="card-body">
-              <div class="field">
-                <div class="mode-segment" role="radiogroup" aria-label="Access Mode">
-                  <button type="button" class="mode-opt" class:active={builderMode === 'readonly'} onclick={() => (builderMode = 'readonly')}>
-                    <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg>
-                    <span>Read Only</span>
-                  </button>
-                  <button type="button" class="mode-opt" class:active={builderMode === 'workspace'} onclick={() => (builderMode = 'workspace')}>
-                    <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg>
-                    <span>Workspace</span>
-                  </button>
-                  <button type="button" class="mode-opt" class:active={builderMode === 'full'} onclick={() => (builderMode = 'full')}>
-                    <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg>
-                    <span>Full</span>
-                  </button>
+            <div class="embedded-conn" id="pairing-review">
+              <div class="card-head">
+                <div style="display:flex;align-items:center;gap:10px">
+                  <span class="step-num">2</span>
+                  <h2>Approve Pairing</h2>
                 </div>
               </div>
-
-              <div class="code-line">
-                <span>{customCli}</span>
-                <button class="icon-btn" onclick={() => copyText(customCli, 'c-cli')} title="Copy Command">
-                  {#if copiedKey === 'c-cli'}
-                    <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="var(--emerald)" stroke-width="2.5"><polyline points="20 6 9 17 4 12"/></svg>
-                  {:else}
-                    <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
-                  {/if}
-                </button>
-              </div>
-
-              <p class="pair-instruction">Open the approval link shown by the agent to review it without typing a code.</p>
-              <div style="margin-top:12px">
-                <button class="options-toggle" type="button" onclick={() => (showEnrollOptions = !showEnrollOptions)}>
-                  <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" style={showEnrollOptions ? 'transform:rotate(90deg);transition:transform 0.14s' : 'transition:transform 0.14s'}><polyline points="9 18 15 12 9 6"/></svg>
-                  <span>Options</span>
-                </button>
-
-                {#if showEnrollOptions}
-                  <div class="options-panel">
-                    <div class="field-grid-2">
-                      <div>
-                        <label class="field-label" for="e-name">Name</label>
-                        <input id="e-name" class="input mono" type="text" bind:value={builderName} placeholder="Auto (hostname)" />
-                      </div>
-                      <div>
-                        <label class="field-label" for="e-dir">Directory</label>
-                        <input id="e-dir" class="input mono" type="text" bind:value={builderDir} placeholder="Auto (workspace)" />
-                      </div>
+              <div class="card-body">
+                {#if pairPreview}
+                  <form class="pair-review" onsubmit={approveDevice}>
+                    <div><strong>{pairPreview.device_id}</strong><span>{pairPreview.os} · {modeLabel(pairPreview.mode)}</span></div>
+                    <label><input type="checkbox" bind:checked={pairConfirmed} disabled={pairBusy} /> I recognize this device and approve its access mode.</label>
+                    <div class="header-actions">
+                      <button type="button" class="btn" disabled={pairBusy} onclick={() => { pairPreview = null; pairConfirmed = false; }}>Change code</button>
+                      <button class="btn btn-primary" disabled={!pairConfirmed || pairBusy}>Approve device</button>
                     </div>
-                    <label style="display:flex;align-items:center;gap:8px;cursor:pointer;font-size:12.5px;color:var(--text-secondary)">
-                      <input type="checkbox" bind:checked={builderEphemeral} />
-                      <span>Ephemeral session</span>
-                    </label>
-                  </div>
+                  </form>
+                {:else}
+                  <p class="pair-instruction pairing-fallback">If you cannot open the agent’s link, enter its pairing code.</p>
+                  <form class="pair-code-form" onsubmit={previewPairing}>
+                    <input class="input mono" bind:value={pairCode} placeholder="PLX-XXXXXXXXXXXX" aria-label="Pairing code" disabled={pairBusy} required />
+                    <button class="btn btn-primary" disabled={pairBusy}>Review device</button>
+                  </form>
                 {/if}
               </div>
             </div>
           </div>
-
-          <div class="card" id="pairing-review">
-            <div class="card-head">
-              <div style="display:flex;align-items:center;gap:10px">
-                <span class="step-num">2</span>
-                <h2>Approve Pairing</h2>
-              </div>
-            </div>
-            <div class="card-body">
-              {#if pairPreview}
-                <form class="pair-review" onsubmit={approveDevice}>
-                  <div><strong>{pairPreview.device_id}</strong><span>{pairPreview.os} · {modeLabel(pairPreview.mode)}</span></div>
-                  <label><input type="checkbox" bind:checked={pairConfirmed} disabled={pairBusy} /> I recognize this device and approve its access mode.</label>
-                  <div class="header-actions">
-                    <button type="button" class="btn" disabled={pairBusy} onclick={() => { pairPreview = null; pairConfirmed = false; }}>Change code</button>
-                    <button class="btn btn-primary" disabled={!pairConfirmed || pairBusy}>Approve device</button>
-                  </div>
-                </form>
-              {:else}
-                <p class="pair-instruction pairing-fallback">If you cannot open the agent’s link, enter its pairing code.</p>
-                <form class="pair-code-form" onsubmit={previewPairing}>
-                  <input class="input mono" bind:value={pairCode} placeholder="PLX-XXXXXXXXXXXX" aria-label="Pairing code" disabled={pairBusy} required />
-                  <button class="btn btn-primary" disabled={pairBusy}>Review device</button>
-                </form>
-              {/if}
-
-            </div>
-          </div>
-        </div>
+        </PageCard>
       {/if}
 
       <!-- 2.5 PLUGGABLE EXTENSIONS (CABUT-COLOK MCP MODULES) -->
       <!-- 2.5 PLUGGABLE EXTENSIONS (CABUT-COLOK MCP MODULES) -->
       {#if activeTab === 'extensions'}
-        <section class="card integrations-page" aria-label="Integrations">
-          <div class="card-head extensions-toolbar">
-            <div class="mode-segment" style="max-width:300px;grid-template-columns:repeat(2,1fr)" role="tablist" aria-label="Integrations sections">
-              <button
-                type="button"
-                role="tab"
-                aria-selected={integrationsTab === 'accounts'}
-                class="mode-opt"
-                class:active={integrationsTab === 'accounts'}
-                onclick={() => (integrationsTab = 'accounts')}
-              >
-                Accounts
-              </button>
-              <button
-                type="button"
-                role="tab"
-                aria-selected={integrationsTab === 'mcp'}
-                class="mode-opt"
-                class:active={integrationsTab === 'mcp'}
-                onclick={() => (integrationsTab = 'mcp')}
-              >
-                <span>MCP extensions</span>
-                {#if extensions.filter(e => e.enabled).length > 0}
-                  <span class="tab-count-badge">{extensions.filter(e => e.enabled).length}</span>
-                {/if}
-              </button>
-            </div>
+        <PageCard label="Integrations" className="integrations-page" headerClass="extensions-toolbar">
+          {#snippet header()}
+            <SegmentedTabs
+              ariaLabel="Integrations sections"
+              maxWidth="300px"
+              value={integrationsTab}
+              onChange={(next) => (integrationsTab = next)}
+              items={[
+                { id: 'accounts', label: 'Accounts' },
+                { id: 'mcp', label: 'MCP extensions', badge: extensions.filter(e => e.enabled).length },
+              ]}
+            />
 
             {#if integrationsTab === 'mcp'}
               <div class="header-actions">
                 <button type="button" class="btn btn-sm" onclick={() => switchTab('console')}>Diagnostics</button>
-                <button type="button" class="icon-btn toolbar-refresh" onclick={fetchExtensions} disabled={extLoading} aria-label="Refresh extensions" title="Refresh extensions">
+                <IconButton label="Refresh extensions" className="toolbar-refresh" disabled={extLoading} onclick={fetchExtensions}>
                   <RefreshCw size={16} aria-hidden="true" />
-                </button>
+                </IconButton>
                 {#if canManageExtensions}
-                  <button type="button" class="icon-btn" class:btn-primary={!showAddExt}
-                          aria-expanded={showAddExt}
-                          aria-label={showAddExt ? 'Close form' : 'Add extension'}
-                          title={showAddExt ? 'Close form' : 'Add extension'}
-                          onclick={() => (showAddExt = !showAddExt)}>
+                  <IconButton
+                    label={showAddExt ? 'Close form' : 'Add extension'}
+                    variant={showAddExt ? 'default' : 'primary'}
+                    expanded={showAddExt}
+                    onclick={() => (showAddExt = !showAddExt)}
+                  >
                     {#if showAddExt}<X size={16} aria-hidden="true" />{:else}<Plus size={16} aria-hidden="true" />{/if}
-                  </button>
+                  </IconButton>
                 {/if}
               </div>
             {/if}
-          </div>
+          {/snippet}
 
           {#if integrationsTab === 'accounts'}
             <div class="card-body integrations-accounts-body">
@@ -2996,7 +2873,7 @@
               </div>
             {/if}
           {/if}
-        </section>
+        </PageCard>
       {/if}
 
       <!-- 3. FOCUSED TOOL CONSOLE -->
@@ -3170,141 +3047,151 @@
 
       <!-- 5. BALANCED TABBED ACCOUNT SETTINGS -->
       {#if activeTab === 'account'}
-        <div class="narrow-stack">
-          <div class="mode-segment" style="max-width:480px;grid-template-columns:repeat(4,1fr)">
-            <button type="button" class="mode-opt" class:active={accountTab === 'profile'} onclick={() => (accountTab = 'profile')}>Profile</button>
-            <button type="button" class="mode-opt" class:active={accountTab === 'connections'} onclick={() => (accountTab = 'connections')}>Connections</button>
-            <button type="button" class="mode-opt" class:active={accountTab === 'security'} onclick={() => (accountTab = 'security')}>Security</button>
-            <button type="button" class="mode-opt" class:active={accountTab === 'sessions'} onclick={() => { accountTab = 'sessions'; fetchSessions(); }}>Sessions</button>
-          </div>
+        <PageCard label="Account" className="account-page">
+          {#snippet header()}
+            <SegmentedTabs
+              ariaLabel="Account sections"
+              maxWidth="460px"
+              value={accountTab}
+              onChange={(next) => {
+                accountTab = next;
+                if (next === 'sessions') fetchSessions();
+              }}
+              items={[
+                { id: 'profile', label: 'Profile' },
+                { id: 'connections', label: 'Connections' },
+                { id: 'security', label: 'Security' },
+                { id: 'sessions', label: 'Sessions' },
+              ]}
+            />
+            {#if accountTab === 'profile'}
+              <div class="header-actions">
+                {#if currentUser?.role}<span class="badge emerald">{currentUser.role === 'super_admin' ? 'Super admin' : currentUser.role}</span>{/if}
+                <button type="button" class="btn btn-sm" onclick={onSignOut}>Sign out</button>
+              </div>
+            {:else if accountTab === 'sessions'}
+              <div class="header-actions">
+                <IconButton label="Refresh sessions" className="toolbar-refresh" onclick={fetchSessions}>
+                  <RefreshCw size={16} aria-hidden="true" />
+                </IconButton>
+              </div>
+            {/if}
+          {/snippet}
 
           {#if accountTab === 'connections'}
-            <GitHubConnections token={sessionToken} />
-            <KaggleConnections token={sessionToken} initialExpanded={expandKaggleOnOpen} />
+            <div class="card-body integrations-accounts-body">
+              <GitHubConnections token={sessionToken} embedded={true} />
+              <KaggleConnections token={sessionToken} initialExpanded={expandKaggleOnOpen} embedded={true} />
+            </div>
           {:else if accountTab === 'profile'}
-            <div class="card">
-              <div class="card-head">
-                <h2>Profile</h2>
-                <div class="header-actions">
-                  {#if currentUser?.role}<span class="badge emerald">{currentUser.role === 'super_admin' ? 'Super admin' : currentUser.role}</span>{/if}
-                  <button type="button" class="btn btn-sm" onclick={onSignOut}>Sign out</button>
-                </div>
+            <div class="card-body">
+              <div class="field">
+                <span class="field-label">Email</span>
+                <div class="input mono" style="opacity:0.75">{currentUser?.email || ''}</div>
               </div>
-              <div class="card-body">
-                <div class="field">
-                  <span class="field-label">Email</span>
-                  <div class="input mono" style="opacity:0.75">{currentUser?.email || ''}</div>
+              <form onsubmit={handleUpdateProfile}>
+                <label class="field-label" for="prof-user">Username</label>
+                <div style="display:flex;gap:8px">
+                  <input id="prof-user" class="input mono" type="text" bind:value={editUsername} />
+                  <button class="btn btn-primary" type="submit">Save</button>
                 </div>
-                <form onsubmit={handleUpdateProfile}>
-                  <label class="field-label" for="prof-user">Username</label>
-                  <div style="display:flex;gap:8px">
-                    <input id="prof-user" class="input mono" type="text" bind:value={editUsername} />
-                    <button class="btn btn-primary" type="submit">Save</button>
-                  </div>
-                </form>
-              </div>
+              </form>
             </div>
           {:else if accountTab === 'security'}
-            <div class="card">
-              <div class="card-head">
-                <h2>Two-Factor Authentication</h2>
-                {#if currentUser?.totp_enabled}
-                  <span class="badge emerald">Active</span>
-                {:else}
-                  <span class="badge amber">Off</span>
-                {/if}
+            <div class="card-body integrations-accounts-body">
+              <div class="embedded-conn">
+                <div class="card-head">
+                  <h2>Two-Factor Authentication</h2>
+                  {#if currentUser?.totp_enabled}
+                    <span class="badge emerald">Active</span>
+                  {:else}
+                    <span class="badge amber">Off</span>
+                  {/if}
+                </div>
+                <div class="card-body">
+                  {#if currentUser?.totp_enabled}
+                    <form onsubmit={handleDisableTotp}>
+                      <div class="field-grid-2">
+                        <div>
+                          <label class="field-label" for="dis-pass">Password</label>
+                          <input id="dis-pass" class="input" type="password" required bind:value={totpDisablePass} placeholder="••••••••" />
+                        </div>
+                        <div>
+                          <label class="field-label" for="dis-code">2FA Code</label>
+                          <input id="dis-code" class="input mono" type="text" maxlength="6" required bind:value={totpDisableCode} placeholder="123456" />
+                        </div>
+                      </div>
+                      <button class="btn btn-danger" type="submit">Disable 2FA</button>
+                    </form>
+                  {:else if totpQr}
+                    <div style="text-align:center;margin-bottom:16px">
+                      <div style="display:inline-block;background:#ffffff;padding:12px;border-radius:10px;border:1px solid var(--border)">
+                        <img src={totpQr} alt="2FA QR Code" width="180" height="180" style="display:block" />
+                      </div>
+                      <div class="code-line" style="margin-top:12px">
+                        <span>{totpSecret}</span>
+                        <button class="icon-btn" onclick={() => copyText(totpSecret, 'totp-sec')} title="Copy Secret">
+                          {#if copiedKey === 'totp-sec'}
+                            <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="var(--emerald)" stroke-width="2.5"><polyline points="20 6 9 17 4 12"/></svg>
+                          {:else}
+                            <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
+                          {/if}
+                        </button>
+                      </div>
+                    </div>
+                    <form onsubmit={verifyTotpSetup}>
+                      <div style="display:flex;gap:8px">
+                        <input class="input mono" type="text" maxlength="6" required bind:value={totpVerifyCode} placeholder="6-digit code" />
+                        <button class="btn btn-primary" type="submit">Verify</button>
+                      </div>
+                    </form>
+                  {:else}
+                    <button class="btn btn-primary" onclick={startTotpSetup}>Enable 2FA</button>
+                  {/if}
+                </div>
               </div>
-              <div class="card-body">
-                {#if currentUser?.totp_enabled}
-                  <form onsubmit={handleDisableTotp}>
+
+              <div class="embedded-conn">
+                <div class="card-head">
+                  <h2>Password</h2>
+                </div>
+                <div class="card-body">
+                  <form onsubmit={handleChangePassword}>
                     <div class="field-grid-2">
                       <div>
-                        <label class="field-label" for="dis-pass">Password</label>
-                        <input id="dis-pass" class="input" type="password" required bind:value={totpDisablePass} placeholder="••••••••" />
+                        <label class="field-label" for="cp-cur">Current</label>
+                        <input id="cp-cur" class="input" type="password" required bind:value={currentPass} placeholder="••••••••" />
                       </div>
                       <div>
-                        <label class="field-label" for="dis-code">2FA Code</label>
-                        <input id="dis-code" class="input mono" type="text" maxlength="6" required bind:value={totpDisableCode} placeholder="123456" />
+                        <label class="field-label" for="cp-new">New (8+ chars)</label>
+                        <input id="cp-new" class="input" type="password" required bind:value={nextPass} placeholder="••••••••" />
                       </div>
                     </div>
-                    <button class="btn btn-danger" type="submit">Disable 2FA</button>
+                    <button class="btn" type="submit">Update Password</button>
                   </form>
-                {:else if totpQr}
-                  <div style="text-align:center;margin-bottom:16px">
-                    <div style="display:inline-block;background:#ffffff;padding:12px;border-radius:10px;border:1px solid var(--border)">
-                      <img src={totpQr} alt="2FA QR Code" width="180" height="180" style="display:block" />
-                    </div>
-                    <div class="code-line" style="margin-top:12px">
-                      <span>{totpSecret}</span>
-                      <button class="icon-btn" onclick={() => copyText(totpSecret, 'totp-sec')} title="Copy Secret">
-                        {#if copiedKey === 'totp-sec'}
-                          <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="var(--emerald)" stroke-width="2.5"><polyline points="20 6 9 17 4 12"/></svg>
-                        {:else}
-                          <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
-                        {/if}
-                      </button>
-                    </div>
-                  </div>
-                  <form onsubmit={verifyTotpSetup}>
-                    <div style="display:flex;gap:8px">
-                      <input class="input mono" type="text" maxlength="6" required bind:value={totpVerifyCode} placeholder="6-digit code" />
-                      <button class="btn btn-primary" type="submit">Verify</button>
-                    </div>
-                  </form>
-                {:else}
-                  <button class="btn btn-primary" onclick={startTotpSetup}>Enable 2FA</button>
-                {/if}
-              </div>
-            </div>
-
-            <div class="card">
-              <div class="card-head">
-                <h2>Password</h2>
-              </div>
-              <div class="card-body">
-                <form onsubmit={handleChangePassword}>
-                  <div class="field-grid-2">
-                    <div>
-                      <label class="field-label" for="cp-cur">Current</label>
-                      <input id="cp-cur" class="input" type="password" required bind:value={currentPass} placeholder="••••••••" />
-                    </div>
-                    <div>
-                      <label class="field-label" for="cp-new">New (8+ chars)</label>
-                      <input id="cp-new" class="input" type="password" required bind:value={nextPass} placeholder="••••••••" />
-                    </div>
-                  </div>
-                  <button class="btn" type="submit">Update Password</button>
-                </form>
+                </div>
               </div>
             </div>
           {:else}
-            <div class="card">
-              <div class="card-head">
-                <h2>Active Sessions ({activeSessions.length})</h2>
-                <button type="button" class="icon-btn toolbar-refresh" onclick={fetchSessions} aria-label="Refresh sessions" title="Refresh sessions">
-                  <RefreshCw size={16} aria-hidden="true" />
-                </button>
-              </div>
-              <div class="card-body">
-                {#if activeSessions.length === 0}
-                  <div style="font-size:12.5px;color:var(--text-muted)">No active sessions.</div>
-                {:else}
-                  {#each activeSessions as s (s.id)}
-                    <div class="pending-row">
-                      <div>
-                        <span class="mono" style="font-size:12.5px">{s.label}</span>
-                        <span style="font-size:11.5px;color:var(--text-muted);margin-left:8px">{new Date(s.created_at).toLocaleDateString()}</span>
-                      </div>
-                      <button class="icon-btn danger" onclick={() => revokeSession(s.id)} title="Revoke Session">
-                        <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/></svg>
-                      </button>
+            <div class="card-body">
+              {#if activeSessions.length === 0}
+                <div style="font-size:12.5px;color:var(--text-muted)">No active sessions.</div>
+              {:else}
+                {#each activeSessions as s (s.id)}
+                  <div class="pending-row">
+                    <div>
+                      <span class="mono" style="font-size:12.5px">{s.label}</span>
+                      <span style="font-size:11.5px;color:var(--text-muted);margin-left:8px">{new Date(s.created_at).toLocaleDateString()}</span>
                     </div>
-                  {/each}
-                {/if}
-              </div>
+                    <button class="icon-btn danger" onclick={() => revokeSession(s.id)} title="Revoke Session">
+                      <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/></svg>
+                    </button>
+                  </div>
+                {/each}
+              {/if}
             </div>
           {/if}
-        </div>
+        </PageCard>
       {/if}
     </main>
   </div>

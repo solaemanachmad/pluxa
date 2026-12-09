@@ -16,6 +16,7 @@
   } from '@lucide/svelte';
   import Artifacts from './Artifacts.svelte';
   import Dialog from './Dialog.svelte';
+  import PageCard from './ui/PageCard.svelte';
 
   let { token, machines = [] } = $props();
 
@@ -425,7 +426,7 @@
   {/if}
 </Dialog>
 
-  <section class="card fleet-card" aria-labelledby="jobs-heading">
+<PageCard labelledBy="jobs-heading" className="fleet-card">
     <div class="jobs-toolbar">
       <div class="jobs-toolbar-top">
         <h2 id="jobs-heading">Jobs</h2>
@@ -674,7 +675,7 @@
         </table>
       </div>
     {/if}
-  </section>
+</PageCard>
 
 <style>
   .jobs-toolbar {

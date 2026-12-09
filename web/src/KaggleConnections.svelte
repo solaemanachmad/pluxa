@@ -1,23 +1,17 @@
 <script>
   import { notify } from './notifications.js';
   import { onMount } from 'svelte';
-  import { BookOpen, Check, ChevronDown, ChevronRight, Cpu, Ellipsis, ExternalLink, Pencil, Play, Plus, RefreshCw, ShieldCheck, Trash2 } from '@lucide/svelte';
+  import { BookOpen, Check, Cpu, ExternalLink, Pencil, Play, RefreshCw, ShieldCheck, Trash2 } from '@lucide/svelte';
   import Dialog from './Dialog.svelte';
+  import ConnectionSection from './ui/ConnectionSection.svelte';
+  import IconButton from './ui/IconButton.svelte';
+  import RowMenu from './ui/RowMenu.svelte';
 
   let { token, initialExpanded = false, embedded = false } = $props();
   let available = $state(false);
   let connections = $state([]);
   let loading = $state(true);
   let expanded = $state(false);
-  let openConnMenu = $state('');
-  let connMenuUp = $state(false);
-
-  function shouldOpenMenuUp(event) {
-    const rect = event?.currentTarget?.getBoundingClientRect?.();
-    if (!rect) return false;
-    const clearance = window.innerWidth <= 820 ? 290 : 220;
-    return window.innerHeight - rect.bottom < clearance && rect.top > 160;
-  }
 
   $effect(() => {
     if (initialExpanded) expanded = true;
@@ -247,142 +241,85 @@
   onMount(load);
 </script>
 
-<svelte:window onclick={() => (openConnMenu = '')} />
+<ConnectionSection
+  headingId="kaggle-heading"
+  title="Kaggle accounts"
+  count={connections.length}
+  bind:expanded
+  {embedded}
+  canAdd={available}
+  addDisabled={busy}
+  onAdd={() => openForm()}
+>
+  {#snippet icon()}
+    <svg viewBox="0 0 24 24" width="17" height="17" fill="#20BEFF" aria-hidden="true">
+      <path d="M18.825 23.859c-.022.092-.117.141-.281.141h-3.139c-.187 0-.351-.082-.492-.248l-5.178-6.589-1.448 1.374v5.111c0 .235-.117.352-.351.352H5.505c-.236 0-.354-.117-.354-.352V.353c0-.233.118-.353.354-.353h2.431c.234 0 .351.12.351.353v14.343l6.203-6.272c.165-.165.33-.246.495-.246h3.239c.144 0 .236.06.281.18.046.149.034.255-.036.315l-6.555 6.344 6.836 8.507c.095.104.117.208.075.339"/>
+    </svg>
+  {/snippet}
 
-<section class={embedded ? 'kaggle-connections embedded-conn' : 'card kaggle-connections'} aria-labelledby="kaggle-heading">
-  <div class="card-head">
-    <button
-      type="button"
-      class="collapse-head-btn"
-      aria-expanded={expanded}
-      onclick={() => (expanded = !expanded)}
-    >
-      {#if expanded}
-        <ChevronDown size={15} aria-hidden="true" />
-      {:else}
-        <ChevronRight size={15} aria-hidden="true" />
-      {/if}
-      <svg viewBox="0 0 24 24" width="17" height="17" fill="#20BEFF" aria-hidden="true">
-        <path d="M18.825 23.859c-.022.092-.117.141-.281.141h-3.139c-.187 0-.351-.082-.492-.248l-5.178-6.589-1.448 1.374v5.111c0 .235-.117.352-.351.352H5.505c-.236 0-.354-.117-.354-.352V.353c0-.233.118-.353.354-.353h2.431c.234 0 .351.12.351.353v14.343l6.203-6.272c.165-.165.33-.246.495-.246h3.239c.144 0 .236.06.281.18.046.149.034.255-.036.315l-6.555 6.344 6.836 8.507c.095.104.117.208.075.339"/>
-      </svg>
-      <span id="kaggle-heading">Kaggle accounts</span>
-      <span class="badge">{connections.length}</span>
-    </button>
-    {#if available}
-      <button type="button" class="icon-btn btn-primary"
+  {#if loading}
+    <p role="status">Loading accounts…</p>
+  {:else if !available}
+    <p>Kaggle connection tests are unavailable in this environment.</p>
+  {/if}
+  {#if connections.length}
+    <ul>
+      {#each connections as connection (connection.id)}
+        <li>
+          <div class="connection-info">
+            <strong>
+              {connection.label}
+              {#if connection.kaggle_username}
+                <span class="mono" style="font-weight:400;color:var(--emerald)">@{connection.kaggle_username}</span>
+              {/if}
+            </strong>
+            {#if connection.notebook}
+              <a href={'https://www.kaggle.com/code/' + connection.notebook} target="_blank" rel="noreferrer">{connection.notebook}</a>
+            {/if}
+            {#if connection.checked_at}
+              <span>Last verified <time datetime={connection.checked_at}>{new Date(connection.checked_at).toLocaleString()}</time></span>
+            {:else}
+              <span>Awaiting verification</span>
+            {/if}
+          </div>
+          <div class="connection-actions">
+            <button type="button" class="btn btn-sm" onclick={() => verifyIdentity(connection.id)} disabled={busy}>
+              <ShieldCheck size={15} aria-hidden="true" /> Verify
+            </button>
+            <button type="button" class="btn btn-sm" aria-expanded={activeConnId === connection.id} onclick={() => openNotebooks(connection)} disabled={busy}>
+              <BookOpen size={15} aria-hidden="true" /> Notebooks
+            </button>
+            <button type="button" class="btn btn-sm" onclick={() => openForm(connection)} disabled={busy || !available}>
+              <Pencil size={15} aria-hidden="true" /> Edit
+            </button>
+            {#if connection.notebook}
+              <button type="button" class="btn btn-sm" onclick={() => test(connection.id)} disabled={busy || !available}>
+                <Check size={15} aria-hidden="true" /> Test
+              </button>
+            {/if}
+            <IconButton
+              label={'Disconnect ' + connection.label}
+              title="Disconnect"
               disabled={busy}
-              aria-label="Add account"
-              title="Add account"
-              onclick={() => openForm()}>
-        <Plus size={16} aria-hidden="true" />
-      </button>
-    {/if}
-  </div>
-
-  <Dialog open={adding} title={editingId ? 'Edit Kaggle account' : 'Add Kaggle account'} maxWidth="460px" onClose={() => { if (!busy) { adding = false; credential = ''; } }}>
-    <form class="connection-form modal-form" onsubmit={save}>
-      <label>Connection name <input class="input" bind:value={label} maxlength="64" required /></label>
-      <label>Default notebook (optional) <input class="input" bind:value={notebook} placeholder="Kaggle notebook URL or owner/slug" maxlength="512" /></label>
-      <label>API token <input class="input" type="password" bind:value={credential}
-                              maxlength="512" autocomplete="off" aria-describedby="kaggle-token-help" required={!editingId} /></label>
-      <p id="kaggle-token-help">{editingId ? 'Leave the field blank to keep the saved token. Kaggle MCP uses KGAT API tokens.' : 'Paste a Kaggle API token (KGAT_...). It is used with the official Kaggle MCP server.'}</p>
-      <a href="https://www.kaggle.com/settings/api" target="_blank" rel="noreferrer">Open Kaggle API settings</a>
-      <div class="dialog-actions">
-        <button type="button" class="btn btn-sm" disabled={busy} onclick={() => { adding = false; credential = ''; }}>Cancel</button>
-        <button type="submit" class="btn btn-sm btn-primary" disabled={busy}>{editingId ? 'Save changes' : 'Save connection'}</button>
-      </div>
-    </form>
-  </Dialog>
-
-  {#if expanded}
-  <div class="card-body">
-    {#if loading}
-      <p role="status">Loading accounts…</p>
-    {:else if !available}
-      <p>Kaggle connection tests are unavailable in this environment.</p>
-    {/if}
-    {#if connections.length}
-      <ul>
-        {#each connections as connection (connection.id)}
-          <li>
-            <div class="connection-info">
-              <strong>
-                {connection.label}
-                {#if connection.kaggle_username}
-                  <span class="mono" style="font-weight:400;color:var(--emerald)">@{connection.kaggle_username}</span>
-                {/if}
-              </strong>
-              {#if connection.notebook}
-                <a href={'https://www.kaggle.com/code/' + connection.notebook} target="_blank" rel="noreferrer">{connection.notebook}</a>
-              {/if}
-              {#if connection.checked_at}
-                <span>Last verified <time datetime={connection.checked_at}>{new Date(connection.checked_at).toLocaleString()}</time></span>
-              {:else}
-                <span>Awaiting verification</span>
-              {/if}
-            </div>
-            <div class="connection-actions">
-              <button type="button" class="btn btn-sm" onclick={() => verifyIdentity(connection.id)} disabled={busy}>
-                <ShieldCheck size={15} aria-hidden="true" /> Verify
-              </button>
-              <button type="button" class="btn btn-sm" aria-expanded={activeConnId === connection.id} onclick={() => openNotebooks(connection)} disabled={busy}>
-                <BookOpen size={15} aria-hidden="true" /> Notebooks
-              </button>
-              <button type="button" class="btn btn-sm" onclick={() => openForm(connection)} disabled={busy || !available}>
-                <Pencil size={15} aria-hidden="true" /> Edit
-              </button>
-              {#if connection.notebook}
-                <button type="button" class="btn btn-sm" onclick={() => test(connection.id)} disabled={busy || !available}>
-                  <Check size={15} aria-hidden="true" /> Test
-                </button>
-              {/if}
-              <button type="button" class="icon-btn" aria-label={'Disconnect ' + connection.label}
-                      title="Disconnect" onclick={() => disconnect(connection)} disabled={busy}>
-                <Trash2 size={15} aria-hidden="true" />
-              </button>
-            </div>
-            <div class="connection-menu-mobile row-menu-wrap">
-              <button
-                type="button"
-                class="icon-btn"
-                aria-haspopup="menu"
-                aria-expanded={openConnMenu === connection.id}
-                aria-label={'Actions for ' + connection.label}
-                title={'Actions for ' + connection.label}
-                onclick={(e) => {
-                  e.stopPropagation();
-                  const opening = openConnMenu !== connection.id;
-                  connMenuUp = opening ? shouldOpenMenuUp(e) : false;
-                  openConnMenu = opening ? connection.id : '';
-                }}
-              >
-                <Ellipsis size={16} aria-hidden="true" />
-              </button>
-              {#if openConnMenu === connection.id}
-                <div class="row-menu" class:row-menu-up={connMenuUp} role="menu" aria-label={'Actions for ' + connection.label}>
-                  <button type="button" role="menuitem" disabled={busy} onclick={() => { openConnMenu = ''; verifyIdentity(connection.id); }}>
-                    Verify
-                  </button>
-                  <button type="button" role="menuitem" disabled={busy} onclick={() => { openConnMenu = ''; openNotebooks(connection); }}>
-                    Notebooks
-                  </button>
-                  <button type="button" role="menuitem" disabled={busy || !available} onclick={() => { openConnMenu = ''; openForm(connection); }}>
-                    Edit
-                  </button>
-                  {#if connection.notebook}
-                    <button type="button" role="menuitem" disabled={busy || !available} onclick={() => { openConnMenu = ''; test(connection.id); }}>
-                      Test
-                    </button>
-                  {/if}
-                  <button type="button" role="menuitem" class="danger-item" disabled={busy} onclick={() => { openConnMenu = ''; disconnect(connection); }}>
-                    Disconnect
-                  </button>
-                </div>
-              {/if}
-            </div>
-          </li>
-        {/each}
-      </ul>
+              onclick={() => disconnect(connection)}
+            >
+              <Trash2 size={15} aria-hidden="true" />
+            </IconButton>
+          </div>
+          <RowMenu
+            className="connection-menu-mobile"
+            label={'Actions for ' + connection.label}
+            items={[
+              { label: 'Verify', disabled: busy, onclick: () => verifyIdentity(connection.id) },
+              { label: 'Notebooks', disabled: busy, onclick: () => openNotebooks(connection) },
+              { label: 'Edit', disabled: busy || !available, onclick: () => openForm(connection) },
+              ...(connection.notebook ? [{ label: 'Test', disabled: busy || !available, onclick: () => test(connection.id) }] : []),
+              { label: 'Disconnect', danger: true, disabled: busy, onclick: () => disconnect(connection) },
+            ]}
+          />
+        </li>
+      {/each}
+    </ul>
 
       {#if activeConn}
         <div class="kaggle-drawer">
@@ -502,26 +439,37 @@
           </form>
         </div>
       {/if}
-    {:else if available && !adding}
+    {:else if available}
       <p>No Kaggle accounts connected.</p>
     {/if}
-  </div>
-  {/if}
-</section>
+</ConnectionSection>
+
+<Dialog open={adding} title={editingId ? 'Edit Kaggle account' : 'Add Kaggle account'} maxWidth="460px" onClose={() => { if (!busy) { adding = false; credential = ''; } }}>
+  <form class="connection-form modal-form" onsubmit={save}>
+    <label>Connection name <input class="input" bind:value={label} maxlength="64" required /></label>
+    <label>Default notebook (optional) <input class="input" bind:value={notebook} placeholder="Kaggle notebook URL or owner/slug" maxlength="512" /></label>
+    <label>API token <input class="input" type="password" bind:value={credential}
+                            maxlength="512" autocomplete="off" aria-describedby="kaggle-token-help" required={!editingId} /></label>
+    <p id="kaggle-token-help">{editingId ? 'Leave the field blank to keep the saved token. Kaggle MCP uses KGAT API tokens.' : 'Paste a Kaggle API token (KGAT_...). It is used with the official Kaggle MCP server.'}</p>
+    <a href="https://www.kaggle.com/settings/api" target="_blank" rel="noreferrer">Open Kaggle API settings</a>
+    <div class="dialog-actions">
+      <button type="button" class="btn btn-sm" disabled={busy} onclick={() => { adding = false; credential = ''; }}>Cancel</button>
+      <button type="submit" class="btn btn-sm btn-primary" disabled={busy}>{editingId ? 'Save changes' : 'Save connection'}</button>
+    </div>
+  </form>
+</Dialog>
 
 <style>
-  .kaggle-connections { margin-bottom: 16px; }
-  .collapse-head-btn { display: inline-flex; align-items: center; gap: 8px; background: transparent; border: 0; padding: 0; color: inherit; font: inherit; font-weight: 600; font-size: 14px; cursor: pointer; }
   .connection-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
-  .connection-form { display: grid; justify-items: start; gap: 12px; max-width: 400px; margin-bottom: 16px; }
+  .connection-form { display: grid; justify-items: start; gap: 12px; }
   .connection-form label, .kaggle-run-form label { display: grid; width: 100%; gap: 5px; font-size: 13px; }
   .connection-form a { color: var(--text-secondary); }
   ul { padding: 0; margin: 0; list-style: none; }
-  li { display: flex; justify-content: space-between; flex-wrap: wrap; gap: 10px; padding-block: 12px; border-bottom: 1px solid var(--border); }
+  li { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 10px; padding-block: 12px; border-bottom: 1px solid var(--border); }
   li:last-child { border-bottom: 0; }
   .connection-info { display: grid; gap: 3px; min-width: 0; overflow-wrap: anywhere; }
   .connection-info span, .connection-info a, p { color: var(--text-secondary); font-size: 13px; }
-  .connection-actions :is(.btn, .icon-btn) { min-height: 36px; }
+  .connection-actions :global(:is(.btn, .icon-btn)) { min-height: 36px; }
   .kaggle-drawer { margin-top: 16px; padding-top: 16px; border-top: 1px solid var(--border); display: grid; gap: 12px; }
   .kaggle-drawer-head { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 8px; }
   .kaggle-drawer-head h3, .kaggle-run-form h4 { margin: 0; font-size: 13.5px; font-weight: 600; }
@@ -535,12 +483,12 @@
   .kaggle-inspect-box { padding: 10px 12px; border: 1px solid var(--border); border-radius: 8px; display: grid; gap: 6px; }
   .kaggle-run-form { padding: 14px; border: 1px solid var(--border); border-radius: 10px; display: grid; gap: 10px; }
   .kaggle-run-foot { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 10px; }
-  .connection-menu-mobile { display: none; }
-  @media (max-width: 720px) { .connection-actions :is(.btn, .icon-btn) { min-height: 44px; } }
+  :global(.connection-menu-mobile) { display: none; }
+  @media (max-width: 720px) { .connection-actions :global(:is(.btn, .icon-btn)) { min-height: 44px; } }
   @media (max-width: 680px) {
     .connection-actions { display: none; }
-    .connection-menu-mobile { display: block; flex: none; }
-    .connection-menu-mobile > .icon-btn { width: 44px; height: 44px; }
-    .connection-menu-mobile .row-menu button { min-height: 44px; }
+    :global(.connection-menu-mobile) { display: block; flex: none; }
+    :global(.connection-menu-mobile > .icon-btn) { width: 44px; height: 44px; }
+    :global(.connection-menu-mobile .row-menu button) { min-height: 44px; }
   }
 </style>
