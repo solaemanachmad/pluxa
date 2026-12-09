@@ -45,6 +45,10 @@
     route = path;
   }
 
+  let lastUserSig = '';
+  let lastDevicesSig = '';
+  let lastPairedSig = '';
+
   async function refreshStatus(tokOverride) {
     const tok = (tokOverride !== undefined ? tokOverride : sessionToken).trim();
     const headers = tok ? { Authorization: `Bearer ${tok}` } : {};
@@ -54,22 +58,46 @@
       if (tok !== sessionToken.trim()) return false;
       if (!r.ok || !j.ok) throw new Error('Offline');
       hubOnline = true;
-      if (j.mcp_endpoint) mcpEndpoint = j.mcp_endpoint;
-      if (j.nine_router_url) routerUrl = j.nine_router_url;
-      if (j.research_url) researchUrl = j.research_url;
-      if (typeof j.open_signup === 'boolean') openSignup = j.open_signup;
+      if (j.mcp_endpoint && j.mcp_endpoint !== mcpEndpoint) mcpEndpoint = j.mcp_endpoint;
+      if (j.nine_router_url && j.nine_router_url !== routerUrl) routerUrl = j.nine_router_url;
+      if (j.research_url && j.research_url !== researchUrl) researchUrl = j.research_url;
+      if (typeof j.open_signup === 'boolean' && j.open_signup !== openSignup) openSignup = j.open_signup;
 
       if (j.authenticated) {
-        authenticated = true;
-        currentUser = j.user || null;
-        devices = j.online_devices || [];
-        pairedDevices = j.paired_devices || [];
+        if (!authenticated) authenticated = true;
+        const nextUser = j.user || null;
+        const nextUserSig = JSON.stringify(nextUser);
+        if (nextUserSig !== lastUserSig) {
+          lastUserSig = nextUserSig;
+          currentUser = nextUser;
+        }
+        const nextDevices = j.online_devices || [];
+        const nextDevicesSig = JSON.stringify(nextDevices);
+        if (nextDevicesSig !== lastDevicesSig) {
+          lastDevicesSig = nextDevicesSig;
+          devices = nextDevices;
+        }
+        const nextPaired = j.paired_devices || [];
+        const nextPairedSig = JSON.stringify(nextPaired);
+        if (nextPairedSig !== lastPairedSig) {
+          lastPairedSig = nextPairedSig;
+          pairedDevices = nextPaired;
+        }
         return true;
       } else {
-        authenticated = false;
-        currentUser = null;
-        devices = [];
-        pairedDevices = [];
+        if (authenticated) authenticated = false;
+        if (lastUserSig !== '') {
+          lastUserSig = '';
+          currentUser = null;
+        }
+        if (lastDevicesSig !== '') {
+          lastDevicesSig = '';
+          devices = [];
+        }
+        if (lastPairedSig !== '') {
+          lastPairedSig = '';
+          pairedDevices = [];
+        }
         return false;
       }
     } catch {
@@ -89,6 +117,9 @@
     const token = sessionToken;
     sessionToken = '';
     authenticated = false;
+    lastUserSig = '';
+    lastDevicesSig = '';
+    lastPairedSig = '';
     currentUser = null;
     devices = [];
     pairedDevices = [];
@@ -104,6 +135,21 @@
       } catch {}
     }
   }
+
+  let ConsoleComp = $state(null);
+  let DocsComp = $state(null);
+
+  $effect(() => {
+    if (route === '/console' && authenticated && !ConsoleComp) {
+      loadConsole().then(({ default: Comp }) => {
+        ConsoleComp = Comp;
+      });
+    } else if (route === '/docs' && !DocsComp) {
+      loadDocs().then(({ default: Comp }) => {
+        DocsComp = Comp;
+      });
+    }
+  });
 
   onMount(() => {
     const savedTheme = localStorage.getItem('pluxa_theme') || 'dark';
@@ -134,10 +180,8 @@
 </script>
 
 {#if route === '/console' && authenticated}
-  {#await loadConsole()}
-    <div style="min-height:100vh;display:grid;place-items:center;color:var(--text-muted);font-size:13.5px">Loading console…</div>
-  {:then { default: Console }}
-    <Console
+  {#if ConsoleComp}
+    <ConsoleComp
       {theme}
       {toggleTheme}
       {sessionToken}
@@ -151,7 +195,9 @@
       {onSignOut}
       {navigate}
     />
-  {/await}
+  {:else}
+    <div style="min-height:100vh;display:grid;place-items:center;color:var(--text-muted);font-size:13.5px">Loading console…</div>
+  {/if}
 {:else if route === '/login' || route === '/signup' || route === '/forgot' || (route === '/console' && !authenticated)}
   <Auth
     initialMode={route === '/signup' ? 'register' : route === '/forgot' ? 'forgot' : 'login'}
@@ -162,11 +208,11 @@
     {onAuthenticated}
   />
 {:else if route === '/docs'}
-  {#await loadDocs()}
+  {#if DocsComp}
+    <DocsComp {theme} {toggleTheme} {authenticated} />
+  {:else}
     <div style="min-height:100vh;display:grid;place-items:center;color:var(--text-muted);font-size:13.5px">Loading docs…</div>
-  {:then { default: Docs }}
-    <Docs {theme} {toggleTheme} {authenticated} />
-  {/await}
+  {/if}
 {:else}
   <Home
     {theme}

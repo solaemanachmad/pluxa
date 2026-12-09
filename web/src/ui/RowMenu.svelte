@@ -14,8 +14,18 @@
   } = $props();
 
   let open = $state(false);
-  let openUp = $state(false);
+  let menuStyle = $state('');
   let wrapEl = $state(null);
+  let menuEl = $state(null);
+
+  function portal(node) {
+    document.body.appendChild(node);
+    return {
+      destroy() {
+        node.remove();
+      },
+    };
+  }
 
   function closeSelf() {
     open = false;
@@ -37,17 +47,35 @@
     }
     const rect = event.currentTarget?.getBoundingClientRect?.();
     if (rect) {
-      const clearance = window.innerWidth <= 820 ? 280 : 210;
-      openUp = window.innerHeight - rect.bottom < clearance && rect.top > 160;
+      const mobile = window.innerWidth <= 820;
+      const bottomSafe = mobile ? 76 : 16;
+      const itemHeight = mobile ? 42 : 36;
+      const estimatedHeight = Math.min(340, items.length * itemHeight + 14);
+      const spaceBelow = window.innerHeight - rect.bottom - bottomSafe;
+      const spaceAbove = rect.top - 16;
+      const openUp = spaceBelow < estimatedHeight && spaceAbove > spaceBelow;
+      const right = Math.max(8, Math.round(window.innerWidth - rect.right));
+      if (openUp) {
+        const bottom = Math.max(bottomSafe, Math.round(window.innerHeight - rect.top + 4));
+        menuStyle = `position:fixed;right:${right}px;bottom:${bottom}px;top:auto;z-index:200;`;
+      } else {
+        const top = Math.max(8, Math.round(rect.bottom + 4));
+        menuStyle = `position:fixed;right:${right}px;top:${top}px;bottom:auto;z-index:200;`;
+      }
     } else {
-      openUp = false;
+      menuStyle = '';
     }
     open = true;
     closeActiveMenu = closeSelf;
   }
 
   function handleWindowClick(event) {
-    if (open && wrapEl && !wrapEl.contains(event.target)) {
+    if (
+      open &&
+      wrapEl &&
+      !wrapEl.contains(event.target) &&
+      (!menuEl || !menuEl.contains(event.target))
+    ) {
       closeSelf();
     }
   }
@@ -57,6 +85,22 @@
       closeSelf();
     }
   }
+
+  function handleScroll(event) {
+    if (open && (!menuEl || !menuEl.contains(event.target))) {
+      closeSelf();
+    }
+  }
+
+  $effect(() => {
+    if (!open) return;
+    window.addEventListener('scroll', handleScroll, true);
+    window.addEventListener('resize', closeSelf);
+    return () => {
+      window.removeEventListener('scroll', handleScroll, true);
+      window.removeEventListener('resize', closeSelf);
+    };
+  });
 </script>
 
 <svelte:window onclick={handleWindowClick} onkeydown={handleKeydown} />
@@ -75,7 +119,14 @@
   </button>
 
   {#if open}
-    <div class="row-menu" class:row-menu-up={openUp} role="menu" aria-label={label}>
+    <div
+      class="row-menu"
+      style={menuStyle}
+      role="menu"
+      aria-label={label}
+      bind:this={menuEl}
+      use:portal
+    >
       {#each items as item (item.label)}
         <button
           type="button"

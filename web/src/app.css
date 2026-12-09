@@ -2707,11 +2707,10 @@ html, body {
   position: relative;
 }
 .row-menu {
-  position: absolute;
-  top: calc(100% + 4px);
-  right: 0;
-  z-index: 70;
-  min-width: 156px;
+  position: fixed;
+  z-index: 200;
+  min-width: 164px;
+  max-width: calc(100vw - 16px);
   padding: 4px;
   display: grid;
   gap: 2px;
@@ -2719,10 +2718,6 @@ html, body {
   border: 1px solid var(--border);
   border-radius: 10px;
   box-shadow: 0 10px 28px rgba(0, 0, 0, 0.24);
-}
-.row-menu.row-menu-up {
-  top: auto;
-  bottom: calc(100% + 4px);
 }
 .row-menu button {
   display: flex;
@@ -2737,6 +2732,11 @@ html, body {
   font-size: 13px;
   text-align: left;
   cursor: pointer;
+}
+@media (max-width: 720px) {
+  .row-menu button {
+    min-height: 42px;
+  }
 }
 .row-menu button:hover,
 .row-menu button:focus-visible {

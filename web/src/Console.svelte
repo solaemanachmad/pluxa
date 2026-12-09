@@ -1273,12 +1273,27 @@
     }
   }
 
+  let lastTerminalJobsDevice = '';
+  const isInteractiveTerminal = $derived(Boolean(activeCapabilities.interactiveTerminal));
+  let InteractiveTerminalComp = $state(null);
+
   $effect(() => {
-    const device = selectedDevice?.device_id;
-    if (!device || inspectorTab !== 'shell' || activeCapabilities.interactiveTerminal) return;
+    if (inspectorTab === 'shell' && isInteractiveTerminal && !InteractiveTerminalComp) {
+      loadInteractiveTerminal().then(({ default: Comp }) => {
+        InteractiveTerminalComp = Comp;
+      });
+    }
+  });
+
+  $effect(() => {
+    const device = selectedDeviceId;
+    if (!device || inspectorTab !== 'shell' || isInteractiveTerminal) return;
     const controller = new AbortController();
-    terminalJobs = [];
-    terminalHistoryError = '';
+    if (lastTerminalJobsDevice !== device) {
+      lastTerminalJobsDevice = device;
+      terminalJobs = [];
+      terminalHistoryError = '';
+    }
     refreshTerminalJobs(device, controller.signal);
     const interval = setInterval(() => refreshTerminalJobs(device, controller.signal), 5000);
     return () => {
@@ -2448,13 +2463,13 @@
             <div class="term-welcome">This agent does not offer terminal access.</div>
           {:else if inspectorTab === 'screen' && !activeCapabilities.screen}
             <div class="term-welcome">This agent does not offer screen capture.</div>
-          {:else if inspectorTab === 'shell' && activeCapabilities.interactiveTerminal}
+          {:else if inspectorTab === 'shell' && isInteractiveTerminal}
             {#key selectedDevice.device_id}
-              {#await loadInteractiveTerminal()}
+              {#if InteractiveTerminalComp}
+                <InteractiveTerminalComp token={sessionToken} device={selectedDevice.device_id} />
+              {:else}
                 <div class="term-welcome">Loading terminal…</div>
-              {:then { default: InteractiveTerminal }}
-                <InteractiveTerminal token={sessionToken} device={selectedDevice.device_id} />
-              {/await}
+              {/if}
             {/key}
           {:else if inspectorTab === 'shell'}
             {#if terminalJobs.length || terminalHistoryError}

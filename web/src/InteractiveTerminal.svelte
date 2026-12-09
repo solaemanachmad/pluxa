@@ -82,14 +82,18 @@
     fit.fit();
     let lastWidth = surface.clientWidth;
     let lastHeight = surface.clientHeight;
+    let fitFrame = 0;
     const observer = new ResizeObserver(() => {
       if (!surface || disposed) return;
       const w = surface.clientWidth;
       const h = surface.clientHeight;
-      if (w > 0 && h > 0 && (w !== lastWidth || h !== lastHeight)) {
+      if (w > 0 && h > 0 && (Math.abs(w - lastWidth) > 2 || Math.abs(h - lastHeight) > 2)) {
         lastWidth = w;
         lastHeight = h;
-        fit.fit();
+        cancelAnimationFrame(fitFrame);
+        fitFrame = requestAnimationFrame(() => {
+          if (!disposed) fit.fit();
+        });
       }
     });
     observer.observe(surface);
@@ -163,6 +167,7 @@
     poll();
     return () => {
       disposed = true;
+      cancelAnimationFrame(fitFrame);
       clearTimeout(timer);
       clearTimeout(inputTimer);
       observer.disconnect();
