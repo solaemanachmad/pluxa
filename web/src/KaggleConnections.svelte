@@ -88,15 +88,22 @@
     perform(async () => {
       try {
         const tokenVal = credential.trim();
-        const data = { label, notebook: notebookReference(notebook) };
-        if (tokenVal) data.token = tokenVal;
         const updating = Boolean(editingId);
-        await request(updating ? '/' + encodeURIComponent(editingId) : '', updating ? 'PATCH' : 'POST', data);
+        const data = { label, notebook: notebookReference(notebook), verify: !updating || Boolean(tokenVal) };
+        if (tokenVal) data.token = tokenVal;
+        const res = await request(updating ? '/' + encodeURIComponent(editingId) : '', updating ? 'PATCH' : 'POST', data);
         label = '';
         notebook = '';
         adding = false;
         editingId = '';
-        return updating ? 'Connection updated.' : 'Connection saved. Verify identity to use in Compute.';
+        if (updating) {
+          return res.kaggle_username
+            ? `Updated Kaggle @${res.kaggle_username}.`
+            : 'Connection updated.';
+        }
+        return res.kaggle_username
+          ? `Connected Kaggle @${res.kaggle_username}.`
+          : 'Connection saved.';
       } finally {
         credential = '';
       }
@@ -175,7 +182,7 @@
             className="conn-row-menu"
             label={'Actions for ' + connection.label}
             items={[
-              { label: 'Verify', disabled: busy, onclick: () => verifyIdentity(connection.id) },
+              ...(!connection.checked_at ? [{ label: 'Verify', disabled: busy, onclick: () => verifyIdentity(connection.id) }] : []),
               { label: 'Edit', disabled: busy || !available, onclick: () => openForm(connection) },
               ...(connection.notebook ? [{ label: 'Test notebook', disabled: busy || !available, onclick: () => test(connection.id) }] : []),
               { label: 'Disconnect', danger: true, disabled: busy, onclick: () => disconnect(connection) },
@@ -209,15 +216,18 @@
 
 <Dialog open={adding} title={editingId ? 'Edit Kaggle account' : 'Add Kaggle account'} maxWidth="460px" closeOnBackdrop={false} onClose={() => { if (!busy) { adding = false; credential = ''; } }}>
   <form class="connection-form modal-form" onsubmit={save}>
-    <label>{editingId ? 'Connection name' : 'Connection name (optional)'} <input class="input" bind:value={label} placeholder={editingId ? 'Main / Research' : 'Auto (updates after Verify)'} maxlength="64" required={Boolean(editingId)} /></label>
+    <label>{editingId ? 'Connection name' : 'Connection name (optional)'} <input class="input" bind:value={label} placeholder={editingId ? 'Main / Research' : 'Auto from Kaggle username'} maxlength="64" required={Boolean(editingId)} /></label>
     <label>Default notebook (optional) <input class="input" bind:value={notebook} placeholder="Kaggle notebook URL or owner/slug" maxlength="512" /></label>
-    <label>API token <input class="input" type="password" bind:value={credential}
+    <label>{editingId ? 'API token (optional)' : 'API token'} <input class="input" type="password" bind:value={credential}
+                            placeholder={editingId ? 'Leave blank to keep saved token' : 'KGAT_...'}
                             maxlength="512" autocomplete="off" aria-describedby="kaggle-token-help" required={!editingId} /></label>
-    <p id="kaggle-token-help" class="conn-help">{editingId ? 'Leave blank to keep the saved token. Kaggle MCP uses KGAT API tokens.' : 'Paste a Kaggle API token (KGAT_...) to launch Compute runs.'}</p>
+    <p id="kaggle-token-help" class="conn-help">{editingId ? 'Leave blank to keep the saved token. New tokens are verified automatically.' : 'Paste a Kaggle API token (KGAT_...) — verified automatically on save.'}</p>
     <a class="conn-link" href="https://www.kaggle.com/settings/api" target="_blank" rel="noreferrer">Open Kaggle API settings</a>
     <div class="dialog-actions">
       <button type="button" class="btn btn-sm" disabled={busy} onclick={() => { adding = false; credential = ''; }}>Cancel</button>
-      <button type="submit" class="btn btn-sm btn-primary" disabled={busy}>{editingId ? 'Save changes' : 'Save connection'}</button>
+      <button type="submit" class="btn btn-sm btn-primary" disabled={busy}>
+        {busy ? (editingId && !credential.trim() ? 'Saving…' : 'Verifying…') : (editingId ? 'Save changes' : 'Verify & save')}
+      </button>
     </div>
   </form>
 </Dialog>

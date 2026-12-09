@@ -124,6 +124,8 @@ pub struct ConnectionInput {
     #[serde(default)]
     notebook: String,
     token: Option<String>,
+    #[serde(default)]
+    verify: bool,
 }
 
 fn valid_token(token: &str) -> bool {
@@ -211,6 +213,17 @@ pub async fn create(
     let Some(service) = &state.kaggle else {
         return disabled();
     };
+    let verified_username = if input.verify {
+        let Ok(creds) = KaggleCredentials::from_token(token) else {
+            return error(StatusCode::BAD_REQUEST, "Provide a valid Kaggle API token (KGAT_...).");
+        };
+        match service.0.client.verify_identity(&creds).await {
+            Ok(u) => Some(u),
+            Err(err) => return error(StatusCode::BAD_GATEWAY, &err.to_string()),
+        }
+    } else {
+        None
+    };
     let key = &service.0.key;
     let id = Uuid::new_v4().to_string();
     let Ok(sealed) = seal(key, &user, &id, token) else {
@@ -234,10 +247,10 @@ pub async fn create(
             .await
             .map(|rows| rows.into_iter().map(|r| r.get::<String, _>("label")).collect())
             .unwrap_or_default();
-        let base = notebook
-            .split('/')
-            .next()
+        let base = verified_username
+            .as_deref()
             .filter(|s| !s.is_empty())
+            .or_else(|| notebook.split('/').next().filter(|s| !s.is_empty()))
             .unwrap_or("Kaggle");
         let candidate = base.chars().take(64).collect::<String>();
         if !existing.iter().any(|l| l == &candidate) {
@@ -258,17 +271,36 @@ pub async fn create(
     } else {
         raw_label.to_string()
     };
+    let kaggle_username = verified_username.as_deref().unwrap_or("");
+    let is_verified = verified_username.is_some();
     let result = query(
-        "INSERT INTO kaggle_connections (id, user_id, label, notebook, sealed_token)
-         SELECT $1, $2, $3, $4, $5 WHERE (SELECT COUNT(*) FROM kaggle_connections WHERE user_id = $2) < 16
+        "INSERT INTO kaggle_connections (id, user_id, label, notebook, sealed_token, kaggle_username, checked_at)
+         SELECT $1, $2, $3, $4, $5, $6, CASE WHEN $7 THEN NOW() ELSE NULL END
+         WHERE (SELECT COUNT(*) FROM kaggle_connections WHERE user_id = $2) < 16
          ON CONFLICT (user_id, label) DO NOTHING",
-    ).bind(&id).bind(&user).bind(&label).bind(notebook).bind(sealed).execute(&mut *tx).await;
+    )
+    .bind(&id)
+    .bind(&user)
+    .bind(&label)
+    .bind(notebook)
+    .bind(sealed)
+    .bind(kaggle_username)
+    .bind(is_verified)
+    .execute(&mut *tx)
+    .await;
     match result {
         Ok(result) if result.rows_affected() == 0 => error(
             StatusCode::CONFLICT,
             "The name is in use or you reached the connection limit.",
         ),
-        Ok(_) if tx.commit().await.is_ok() => (StatusCode::CREATED, Json(json!({"id": id, "label": label}))),
+        Ok(_) if tx.commit().await.is_ok() => (
+            StatusCode::CREATED,
+            Json(json!({
+                "id": id,
+                "label": label,
+                "kaggle_username": verified_username,
+            })),
+        ),
         _ => database_error(),
     }
 }
@@ -287,7 +319,7 @@ pub async fn update(
     };
     let label = input.label.trim();
     let notebook = input.notebook.trim();
-    let token = input.token.as_deref().map(str::trim);
+    let token = input.token.as_deref().map(str::trim).filter(|s| !s.is_empty());
     if !valid_label(label)
         || (!notebook.is_empty() && !valid_notebook(notebook))
         || token.is_some_and(|token| !valid_token(token))
@@ -300,6 +332,21 @@ pub async fn update(
     let Some(service) = &state.kaggle else {
         return disabled();
     };
+    let verified_username = if input.verify {
+        if let Some(tok) = token {
+            let Ok(creds) = KaggleCredentials::from_token(tok) else {
+                return error(StatusCode::BAD_REQUEST, "Provide a valid Kaggle API token (KGAT_...).");
+            };
+            match service.0.client.verify_identity(&creds).await {
+                Ok(u) => Some(u),
+                Err(err) => return error(StatusCode::BAD_GATEWAY, &err.to_string()),
+            }
+        } else {
+            None
+        }
+    } else {
+        None
+    };
     let key = &service.0.key;
     let sealed = match token.map(|token| seal(key, &user, &id, token)).transpose() {
         Ok(sealed) => sealed,
@@ -308,8 +355,16 @@ pub async fn update(
     match query(
         "UPDATE kaggle_connections
          SET label = $3, notebook = $4, sealed_token = COALESCE($5, sealed_token),
-             checked_at = CASE WHEN notebook <> $4 OR $5 IS NOT NULL THEN NULL ELSE checked_at END,
-             kaggle_username = CASE WHEN $5 IS NOT NULL THEN '' ELSE kaggle_username END,
+             checked_at = CASE
+                 WHEN $6::text IS NOT NULL THEN NOW()
+                 WHEN notebook <> $4 OR $5 IS NOT NULL THEN NULL
+                 ELSE checked_at
+             END,
+             kaggle_username = CASE
+                 WHEN $6::text IS NOT NULL THEN $6
+                 WHEN $5 IS NOT NULL THEN ''
+                 ELSE kaggle_username
+             END,
              updated_at = NOW()
          WHERE id = $1 AND user_id = $2",
     )
@@ -318,10 +373,14 @@ pub async fn update(
     .bind(label)
     .bind(notebook)
     .bind(sealed)
+    .bind(&verified_username)
     .execute(state.db.pool())
     .await
     {
-        Ok(result) if result.rows_affected() == 1 => (StatusCode::OK, Json(json!({"ok": true}))),
+        Ok(result) if result.rows_affected() == 1 => (
+            StatusCode::OK,
+            Json(json!({"ok": true, "kaggle_username": verified_username})),
+        ),
         Ok(_) => error(StatusCode::NOT_FOUND, "Connection not found."),
         Err(sqlx_core::error::Error::Database(err)) if err.is_unique_violation() => error(
             StatusCode::CONFLICT,
