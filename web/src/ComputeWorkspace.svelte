@@ -3,12 +3,10 @@
   import { notify } from './notifications.js';
   import {
     BookOpen,
-    Code2,
     Copy,
     Cpu,
     Database,
     ExternalLink,
-    FileText,
     GitBranch,
     Layers,
     Play,
@@ -16,7 +14,6 @@
     RefreshCw,
     Settings,
     Trash2,
-    X,
   } from '@lucide/svelte';
   import Dialog from './Dialog.svelte';
   import PageCard from './ui/PageCard.svelte';
@@ -53,13 +50,19 @@
   let nextKey = 2;
   let submitBusy = $state(false);
 
-  // Notebook Discovery & Quick Editor
+  // Notebook Discovery
   let browseConnId = $state('');
   let notebooks = $state([]);
   let nbLoading = $state(false);
   let nbPage = $state(1);
   let nbSearch = $state('');
   let nbGroup = $state('mine'); // 'mine' | 'shared'
+
+  // Full-Page Notebook Workspace (lazy-loaded with CodeMirror 6)
+  let activeNotebook = $state(null); // { key, mode: 'create' | 'edit', reference, initialTab, initialDataset }
+  let notebookKeySeq = 1;
+  let NotebookWorkspaceComponent = $state(null);
+  let nbEditorLoading = $state(false);
 
   // Dataset Discovery & Inspector
   let datasets = $state([]);
@@ -71,28 +74,6 @@
   let dsModalOpen = $state(false);
   let dsDetailLoading = $state(false);
   let dsDetail = $state(null);
-
-  // Notebook Modal (Create / Open & Edit)
-  let nbModalOpen = $state(false);
-  let nbModalMode = $state('edit'); // 'create' | 'edit'
-  let nbModalTab = $state('editor'); // 'editor' | 'status'
-  let nbEditorView = $state('cells'); // 'cells' | 'raw'
-  let nbDetailLoading = $state(false);
-  let nbSaveBusy = $state(false);
-  let nbRef = $state('');
-  let nbTitle = $state('');
-  let nbStatus = $state('');
-  let nbFailure = $state('');
-  let nbUrl = $state('');
-  let nbFiles = $state([]);
-  let nbAccel = $state('gpu');
-  let nbInternet = $state(true);
-  let nbDatasets = $state([]);
-  let nbDatasetDraft = $state('');
-  let nbRawSource = $state('');
-  let nbCells = $state([]);
-  let nbBaseJson = $state(null);
-  let nextCellId = 1;
 
   const browseConn = $derived(kaggleConns.find((c) => c.id === browseConnId) || null);
   const searchLooksLikeRef = $derived(
@@ -296,226 +277,52 @@
     }
   }
 
-  function addDraftDataset(rawRef = nbDatasetDraft) {
-    const clean = normalizeDatasetRef(rawRef);
-    if (!clean || !/^[a-z0-9_-]+\/[a-z0-9_-]+$/i.test(clean)) {
-      notify('Use owner/dataset-slug format to attach a dataset.', 'error');
-      return;
-    }
-    if (!nbDatasets.includes(clean)) {
-      nbDatasets = [...nbDatasets, clean];
-    }
-    nbDatasetDraft = '';
-  }
-
-  function removeDraftDataset(ref) {
-    nbDatasets = nbDatasets.filter((d) => d !== ref);
-  }
-
-  function parseNotebookSource(source) {
-    const raw = (source || '').trim();
-    if (!raw) {
-      return {
-        base: null,
-        cells: [{ id: nextCellId++, type: 'code', source: '' }],
-        parsed: true,
-      };
-    }
+  async function ensureNotebookWorkspace() {
+    if (NotebookWorkspaceComponent) return true;
+    nbEditorLoading = true;
     try {
-      const parsed = JSON.parse(raw);
-      if (parsed && Array.isArray(parsed.cells)) {
-        const cells = parsed.cells.map((c) => ({
-          id: nextCellId++,
-          type: c.cell_type === 'markdown' ? 'markdown' : 'code',
-          source: Array.isArray(c.source) ? c.source.join('') : String(c.source || ''),
-        }));
-        return {
-          base: parsed,
-          cells: cells.length > 0 ? cells : [{ id: nextCellId++, type: 'code', source: '' }],
-          parsed: true,
-        };
-      }
-    } catch {
-      // Plain Python script or non-JSON source
+      const mod = await import('./NotebookWorkspace.svelte');
+      NotebookWorkspaceComponent = mod.default;
+      return true;
+    } catch (e) {
+      notify(e?.message || 'Could not load notebook editor.', 'error');
+      return false;
+    } finally {
+      nbEditorLoading = false;
     }
-    return {
-      base: null,
-      cells: [{ id: nextCellId++, type: 'code', source: raw }],
-      parsed: false,
-    };
   }
 
-  function serializeNotebookCells(cells, baseJson) {
-    const toLines = (text) => {
-      if (!text) return [];
-      const parts = text.split('\n');
-      return parts.map((line, idx) => (idx < parts.length - 1 ? line + '\n' : line));
-    };
-    const nb = baseJson
-      ? { ...baseJson }
-      : {
-          nbformat: 4,
-          nbformat_minor: 4,
-          metadata: {
-            kernelspec: { display_name: 'Python 3', language: 'python', name: 'python3' },
-            language_info: { name: 'python' },
-          },
-        };
-    nb.cells = cells.map((cell) =>
-      cell.type === 'markdown'
-        ? { cell_type: 'markdown', metadata: {}, source: toLines(cell.source) }
-        : {
-            cell_type: 'code',
-            execution_count: null,
-            metadata: {},
-            outputs: [],
-            source: toLines(cell.source),
-          }
-    );
-    return JSON.stringify(nb, null, 2);
-  }
-
-  function switchNbEditorView(next) {
-    if (next === nbEditorView) return;
-    if (next === 'raw') {
-      nbRawSource = serializeNotebookCells(nbCells, nbBaseJson);
-    } else {
-      const parsed = parseNotebookSource(nbRawSource);
-      nbBaseJson = parsed.base;
-      nbCells = parsed.cells;
-    }
-    nbEditorView = next;
-  }
-
-  function addCell(type = 'code') {
-    nbCells = [...nbCells, { id: nextCellId++, type, source: '' }];
-  }
-
-  function removeCell(id) {
-    if (nbCells.length <= 1) return;
-    nbCells = nbCells.filter((c) => c.id !== id);
-  }
-
-  function openNewNotebook(initialDatasetRef = '') {
+  async function openNewNotebook(initialDatasetRef = '') {
     if (!browseConnId) return;
     const cleanDs = normalizeDatasetRef(initialDatasetRef);
-    const dsSlug = cleanDs ? cleanDs.split('/')[1] : '';
-    nbModalMode = 'create';
-    nbModalTab = 'editor';
-    nbEditorView = 'cells';
-    nbDetailLoading = false;
-    nbRef = '';
-    nbTitle = '';
-    nbStatus = '';
-    nbFailure = '';
-    nbUrl = '';
-    nbFiles = [];
-    nbAccel = 'gpu';
-    nbInternet = true;
-    nbDatasets = cleanDs ? [cleanDs] : [];
-    nbDatasetDraft = '';
-    nbBaseJson = null;
-    nbCells = [
-      {
-        id: nextCellId++,
-        type: 'code',
-        source: cleanDs
-          ? `import os, torch\nprint("CUDA:", torch.cuda.is_available())\nprint("Dataset files:", os.listdir("/kaggle/input/${dsSlug}"))\n`
-          : 'import torch\nprint("CUDA:", torch.cuda.is_available())\n',
-      },
-    ];
-    nbRawSource = serializeNotebookCells(nbCells, null);
     dsModalOpen = false;
-    nbModalOpen = true;
+    subTab = 'notebooks';
+    activeNotebook = {
+      key: notebookKeySeq++,
+      mode: 'create',
+      reference: '',
+      initialTab: 'notebook',
+      initialDataset: cleanDs,
+    };
+    await ensureNotebookWorkspace();
   }
 
-  async function openNotebook(reference, initialTab = 'editor') {
+  async function openNotebook(reference, initialTab = 'notebook') {
     const cleanRef = normalizeRef(reference);
     if (!browseConnId || !cleanRef) return;
-    nbModalMode = 'edit';
-    nbModalTab = initialTab;
-    nbDetailLoading = true;
-    nbRef = cleanRef;
-    nbTitle = cleanRef.split('/')[1] || cleanRef;
-    nbStatus = '';
-    nbFailure = '';
-    nbUrl = `https://www.kaggle.com/code/${cleanRef}`;
-    nbFiles = [];
-    nbDatasets = [];
-    nbDatasetDraft = '';
-    nbModalOpen = true;
-    try {
-      const params = new URLSearchParams({ notebook: cleanRef });
-      const res = await fetch(
-        `/api/kaggle/connections/${encodeURIComponent(browseConnId)}/notebooks/detail?${params}`,
-        { headers: { Authorization: 'Bearer ' + token } }
-      );
-      const data = await res.json();
-      if (!res.ok || !data.ok) throw new Error(data.error || 'Could not load notebook details.');
-      const nb = data.notebook || {};
-      nbTitle = nb.title || nbTitle;
-      nbStatus = nb.status || 'unknown';
-      nbFailure = nb.failure_message || '';
-      nbUrl = nb.url || nbUrl;
-      nbFiles = nb.files || [];
-      nbAccel = nb.accelerator || 'gpu';
-      nbInternet = nb.enable_internet !== false;
-      nbDatasets = Array.isArray(nb.dataset_data_sources) ? nb.dataset_data_sources : [];
-      nbRawSource = nb.source || '';
-      const parsed = parseNotebookSource(nbRawSource);
-      nbBaseJson = parsed.base;
-      nbCells = parsed.cells;
-      nbEditorView = parsed.parsed ? 'cells' : 'raw';
-    } catch (e) {
-      notify(e.message, 'error');
-    } finally {
-      nbDetailLoading = false;
-    }
+    subTab = 'notebooks';
+    activeNotebook = {
+      key: notebookKeySeq++,
+      mode: 'edit',
+      reference: cleanRef,
+      initialTab: initialTab === 'status' ? 'outputs' : 'notebook',
+      initialDataset: '',
+    };
+    await ensureNotebookWorkspace();
   }
 
-  async function saveNotebookDirect(e) {
-    e.preventDefault();
-    if (nbSaveBusy || !browseConnId) return;
-    const source =
-      nbEditorView === 'cells'
-        ? serializeNotebookCells(nbCells, nbBaseJson)
-        : nbRawSource;
-    if (!source.trim()) {
-      notify('Add at least one cell or line of code before saving.', 'error');
-      return;
-    }
-    nbSaveBusy = true;
-    try {
-      const res = await fetch(
-        `/api/kaggle/connections/${encodeURIComponent(browseConnId)}/notebooks/save`,
-        {
-          method: 'POST',
-          headers: { Authorization: 'Bearer ' + token, 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            action: nbModalMode === 'create' ? 'create' : 'push',
-            target: normalizeRef(nbRef),
-            title: nbTitle.trim(),
-            source,
-            accelerator: nbAccel,
-            enable_internet: nbInternet,
-            dataset_data_sources: nbDatasets,
-          }),
-        }
-      );
-      const data = await res.json();
-      if (!res.ok || !data.ok) throw new Error(data.error || 'Could not save Kaggle notebook.');
-      notify(
-        data.version
-          ? `Saved & queued ${data.reference} (${data.version}).`
-          : `Saved & queued ${data.reference}.`
-      );
-      nbModalOpen = false;
-      await fetchNotebooks(browseConnId, 1);
-    } catch (err) {
-      notify(err.message, 'error');
-    } finally {
-      nbSaveBusy = false;
-    }
+  function closeNotebookWorkspace() {
+    activeNotebook = null;
   }
 
   function addParallelTarget() {
@@ -593,6 +400,46 @@
   onMount(loadAll);
 </script>
 
+{#if activeNotebook}
+  {#if NotebookWorkspaceComponent}
+    {#key activeNotebook.key}
+      <NotebookWorkspaceComponent
+        {token}
+        connId={browseConnId}
+        conn={browseConn}
+        mode={activeNotebook.mode}
+        reference={activeNotebook.reference}
+        initialTab={activeNotebook.initialTab}
+        initialDataset={activeNotebook.initialDataset}
+        knownDatasets={datasets}
+        onBack={closeNotebookWorkspace}
+        onSaved={(savedRef) => {
+          fetchNotebooks(browseConnId, 1);
+          if (activeNotebook && activeNotebook.mode === 'create' && savedRef) {
+            activeNotebook = {
+              ...activeNotebook,
+              mode: 'edit',
+              reference: savedRef,
+            };
+          }
+        }}
+        onUseInRun={(ref) => {
+          closeNotebookWorkspace();
+          useNotebookInRun(ref);
+        }}
+      />
+    {/key}
+  {:else}
+    <PageCard label="Notebook workspace" className="compute-shell" headerClass="compute-bar">
+      {#snippet header()}
+        <span style="font-size:13.5px;font-weight:600">Loading notebook editor…</span>
+      {/snippet}
+      <div class="card-body">
+        <p class="compute-muted">{nbEditorLoading ? 'Loading CodeMirror editor…' : 'Preparing workspace…'}</p>
+      </div>
+    </PageCard>
+  {/if}
+{:else}
 <PageCard label="Compute workspace" className="compute-shell" headerClass="compute-bar">
   {#snippet header()}
     <div class="compute-provider-picker">
@@ -1068,264 +915,7 @@
     </div>
   {/if}
 </PageCard>
-
-<Dialog
-  open={nbModalOpen}
-  title={nbModalMode === 'create' ? 'New Kaggle notebook' : (nbTitle || nbRef || 'Kaggle notebook')}
-  maxWidth="740px"
-  closeOnBackdrop={false}
-  onClose={() => { if (!nbSaveBusy) nbModalOpen = false; }}
->
-  {#if nbDetailLoading}
-    <p class="compute-muted" style="padding:12px 0">Loading notebook from Kaggle…</p>
-  {:else}
-    <form class="nb-modal-form modal-form" onsubmit={saveNotebookDirect}>
-      {#if nbModalMode === 'edit'}
-        <div class="nb-modal-top">
-          <div class="nb-modal-meta">
-            <span class="mono nb-ref-pill">{nbRef}</span>
-            {#if nbStatus}
-              <span class="badge">{nbStatus}</span>
-            {/if}
-            {#if nbUrl}
-              <a class="nb-ext-link" href={nbUrl} target="_blank" rel="noreferrer">
-                Kaggle <ExternalLink size={12} aria-hidden="true" />
-              </a>
-            {/if}
-          </div>
-          <SegmentedTabs
-            ariaLabel="Notebook view"
-            maxWidth="240px"
-            value={nbModalTab}
-            onChange={(next) => (nbModalTab = next)}
-            items={[
-              { id: 'editor', label: 'Editor' },
-              { id: 'status', label: `Outputs${nbFiles.length ? ` (${nbFiles.length})` : ''}` },
-            ]}
-          />
-        </div>
-      {/if}
-
-      {#if nbModalTab === 'status' && nbModalMode === 'edit'}
-        <div class="nb-status-panel">
-          <div class="nb-status-row">
-            <span>Last session status</span>
-            <strong class="badge">{nbStatus || 'unknown'}</strong>
-          </div>
-          {#if nbFailure}
-            <pre class="nb-failure-box">{nbFailure}</pre>
-          {/if}
-          <div class="nb-files-head">
-            <span>Output files ({nbFiles.length})</span>
-            <IconButton
-              label="Refresh status"
-              disabled={nbDetailLoading}
-              onclick={() => openNotebook(nbRef, 'status')}
-            >
-              <RefreshCw size={14} aria-hidden="true" />
-            </IconButton>
-          </div>
-          {#if nbFiles.length === 0}
-            <p class="compute-muted">No output files recorded for this notebook session.</p>
-          {:else}
-            <ul class="nb-files-list">
-              {#each nbFiles as file (file.fileName)}
-                <li class="mono">{file.fileName}</li>
-              {/each}
-            </ul>
-          {/if}
-          <div class="dialog-actions">
-            <button type="button" class="btn btn-sm" onclick={() => useNotebookInRun(nbRef)}>
-              Use in Run
-            </button>
-            <button type="button" class="btn btn-sm" onclick={() => (nbModalOpen = false)}>
-              Close
-            </button>
-          </div>
-        </div>
-      {:else}
-        <div class="field-grid-2">
-          {#if nbModalMode === 'create'}
-            <label class="field">
-              <span class="field-label">
-                Slug {browseConn?.kaggle_username ? `(@${browseConn.kaggle_username}/…)` : '(owner/slug)'}
-              </span>
-              <input
-                class="input mono"
-                type="text"
-                bind:value={nbRef}
-                placeholder={browseConn?.kaggle_username ? 'my-experiment' : 'owner/my-experiment'}
-                required
-              />
-            </label>
-          {/if}
-          <label class="field" style={nbModalMode === 'edit' ? 'grid-column: 1 / -1' : ''}>
-            <span class="field-label">Title</span>
-            <input
-              class="input"
-              type="text"
-              bind:value={nbTitle}
-              placeholder="Experiment title"
-              maxlength="120"
-            />
-          </label>
-        </div>
-
-        <div class="nb-editor-toolbar">
-          <SegmentedTabs
-            ariaLabel="Editor format"
-            maxWidth="180px"
-            value={nbEditorView}
-            onChange={switchNbEditorView}
-            items={[
-              { id: 'cells', label: 'Cells', icon: Code2 },
-              { id: 'raw', label: 'Raw', icon: FileText },
-            ]}
-          />
-          {#if nbEditorView === 'cells'}
-            <div class="nb-cell-add-group">
-              <button type="button" class="btn btn-sm" onclick={() => addCell('code')}>+ Code</button>
-              <button type="button" class="btn btn-sm" onclick={() => addCell('markdown')}>+ Text</button>
-            </div>
-          {/if}
-        </div>
-
-        {#if nbEditorView === 'cells'}
-          <div class="nb-cells-list">
-            {#each nbCells as cell, idx (cell.id)}
-              <div class="nb-cell-card">
-                <div class="nb-cell-head">
-                  <span class="badge mono">{cell.type === 'markdown' ? 'MD' : `In [${idx + 1}]`}</span>
-                  <div class="nb-cell-controls">
-                    <button
-                      type="button"
-                      class="btn btn-sm"
-                      onclick={() => (cell.type = cell.type === 'code' ? 'markdown' : 'code')}
-                    >
-                      {cell.type === 'code' ? 'Code' : 'Markdown'}
-                    </button>
-                    {#if nbCells.length > 1}
-                      <button
-                        type="button"
-                        class="icon-btn danger"
-                        aria-label="Delete cell"
-                        title="Delete cell"
-                        onclick={() => removeCell(cell.id)}
-                      >
-                        <Trash2 size={13} aria-hidden="true" />
-                      </button>
-                    {/if}
-                  </div>
-                </div>
-                <textarea
-                  class="nb-cell-input mono"
-                  bind:value={cell.source}
-                  rows={Math.min(12, Math.max(3, (cell.source.match(/\n/g)?.length ?? 0) + 2))}
-                  placeholder={cell.type === 'markdown' ? '# Notes…' : '# Python code…'}
-                  spellcheck="false"
-                ></textarea>
-              </div>
-            {/each}
-          </div>
-        {:else}
-          <textarea
-            class="nb-raw-input mono"
-            bind:value={nbRawSource}
-            rows="14"
-            placeholder="Paste .ipynb JSON or plain Python code…"
-            spellcheck="false"
-          ></textarea>
-        {/if}
-
-        <div class="nb-datasets-box">
-          <span class="field-label">Attached datasets ({nbDatasets.length})</span>
-          {#if nbDatasets.length > 0}
-            <div class="nb-dataset-chips">
-              {#each nbDatasets as dsRef (dsRef)}
-                <span class="nb-ds-chip mono">
-                  {dsRef}
-                  <button
-                    type="button"
-                    class="nb-ds-remove"
-                    aria-label={`Detach ${dsRef}`}
-                    onclick={() => removeDraftDataset(dsRef)}
-                  >
-                    <X size={12} aria-hidden="true" />
-                  </button>
-                </span>
-              {/each}
-            </div>
-          {/if}
-          <div class="nb-ds-add-row">
-            <input
-              class="input mono"
-              type="text"
-              list="kaggle-known-datasets"
-              bind:value={nbDatasetDraft}
-              placeholder="Attach dataset (owner/slug)"
-              onkeydown={(e) => {
-                if (e.key === 'Enter') {
-                  e.preventDefault();
-                  addDraftDataset();
-                }
-              }}
-            />
-            <datalist id="kaggle-known-datasets">
-              {#each datasets as ds (ds.reference)}
-                <option value={ds.reference}>{ds.title}</option>
-              {/each}
-            </datalist>
-            <button
-              type="button"
-              class="btn btn-sm"
-              disabled={!nbDatasetDraft.trim()}
-              onclick={() => addDraftDataset()}
-            >
-              Attach
-            </button>
-          </div>
-        </div>
-
-        <div class="nb-runtime-row">
-          <label class="field nb-accel-field">
-            <span class="field-label">Accelerator</span>
-            <select class="select" bind:value={nbAccel}>
-              <option value="cpu">CPU</option>
-              <option value="gpu">GPU</option>
-              <option value="tpu">TPU</option>
-            </select>
-          </label>
-          <label class="nb-internet-toggle">
-            <input type="checkbox" bind:checked={nbInternet} />
-            <span>Internet access (pip install / HuggingFace)</span>
-          </label>
-        </div>
-
-        <div class="dialog-actions">
-          {#if nbModalMode === 'edit'}
-            <button
-              type="button"
-              class="btn btn-sm"
-              style="margin-right:auto"
-              onclick={() => {
-                nbModalOpen = false;
-                useNotebookInRun(nbRef);
-              }}
-            >
-              Use in Run
-            </button>
-          {/if}
-          <button type="button" class="btn btn-sm" disabled={nbSaveBusy} onclick={() => (nbModalOpen = false)}>
-            Cancel
-          </button>
-          <button type="submit" class="btn btn-sm btn-primary" disabled={nbSaveBusy}>
-            {nbSaveBusy ? 'Saving…' : nbModalMode === 'create' ? 'Create & Run' : 'Save & Run'}
-          </button>
-        </div>
-      {/if}
-    </form>
-  {/if}
-</Dialog>
+{/if}
 
 <Dialog
   open={dsModalOpen}
@@ -1605,19 +1195,6 @@
     font-size: 12.5px;
     color: var(--text-secondary);
   }
-  .nb-modal-form {
-    display: grid;
-    gap: 12px;
-  }
-  .nb-modal-top {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 10px;
-    flex-wrap: wrap;
-    padding-bottom: 10px;
-    border-bottom: 1px solid var(--border);
-  }
   .nb-modal-meta {
     display: flex;
     align-items: center;
@@ -1638,103 +1215,12 @@
     text-decoration: none;
   }
   .nb-ext-link:hover { text-decoration: underline; }
-  .nb-editor-toolbar {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 8px;
-    flex-wrap: wrap;
-  }
-  .nb-cell-add-group {
-    display: inline-flex;
-    align-items: center;
-    gap: 6px;
-  }
-  .nb-cells-list {
-    display: grid;
-    gap: 10px;
-    max-height: 46vh;
-    overflow-y: auto;
-    padding-right: 2px;
-  }
-  .nb-cell-card {
-    border: 1px solid var(--border);
-    border-radius: 8px;
-    overflow: hidden;
-    background: var(--bg-subtle, transparent);
-  }
-  .nb-cell-head {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 8px;
-    padding: 6px 8px;
-    border-bottom: 1px solid var(--border);
-  }
-  .nb-cell-controls {
-    display: inline-flex;
-    align-items: center;
-    gap: 6px;
-  }
-  .nb-cell-input, .nb-raw-input {
-    width: 100%;
-    box-sizing: border-box;
-    padding: 10px;
-    border: 0;
-    background: var(--bg-card, transparent);
-    color: inherit;
-    font-size: 12.5px;
-    line-height: 1.48;
-    resize: vertical;
-  }
-  .nb-raw-input {
-    border: 1px solid var(--border);
-    border-radius: 8px;
-    max-height: 48vh;
-  }
-  .nb-cell-input:focus, .nb-raw-input:focus {
-    outline: none;
-  }
-  .nb-runtime-row {
-    display: flex;
-    align-items: flex-end;
-    justify-content: space-between;
-    gap: 12px;
-    flex-wrap: wrap;
-    padding-top: 4px;
-  }
-  .nb-accel-field {
-    min-width: 130px;
-    margin: 0;
-  }
-  .nb-internet-toggle {
-    display: inline-flex;
-    align-items: center;
-    gap: 8px;
-    font-size: 13px;
-    color: var(--text-secondary);
-    height: var(--control-h, 36px);
-    cursor: pointer;
-  }
-  .nb-status-panel {
-    display: grid;
-    gap: 12px;
-  }
-  .nb-status-row, .nb-files-head {
+  .nb-files-head {
     display: flex;
     align-items: center;
     justify-content: space-between;
     gap: 8px;
     font-size: 13px;
-  }
-  .nb-failure-box {
-    margin: 0;
-    padding: 10px;
-    border-radius: 8px;
-    border: 1px solid var(--danger, #ef4444);
-    font-size: 12px;
-    white-space: pre-wrap;
-    word-break: break-word;
   }
   .nb-files-list {
     margin: 0;
@@ -1769,46 +1255,6 @@
     white-space: nowrap;
     flex-shrink: 0;
   }
-  .nb-datasets-box {
-    display: grid;
-    gap: 8px;
-    padding: 10px 12px;
-    border: 1px solid var(--border);
-    border-radius: 8px;
-    background: var(--bg-subtle, transparent);
-  }
-  .nb-dataset-chips {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 6px;
-  }
-  .nb-ds-chip {
-    display: inline-flex;
-    align-items: center;
-    gap: 6px;
-    padding: 4px 8px;
-    border: 1px solid var(--border);
-    border-radius: 999px;
-    font-size: 11.5px;
-    background: var(--bg-card, transparent);
-  }
-  .nb-ds-remove {
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    padding: 0;
-    border: 0;
-    background: none;
-    color: var(--text-muted);
-    cursor: pointer;
-  }
-  .nb-ds-remove:hover { color: var(--danger, #ef4444); }
-  .nb-ds-add-row {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-  }
-  .nb-ds-add-row .input { flex: 1; min-width: 0; }
   .ds-detail {
     display: grid;
     gap: 12px;
