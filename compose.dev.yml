@@ -1,0 +1,34 @@
+name: pluxa-dev
+services:
+  db:
+    image: postgres:15-bookworm
+    environment:
+      POSTGRES_DB: pluxa_dev
+      POSTGRES_USER: pluxa_dev
+      POSTGRES_PASSWORD: ${DEV_DB_PASSWORD:?Set a dedicated development database password}
+    volumes:
+      - dev-db:/var/lib/postgresql/data
+    healthcheck:
+      test: [CMD-SHELL, 'pg_isready -U pluxa_dev -d pluxa_dev']
+      interval: 5s
+      timeout: 3s
+      retries: 12
+  hub:
+    build: .
+    user: "65534:65534"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    environment:
+      PLUXA_BIND: 0.0.0.0:8080
+      PLUXA_PUBLIC_URL: https://dev.pluxa.tech
+      PLUXA_TOKEN: ${DEV_HUB_TOKEN:?Set a dedicated development token}
+      DATABASE_URL: postgresql://pluxa_dev:${DEV_DB_PASSWORD:?Set a dedicated development database password}@db:5432/pluxa_dev
+      PLUXA_SIGNUP: 'false'
+    ports:
+      - '127.0.0.1:18080:8080'
+    depends_on:
+      db:
+        condition: service_healthy
+volumes:
+  dev-db:

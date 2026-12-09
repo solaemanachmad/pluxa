@@ -7,7 +7,7 @@ use std::str::FromStr;
 pub enum AccessMode {
     /// Only read files, list directories, and inspect running processes.
     Readonly,
-    /// Read/write files and run commands strictly inside the configured workspace root.
+    /// Read/write files within the workspace. Shell execution is disabled.
     Workspace,
     /// Full filesystem and shell access under the current user account.
     Full,
@@ -19,7 +19,17 @@ impl AccessMode {
     }
 
     pub fn allows_shell(&self) -> bool {
-        matches!(self, AccessMode::Workspace | AccessMode::Full)
+        matches!(self, AccessMode::Full)
+    }
+
+    pub fn allows_tool(&self, tool: &str) -> bool {
+        match tool {
+            "run" | "shell_exec" | "pty_session" => self.allows_shell(),
+            "write" | "fs_write" | "rename" | "mkdir" | "delete" => self.allows_write(),
+            "screen" | "click" | "type" | "scroll" | "open" | "clip" | "desktop_windows"
+            | "desktop_focus" => *self == Self::Full,
+            _ => true,
+        }
     }
 
     pub fn as_str(&self) -> &'static str {
@@ -43,5 +53,25 @@ impl FromStr for AccessMode {
                 "Invalid mode '{other}'. Expected: readonly, workspace, or full"
             )),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn readonly_denies_mutation_and_shell() {
+        assert!(!AccessMode::Readonly.allows_write());
+        assert!(!AccessMode::Readonly.allows_shell());
+        assert!(!AccessMode::Readonly.allows_tool("mkdir"));
+        assert!(!AccessMode::Readonly.allows_tool("delete"));
+        assert!(!AccessMode::Readonly.allows_tool("rename"));
+        assert!(AccessMode::Workspace.allows_tool("mkdir"));
+        assert!(AccessMode::Workspace.allows_tool("delete"));
+    }
+    #[test]
+    fn full_mode_preserves_owner_capabilities() {
+        assert!(AccessMode::Full.allows_write());
+        assert!(AccessMode::Full.allows_shell());
     }
 }

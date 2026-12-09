@@ -10,7 +10,11 @@ export default defineConfig({
     rollupOptions: {
       output: {
         entryFileNames: 'app.js',
-        chunkFileNames: 'app.js',
+        chunkFileNames: 'chunks/[name]-[hash].js',
+        manualChunks(id) {
+          if (id.includes('node_modules/@xterm/')) return 'xterm';
+          if (id.includes('node_modules/svelte/')) return 'svelte';
+        },
         assetFileNames: (assetInfo) => {
           if (assetInfo.name && assetInfo.name.endsWith('.css')) {
             return 'style.css';

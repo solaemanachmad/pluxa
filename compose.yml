@@ -50,7 +50,11 @@ services:
     environment:
       - PLUXA_BIND=0.0.0.0:8080
       - PLUXA_TOKEN=${PLUXA_TOKEN:-replace-with-your-secret-token}
+      - PLUXA_KAGGLE_STORAGE_KEY=${PLUXA_KAGGLE_STORAGE_KEY:-}
       - PLUXA_SIGNUP=${PLUXA_SIGNUP:-false}
+      - PLUXA_SIGNUP_REQUIRE_EMAIL=${PLUXA_SIGNUP_REQUIRE_EMAIL:-false}
+      - PLUXA_SUPER_ADMIN_EMAIL=${PLUXA_SUPER_ADMIN_EMAIL:-}
+      - PLUXA_TRUSTED_PROXY=${PLUXA_TRUSTED_PROXY:-}
       - PLUXA_PUBLIC_URL=${PLUXA_PUBLIC_URL:-https://pluxa.tech}
       - NINE_ROUTER_URL=${NINE_ROUTER_URL:-https://router.pluxa.tech/v1}
       - RESEARCH_URL=${RESEARCH_URL:-https://research.pluxa.tech}
@@ -62,8 +66,9 @@ services:
     networks:
       - pluxa-net
 
-  # 4. Pluxa Router (Unified Multi-Provider LLM Proxy & Auto-Fallback Gateway)
+  # 4. Optional Pluxa Router (enable with: docker compose --profile router up -d)
   router:
+    profiles: ["router"]
     image: pluxa-router:latest
     container_name: pluxa-router
     restart: unless-stopped

@@ -1,194 +1,196 @@
 <script>
+  import { ArrowUpRight, CircleCheck, FileCheck2, ListChecks, Monitor, ShieldCheck } from '@lucide/svelte';
   import PluxaLogo from './PluxaLogo.svelte';
+  import ThemeToggle from './ThemeToggle.svelte';
+  import AccountMenu from './AccountMenu.svelte';
 
-  let {
-    theme,
-    toggleTheme,
-    authenticated,
-    openSignup,
-    hubOnline,
-    mcpEndpoint,
-    navigate
-  } = $props();
+  let { theme, toggleTheme, authenticated, openSignup, hubOnline, currentUser, onSignOut, navigate } = $props();
 
-  let selectedOs = $state('windows');
-  let activeNode = $state('relay'); // 'client' | 'relay' | 'edge'
-  let copied = $state(false);
-
-  let baseUrl = $derived(mcpEndpoint.replace(/\/mcp$/, ''));
-  let wsUrl = $derived(baseUrl.replace(/^http/, 'ws') + '/ws/agent');
-
-  let platformCommand = $derived.by(() => {
-    if (selectedOs === 'windows') return `irm ${baseUrl}/win | iex`;
-    if (selectedOs === 'linux' || selectedOs === 'macos') return `curl -fsSL ${baseUrl}/sh | sh`;
-    return `docker run -d --name pluxa-node -v $(pwd):/workspace pluxa-runtime agent --hub ${wsUrl} --name docker-node`;
-  });
-
-  const nodeDetails = {
-    client: 'Connect from any MCP-compatible AI client using standard OAuth 2.0 + PKCE or personal Bearer tokens.',
-    relay: 'Pluxa isolates every user workspace, authenticates requests, logs tool calls, and multiplexes encrypted tunnels.',
-    edge: 'Single-binary agents connect outbound through campus or corporate firewalls with zero open inbound ports.'
-  };
-
-  async function copyCmd() {
-    try {
-      await navigator.clipboard.writeText(platformCommand);
-      copied = true;
-      setTimeout(() => (copied = false), 1500);
-    } catch {}
-  }
+  const steps = [
+    { icon: Monitor, title: 'Connect a machine', description: 'Pair a Windows, macOS, or Linux agent.' },
+    { icon: ShieldCheck, title: 'Work in scope', description: 'Use files, terminal, and screen with device-specific permissions.' },
+    { icon: FileCheck2, title: 'Collect results', description: 'Track jobs and retrieve artifacts from the same workspace.' },
+  ];
 </script>
 
-<div class="home-page">
-  <header class="home-header">
-    <div class="home-header-inner">
-      <button class="brand" onclick={() => navigate('/')}>
-        <PluxaLogo size={22} />
-        <span>pluxa</span>
-      </button>
-
-      <nav class="home-nav">
-        <a href="#quickstart">Quick Start</a>
-        <a href="#architecture">Architecture</a>
-        <a href="#security">Security</a>
-      </nav>
-
-      <div style="display:flex;align-items:center;gap:8px">
-        <button class="icon-btn" onclick={toggleTheme} title="Toggle Theme" aria-label="Toggle Theme">
-          {#if theme === 'dark'}
-            <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M4.93 4.93l1.41 1.41m11.32 11.32l1.41 1.41M2 12h2m16 0h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>
-          {:else}
-            <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>
-          {/if}
-        </button>
-
+<div class="landing">
+  <header class="landing-header">
+    <div class="landing-width landing-bar">
+      <a
+        href={authenticated ? '/console' : '/'}
+        class="landing-brand"
+        aria-label={authenticated ? 'Pluxa Console' : 'Pluxa home'}
+        onclick={(event) => {
+          if (!authenticated || event.metaKey || event.ctrlKey || event.altKey || event.shiftKey) return;
+          event.preventDefault();
+          navigate('/console');
+        }}
+      ><PluxaLogo size={25} /> Pluxa</a>
+      <div class="landing-actions">
+        <ThemeToggle {theme} onclick={toggleTheme} />
         {#if authenticated}
-          <button class="btn btn-primary" onclick={() => navigate('/console')}>Open Console →</button>
-        {:else}
-          <button class="btn btn-ghost" onclick={() => navigate('/login')}>Sign In</button>
-          {#if openSignup}
-            <button class="btn btn-primary" onclick={() => navigate('/signup')}>Get Started</button>
-          {:else}
-            <button class="btn btn-primary" onclick={() => navigate('/login')}>Console →</button>
-          {/if}
+          <AccountMenu user={currentUser} {theme} {onSignOut} />
         {/if}
       </div>
     </div>
   </header>
 
-  <main class="home-main">
-    <section class="hero-center">
-      <span class="badge emerald">
-        <span class="dot-live" class:offline={!hubOnline}></span>
-        {hubOnline ? 'All Systems Operational' : 'Relay Offline'}
-      </span>
-      <h1>Remote workspaces for your AI assistant.</h1>
-      <p>
-        Connect workstations, lab computers, and containers to a private control plane in one command.
-        Sandboxed directories, per-device approval, and zero open firewall ports.
-      </p>
-      <div class="hero-actions">
-        {#if authenticated}
-          <button class="btn btn-primary btn-lg" onclick={() => navigate('/console')}>
-            Go to Console →
+  <main class="landing-width">
+    <section class="landing-hero" aria-labelledby="landing-title">
+      <div class="hero-copy">
+        <h1 id="landing-title">Your machines.<br /><span>One workspace.</span></h1>
+        <p>Connect your devices, run jobs, and collect results from one secure workspace.</p>
+        <div class="landing-actions">
+          <button class="btn btn-primary btn-lg landing-entry" onclick={() => navigate(authenticated ? '/console' : '/login')}>
+            {authenticated ? 'Open Pluxa' : 'Sign in to Pluxa'} <ArrowUpRight size={17} aria-hidden="true" />
           </button>
-        {:else}
-          <button class="btn btn-primary btn-lg" onclick={() => navigate('/login')}>
-            Sign In to Console →
-          </button>
-          {#if openSignup}
-            <button class="btn btn-lg" onclick={() => navigate('/signup')}>Create Account</button>
+          {#if openSignup && !authenticated}
+            <a class="signup-link" href="/signup" onclick={(event) => {
+              if (event.metaKey || event.ctrlKey || event.altKey || event.shiftKey) return;
+              event.preventDefault();
+              navigate('/signup');
+            }}>Create account</a>
           {/if}
-        {/if}
+        </div>
       </div>
+
+      <figure class="product-preview" aria-labelledby="preview-caption">
+        <figcaption id="preview-caption">
+          <span><PluxaLogo size={18} /> Workspace</span>
+          <small>Sample data</small>
+        </figcaption>
+        <div class="preview-grid">
+          <aside class="preview-rail" aria-hidden="true">
+            <span class="selected"><Monitor size={17} /></span>
+            <span><ListChecks size={17} /></span>
+          </aside>
+          <div class="preview-main">
+            <div class="preview-heading"><strong>Machines</strong></div>
+            <div class="preview-row">
+              <span class="preview-icon"><Monitor size={17} aria-hidden="true" /></span>
+              <div><strong>Studio workstation</strong><small>Windows · Workspace</small></div>
+              <span class="status-dot status-online" role="img" aria-label="Online"></span>
+            </div>
+            <div class="preview-row">
+              <span class="preview-icon"><Monitor size={17} aria-hidden="true" /></span>
+              <div><strong>Lab server</strong><small>Linux · Read only</small></div>
+              <span class="status-dot" role="img" aria-label="Offline"></span>
+            </div>
+            <div class="preview-result">
+              <CircleCheck size={18} aria-hidden="true" />
+              <div><strong>Inspection complete</strong><small>Device report available</small></div>
+            </div>
+          </div>
+        </div>
+      </figure>
     </section>
 
-    <!-- One-Liner Platform Bootstrap Showcase -->
-    <section id="quickstart" class="install-showcase">
-      <div class="showcase-top">
-        <span class="showcase-label">Connect a machine in seconds</span>
-        <div class="os-bar">
-          <button class="os-logo-btn" class:active={selectedOs === 'windows'} onclick={() => (selectedOs = 'windows')} title="Windows" aria-label="Windows">
-            <svg viewBox="0 0 24 24" width="16" height="16" fill="currentColor"><path d="M3 5.3v6.35h7.25V4.3L3 5.3zm0 13.4l7.25 1V12.4H3v6.3zm8.1 1.12L21 21.2v-8.8h-9.9v7.42zm0-15.64v7.47H21V2.8l-9.9 1.38z"/></svg>
-          </button>
-          <button class="os-logo-btn" class:active={selectedOs === 'linux'} onclick={() => (selectedOs = 'linux')} title="Linux" aria-label="Linux">
-            <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/></svg>
-          </button>
-          <button class="os-logo-btn" class:active={selectedOs === 'macos'} onclick={() => (selectedOs = 'macos')} title="macOS" aria-label="macOS">
-            <svg viewBox="0 0 24 24" width="16" height="16" fill="currentColor"><path d="M18.71 19.5c-.83 1.24-1.71 2.45-3.05 2.47-1.34.03-1.77-.79-3.29-.79-1.53 0-2 .77-3.27.82-1.31.05-2.3-1.32-3.14-2.53C4.25 17 2.94 12.45 4.7 9.39c.87-1.52 2.43-2.48 4.12-2.51 1.28-.02 2.5.87 3.29.87.78 0 2.26-1.07 3.81-.91.65.03 2.47.26 3.64 1.98-.09.06-2.17 1.28-2.15 3.81.03 3.02 2.65 4.03 2.68 4.04-.03.07-.42 1.44-1.38 2.83M15.96 6.33c.64-.78 1.08-1.86.96-2.94-.93.04-2.06.62-2.72 1.4-.58.68-1.1 1.79-.96 2.84 1.04.08 2.08-.52 2.72-1.3z"/></svg>
-          </button>
-          <button class="os-logo-btn" class:active={selectedOs === 'docker'} onclick={() => (selectedOs = 'docker')} title="Docker" aria-label="Docker">
-            <svg viewBox="0 0 24 24" width="17" height="17" fill="currentColor"><path d="M13.5 11.2h2.1v2.1h-2.1v-2.1zm-2.6 0H13v2.1h-2.1v-2.1zm-2.6 0h2.1v2.1H8.3v-2.1zm-2.6 0h2.1v2.1H5.7v-2.1zm2.6-2.6h2.1v2.1H8.3V8.6zm2.6 0H13v2.1h-2.1V8.6zm2.6 0h2.1v2.1h-2.1V8.6zm0-2.6h2.1v2.1h-2.1V6zm8.2 7.2c-.5-.3-1.6-.4-2.4-.2-.1-.9-.7-1.7-1.4-2.2l-.3-.2-.2.3c-.4.6-.5 1.5-.1 2.2-.3.2-.9.4-1.7.4H3.1c-.4 1.5-.1 3.4 1 4.7 1.2 1.4 3 2.1 5.4 2.1 4.5 0 7.9-2.1 9.5-5.9.6 0 1.9 0 2.6-1.3l.1-.2-.2-.7z"/></svg>
-          </button>
-        </div>
-      </div>
-
-      <div class="code-line">
-        <span>{platformCommand}</span>
-        <button class="btn btn-sm" onclick={copyCmd}>{copied ? 'Copied' : 'Copy'}</button>
-      </div>
-    </section>
-
-    <!-- Interactive Topology Card -->
-    <section id="architecture" class="topo-card">
-      <div class="topo-row">
-        <button class="topo-node" class:active={activeNode === 'client'} onclick={() => (activeNode = 'client')}>
-          <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>
-          <strong>AI Assistant</strong>
-        </button>
-
-        <div class="topo-wire"><span class="topo-pulse"></span></div>
-
-        <button class="topo-node" class:active={activeNode === 'relay'} onclick={() => (activeNode = 'relay')}>
-          <PluxaLogo size={22} />
-          <strong>Pluxa</strong>
-        </button>
-
-        <div class="topo-wire"><span class="topo-pulse"></span></div>
-
-        <button class="topo-node" class:active={activeNode === 'edge'} onclick={() => (activeNode = 'edge')}>
-          <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="2" y="3" width="20" height="14" rx="2" ry="2"/><line x1="8" y1="21" x2="16" y2="21"/><line x1="12" y1="17" x2="12" y2="21"/></svg>
-          <strong>Your Machines</strong>
-        </button>
-      </div>
-
-      <div class="topo-desc">
-        {nodeDetails[activeNode]}
-      </div>
-    </section>
-
-    <!-- 3-Column Feature Bento -->
-    <section id="security" class="bento-grid">
-      <div class="bento-card">
-        <div class="bento-icon">
-          <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>
-        </div>
-        <h3>Zero Inbound Ports</h3>
-        <p>Machines initiate outbound encrypted tunnels, working seamlessly behind strict campus or office NAT firewalls.</p>
-      </div>
-
-      <div class="bento-card">
-        <div class="bento-icon">
-          <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="11" width="18" height="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>
-        </div>
-        <h3>Scoped Sandboxing</h3>
-        <p>Lock every agent to readonly inspection, a single project directory, or full access with symlink-escape protection.</p>
-      </div>
-
-      <div class="bento-card">
-        <div class="bento-icon">
-          <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2"><path d="M16 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="8.5" cy="7" r="4"/><polyline points="17 11 19 13 23 9"/></svg>
-        </div>
-        <h3>OAuth 2.0 &amp; 2FA</h3>
-        <p>Protected by Argon2id password hashing, 6-digit email verification, TOTP authenticator 2FA, and audit trails.</p>
-      </div>
+    <section class="landing-workflow" aria-labelledby="workflow-title" id="how-it-works">
+      <h2 id="workflow-title">How Pluxa works</h2>
+      <ol>
+        {#each steps as step (step.title)}
+          {@const Icon = step.icon}
+          <li>
+            <Icon size={22} strokeWidth={1.8} aria-hidden="true" />
+            <div><h3>{step.title}</h3><p>{step.description}</p></div>
+          </li>
+        {/each}
+      </ol>
     </section>
   </main>
 
-  <footer class="home-footer">
-    <div class="home-footer-inner">
-      <span>pluxa.tech</span>
-      <span class="mono">{mcpEndpoint}</span>
+  <footer class="landing-footer">
+    <div class="landing-width footer-inner">
+      <a href="/docs">Documentation <ArrowUpRight size={14} aria-hidden="true" /></a>
+      {#if hubOnline !== null}
+        <span class="footer-status">
+          <i class="status-dot" class:status-online={hubOnline} aria-hidden="true"></i>
+          {hubOnline ? 'Service online' : 'Service unavailable'}
+        </span>
+      {/if}
     </div>
   </footer>
 </div>
+
+<style>
+  .landing {
+    min-height: 100dvh;
+    display: flex;
+    flex-direction: column;
+    color: var(--text);
+    background: radial-gradient(ellipse at 78% 20%, var(--accent-bg), transparent 45%), var(--bg);
+  }
+  .landing-width { width: min(calc(100% - 2 * var(--shell-gutter)), 1180px); margin-inline: auto; }
+  .landing-header {
+    position: sticky;
+    top: 0;
+    z-index: 5;
+    background: var(--glass-surface);
+    backdrop-filter: var(--glass-filter);
+    border-bottom: 1px solid var(--border);
+  }
+  .landing-bar, .footer-inner { display: flex; justify-content: space-between; align-items: center; gap: 16px; }
+  .landing-bar { min-height: 64px; }
+  .landing-brand { display: inline-flex; align-items: center; gap: 10px; color: var(--text); font-size: 17px; font-weight: 720; text-decoration: none; }
+  .landing-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 12px 16px; }
+  .landing-entry { min-height: 48px; border-radius: 999px; padding-inline: 20px; }
+  .signup-link { color: var(--text-secondary); font-size: 14px; }
+  .landing-hero {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1.05fr);
+    align-items: center;
+    gap: clamp(28px, 6vw, 84px);
+    padding-block: clamp(48px, 9vw, 128px);
+  }
+  .hero-copy h1 {
+    margin: 0;
+    font-size: clamp(2.25rem, 5.55vw, 5rem);
+    letter-spacing: -.067em;
+    line-height: 1.02;
+  }
+  .hero-copy h1 span { color: var(--text-secondary); }
+  .hero-copy p { max-width: 39ch; margin: 21px 0 28px; color: var(--text-secondary); font-size: clamp(1rem, 1.8vw, 1.13rem); line-height: 1.65; }
+  .product-preview {
+    min-width: 0;
+    margin: 0;
+    border: 1px solid var(--border-strong);
+    border-radius: 24px;
+    overflow: hidden;
+    background: var(--surface);
+    box-shadow: var(--shadow);
+  }
+  .product-preview figcaption { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 15px 19px; background: var(--bg-subtle); border-bottom: 1px solid var(--border); }
+  .product-preview figcaption span { display: inline-flex; align-items: center; gap: 8px; font-size: 13px; font-weight: 650; }
+  .product-preview small { display: block; color: var(--text-secondary); font-size: 12px; }
+  .preview-grid { display: grid; grid-template-columns: 58px minmax(0, 1fr); }
+  .preview-rail { display: flex; flex-direction: column; align-items: center; gap: 9px; padding-top: 16px; border-right: 1px solid var(--border); color: var(--text-secondary); }
+  .preview-rail span, .preview-icon { display: grid; place-items: center; width: 34px; height: 34px; border-radius: 10px; }
+  .preview-rail .selected, .preview-icon { background: var(--accent-bg); color: var(--accent); }
+  .preview-main { padding: clamp(12px, 3vw, 24px); }
+  .preview-heading { padding: 2px 0 12px; border-bottom: 1px solid var(--border); font-size: 17px; }
+  .preview-row { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; gap: 11px; padding-block: 13px; border-bottom: 1px solid var(--border); }
+  .preview-row strong, .preview-result strong { display: block; margin-bottom: 3px; font-size: 13px; overflow-wrap: anywhere; }
+  .preview-result { display: flex; align-items: center; gap: 10px; padding-top: 15px; }
+  .preview-result > :global(svg) { color: var(--emerald); flex: none; }
+  .landing-workflow { margin-bottom: clamp(40px, 7vw, 92px); }
+  .landing-workflow h2 { margin: 0 0 16px; font-size: 1.25rem; letter-spacing: -.025em; }
+  .landing-workflow ol { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 18px 28px; padding: 22px 0 0; margin: 0; border-top: 1px solid var(--border); list-style: none; }
+  .landing-workflow li { display: flex; align-items: flex-start; gap: 12px; }
+  .landing-workflow li > :global(svg) { flex: none; color: var(--accent); }
+  .landing-workflow h3 { margin: 0 0 4px; font-size: 15px; }
+  .landing-workflow p { margin: 0; color: var(--text-secondary); font-size: 14px; line-height: 1.55; }
+  .landing-footer { margin-top: auto; border-top: 1px solid var(--border); }
+  .footer-inner { min-height: 60px; flex-wrap: wrap; padding-block: 12px; font-size: 13px; color: var(--text-secondary); }
+  .footer-inner a, .footer-status { display: inline-flex; align-items: center; gap: 8px; color: inherit; }
+  @media (max-width: 800px) {
+    .landing-hero { grid-template-columns: 1fr; }
+    .product-preview { width: min(100%, 550px); }
+    .hero-copy h1 { font-size: clamp(2.25rem, 9vw, 4.5rem); }
+  }
+  @media (max-width: 570px) {
+    .landing-bar { min-height: 56px; }
+    .landing-workflow ol { grid-template-columns: 1fr; }
+    .preview-grid { grid-template-columns: 1fr; }
+    .preview-rail { display: none; }
+  }
+</style>

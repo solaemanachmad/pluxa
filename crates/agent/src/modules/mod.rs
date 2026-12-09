@@ -1,6 +1,19 @@
 pub mod bridge;
+pub mod clip;
+#[cfg(windows)]
+pub mod desktop;
+#[cfg(target_os = "linux")]
+#[path = "desktop_x11.rs"]
+pub mod desktop;
+#[cfg(target_os = "macos")]
+#[path = "macos.rs"]
 pub mod desktop;
 pub mod fs;
+pub mod input;
+#[cfg(target_os = "linux")]
+pub(crate) mod pty_linux;
+#[cfg(windows)]
+pub(crate) mod pty_windows;
 pub mod shell;
 
 use crate::guard::Guard;
@@ -20,6 +33,8 @@ pub trait Module: Send + Sync {
     /// MCP tool definitions provided by this module.
     fn tools(&self) -> Vec<ToolSpec>;
 
+    async fn stop_sessions(&self) {}
+
     /// Executes a tool owned by this module under the enforced Guard policy.
     async fn execute(&self, tool: &str, args: Value, guard: &Guard) -> Result<Value>;
 }
@@ -30,14 +45,32 @@ pub struct ModuleHost {
 
 impl ModuleHost {
     pub fn default_modules() -> Self {
-        Self {
-            modules: vec![
-                Arc::new(fs::FsModule),
-                Arc::new(shell::ShellModule),
-                Arc::new(desktop::DesktopModule),
-                Arc::new(bridge::BridgeModule),
-            ],
+        let mut modules: Vec<Arc<dyn Module>> = vec![
+            Arc::new(fs::FsModule),
+            Arc::new(shell::ShellModule),
+            #[cfg(any(windows, target_os = "macos"))]
+            Arc::new(desktop::DesktopModule),
+            Arc::new(bridge::BridgeModule),
+        ];
+        if let Some(clipboard) = clip::ClipboardModule::from_env() {
+            modules.push(Arc::new(clipboard));
         }
+        #[cfg(target_os = "linux")]
+        {
+            if desktop::available() {
+                modules.push(Arc::new(desktop::DesktopModule));
+            }
+            if pty_linux::enabled() {
+                modules.push(Arc::new(pty_linux::PtyModule::default()));
+            }
+        }
+        #[cfg(windows)]
+        {
+            if pty_windows::enabled() {
+                modules.push(Arc::new(pty_windows::PtyModule::default()));
+            }
+        }
+        Self { modules }
     }
 
     pub fn module_names(&self) -> Vec<String> {
@@ -50,6 +83,10 @@ impl ModuleHost {
             out.extend(m.tools());
         }
         out
+    }
+
+    pub async fn stop_sessions(&self) {
+        futures::future::join_all(self.modules.iter().map(|module| module.stop_sessions())).await;
     }
 
     pub async fn dispatch(&self, tool: &str, args: Value, guard: &Guard) -> Result<Value> {

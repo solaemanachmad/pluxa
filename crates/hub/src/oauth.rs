@@ -61,7 +61,7 @@ pub async fn register_client(
     State(state): State<AppState>,
     Json(req): Json<RegisterClientReq>,
 ) -> impl IntoResponse {
-    if req.redirect_uris.is_empty() {
+    if req.redirect_uris.is_empty() || !req.redirect_uris.iter().all(|uri| valid_redirect(uri)) {
         return (
             StatusCode::BAD_REQUEST,
             Json(json!({ "error": "invalid_redirect_uri" })),
@@ -96,6 +96,8 @@ pub async fn register_client(
 
 #[derive(Debug, Deserialize)]
 pub struct AuthorizeQuery {
+    #[serde(default = "default_response_type")]
+    pub response_type: String,
     pub client_id: String,
     pub redirect_uri: String,
     #[serde(default)]
@@ -104,6 +106,10 @@ pub struct AuthorizeQuery {
     pub code_challenge: String,
     #[serde(default = "default_s256")]
     pub code_challenge_method: String,
+}
+
+fn default_response_type() -> String {
+    "code".to_string()
 }
 
 fn default_s256() -> String {
@@ -190,6 +196,18 @@ pub async fn authorize_get(
     State(state): State<AppState>,
     Query(q): Query<AuthorizeQuery>,
 ) -> impl IntoResponse {
+    if q.response_type != "code" {
+        return (StatusCode::BAD_REQUEST, "Unsupported response type").into_response();
+    }
+    if !valid_redirect(&q.redirect_uri)
+        || !valid_challenge(&q.code_challenge, &q.code_challenge_method)
+    {
+        return (
+            StatusCode::BAD_REQUEST,
+            "Valid redirect URI and PKCE S256 required",
+        )
+            .into_response();
+    }
     match state.db.get_oauth_client(&q.client_id).await {
         Ok(Some((name, uris))) => {
             let allowed = uris
@@ -207,7 +225,11 @@ pub async fn authorize_get(
         }
         _ => (
             StatusCode::BAD_REQUEST,
-            render_consent_page(&q, "Unknown Client", Some("Unknown or unregistered OAuth client_id.")),
+            render_consent_page(
+                &q,
+                "Unknown Client",
+                Some("Unknown or unregistered OAuth client_id."),
+            ),
         )
             .into_response(),
     }
@@ -215,6 +237,8 @@ pub async fn authorize_get(
 
 #[derive(Debug, Deserialize)]
 pub struct AuthorizeForm {
+    #[serde(default = "default_response_type")]
+    pub response_type: String,
     pub client_id: String,
     pub redirect_uri: String,
     #[serde(default)]
@@ -235,6 +259,7 @@ pub async fn authorize_post(
     Form(form): Form<AuthorizeForm>,
 ) -> impl IntoResponse {
     let q = AuthorizeQuery {
+        response_type: form.response_type,
         client_id: form.client_id.clone(),
         redirect_uri: form.redirect_uri.clone(),
         state: form.state.clone(),
@@ -242,6 +267,18 @@ pub async fn authorize_post(
         code_challenge_method: form.code_challenge_method.clone(),
     };
 
+    if q.response_type != "code" {
+        return (StatusCode::BAD_REQUEST, "Unsupported response type").into_response();
+    }
+    if !valid_redirect(&q.redirect_uri)
+        || !valid_challenge(&q.code_challenge, &q.code_challenge_method)
+    {
+        return (
+            StatusCode::BAD_REQUEST,
+            "Valid redirect URI and PKCE S256 required",
+        )
+            .into_response();
+    }
     let client_name = match state.db.get_oauth_client(&form.client_id).await {
         Ok(Some((name, uris))) => {
             let allowed = uris
@@ -260,7 +297,11 @@ pub async fn authorize_post(
         _ => {
             return (
                 StatusCode::BAD_REQUEST,
-                render_consent_page(&q, "Unknown Client", Some("Unknown or unregistered OAuth client_id.")),
+                render_consent_page(
+                    &q,
+                    "Unknown Client",
+                    Some("Unknown or unregistered OAuth client_id."),
+                ),
             )
                 .into_response();
         }
@@ -273,6 +314,15 @@ pub async fn authorize_post(
                 .into_response();
         }
     };
+
+    if !user.email_verified {
+        return render_consent_page(
+            &q,
+            &client_name,
+            Some("Verify your email address before authorizing a client."),
+        )
+        .into_response();
+    }
 
     if user.totp_enabled {
         let valid = user
@@ -328,6 +378,7 @@ pub async fn authorize_post(
 pub struct TokenRequest {
     pub grant_type: String,
     pub code: String,
+    pub client_id: String,
     #[serde(default)]
     pub redirect_uri: String,
     #[serde(default)]
@@ -346,39 +397,20 @@ pub async fn token_exchange(
         );
     }
 
-    let rec = match state.db.consume_oauth_code(&req.code).await {
-        Ok(Some(r)) => r,
-        _ => {
-            return (
-                StatusCode::BAD_REQUEST,
-                Json(json!({ "error": "invalid_grant", "error_description": "Code expired or invalid" })),
-            );
-        }
-    };
-
-    if !req.redirect_uri.is_empty() && req.redirect_uri != rec.redirect_uri {
+    if !valid_verifier(&req.code_verifier) || !valid_redirect(&req.redirect_uri) {
         return (
             StatusCode::BAD_REQUEST,
-            Json(json!({ "error": "invalid_grant", "error_description": "redirect_uri mismatch" })),
+            Json(json!({ "error": "invalid_grant" })),
         );
     }
 
-    // Verify PKCE S256 challenge if provided
-    if !rec.code_challenge.is_empty() {
-        let mut hasher = Sha256::new();
-        hasher.update(req.code_verifier.as_bytes());
-        let computed = URL_SAFE_NO_PAD.encode(hasher.finalize());
-        if computed != rec.code_challenge {
-            return (
-                StatusCode::BAD_REQUEST,
-                Json(json!({ "error": "invalid_grant", "error_description": "PKCE verification failed" })),
-            );
-        }
-    }
-
-    let label = format!("oauth:{}", rec.client_id);
-    match state.db.create_session(&rec.user_id, &label, 30).await {
-        Ok(access_token) => (
+    let challenge = URL_SAFE_NO_PAD.encode(Sha256::digest(req.code_verifier.as_bytes()));
+    match state
+        .db
+        .exchange_oauth_code(&req.code, &req.client_id, &req.redirect_uri, &challenge)
+        .await
+    {
+        Ok(Some(access_token)) => (
             StatusCode::OK,
             Json(json!({
                 "access_token": access_token,
@@ -387,9 +419,59 @@ pub async fn token_exchange(
                 "scope": "mcp:tools devices:read devices:write"
             })),
         ),
-        Err(e) => (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(json!({ "error": "server_error", "error_description": e.to_string() })),
+        Ok(None) => (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": "invalid_grant" })),
         ),
+        Err(error) => {
+            tracing::error!(%error, "OAuth token exchange failed");
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({ "error": "server_error" })),
+            )
+        }
+    }
+}
+
+fn valid_redirect(value: &str) -> bool {
+    let Ok(uri) = url::Url::parse(value) else {
+        return false;
+    };
+    uri.fragment().is_none()
+        && uri.username().is_empty()
+        && uri.password().is_none()
+        && (uri.scheme() == "https" && uri.host_str().is_some()
+            || uri.scheme() == "http" && matches!(uri.host_str(), Some("127.0.0.1" | "[::1]")))
+}
+fn valid_challenge(value: &str, method: &str) -> bool {
+    method == "S256"
+        && value.len() == 43
+        && value
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+}
+fn valid_verifier(value: &str) -> bool {
+    (43..=128).contains(&value.len())
+        && value
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~'))
+}
+#[cfg(test)]
+mod security_tests {
+    use super::*;
+    #[test]
+    fn redirect_policy() {
+        assert!(valid_redirect("https://example.com/callback"));
+        assert!(valid_redirect("http://127.0.0.1:1234/callback"));
+        assert!(!valid_redirect("http://example.com/callback"));
+        assert!(!valid_redirect("https://example.com/callback#fragment"));
+    }
+    #[test]
+    fn pkce_policy() {
+        assert!(valid_challenge(&"a".repeat(43), "S256"));
+        assert!(!valid_challenge("", "S256"));
+        assert!(!valid_challenge(&"a".repeat(43), "plain"));
+        assert!(!valid_verifier("short"));
+        assert!(valid_verifier(&"a".repeat(43)));
     }
 }

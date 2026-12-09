@@ -4,5 +4,6 @@
 /sandbox/
 .env
 .env.*
+!.env.example
 *.log
 *.token

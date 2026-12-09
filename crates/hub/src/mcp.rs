@@ -1,6 +1,9 @@
 use crate::auth::{self, AuthPrincipal};
 use crate::ext;
+use crate::skills;
 use crate::AppState;
+use base64::{engine::general_purpose::STANDARD, Engine};
+use sha2::{Digest, Sha256};
 use axum::{
     extract::State,
     http::{header, HeaderMap, StatusCode},
@@ -13,16 +16,37 @@ use std::time::Instant;
 
 fn default_annotations(name: &str) -> Value {
     match name {
-        "devices" | "info" | "files" | "read" | "screen" => json!({
+        "devices"
+        | "info"
+        | "files"
+        | "read"
+        | "screen"
+        | "desktop_windows"
+        | "jobs_status"
+        | "artifacts_list"
+        | "kaggle_list_connections"
+        | "kaggle_list_notebooks"
+        | "kaggle_prepare_run"
+        | "kaggle_get_run"
+        | "github_list_repos"
+        | "github_get_repo_ref"
+        | "skills_list"
+        | "skill_read" => json!({
             "readOnlyHint": true,
             "destructiveHint": false,
             "idempotentHint": true,
             "openWorldHint": false
         }),
-        "write" | "transfer" | "clip" => json!({
+        "write" | "mkdir" | "transfer" | "clip" => json!({
             "readOnlyHint": false,
             "destructiveHint": false,
             "idempotentHint": true,
+            "openWorldHint": false
+        }),
+        "delete" => json!({
+            "readOnlyHint": false,
+            "destructiveHint": true,
+            "idempotentHint": false,
             "openWorldHint": false
         }),
         _ => json!({
@@ -43,7 +67,7 @@ pub async fn mcp_handler(
     Json(req): Json<JsonRpcRequest>,
 ) -> impl IntoResponse {
     let Some(principal) =
-        auth::resolve_principal(&headers, &state.db, &state.config.master_token).await
+        auth::resolve_mcp_principal(&headers, &state.db, &state.config.master_token).await
     else {
         let challenge = format!(
             "Bearer resource_metadata=\"{}/.well-known/oauth-protected-resource\"",
@@ -67,7 +91,8 @@ pub async fn mcp_handler(
             let result = json!({
                 "protocolVersion": "2025-03-26",
                 "capabilities": {
-                    "tools": { "listChanged": true }
+                    "tools": { "listChanged": true },
+                    "prompts": { "listChanged": true }
                 },
                 "serverInfo": {
                     "name": "pluxa",
@@ -76,7 +101,7 @@ pub async fn mcp_handler(
                     "description": "Self-hosted multi-device MCP control plane for files, terminal, desktop automation, and pluggable extensions.",
                     "websiteUrl": state.config.public_url
                 },
-                "instructions": "Use Pluxa to manage connected machines. Call 'devices' first to list online machines, then use 'info', 'files', 'read', 'write', 'run', 'transfer', or desktop tools ('screen', 'click', 'type', 'scroll', 'open', 'clip')."
+                "instructions": "Call 'skills_list' / 'skill_read' (or MCP prompts) for workflow SOPs before complex operations. Use 'devices' for connected machines. For cloud ML: use 'github_list_repos' / 'github_get_repo_ref' for GitHub sources, 'kaggle_list_connections' / 'kaggle_list_notebooks' / 'kaggle_prepare_run' (only target is required; defaults to push + cpu and auto-resolves GitHub SHA) / 'kaggle_submit_run' / 'kaggle_get_run' for Kaggle, and 'research_*' tools for research notes."
             });
             (StatusCode::OK, Json(JsonRpcResponse::ok(id, result))).into_response()
         }
@@ -85,6 +110,24 @@ pub async fn mcp_handler(
         }
         "tools/list" => {
             let mut tools = vec![
+                ToolSpec {
+                    name: "skills_list".into(),
+                    description: "List enabled Pluxa Agent Skills (SKILL.md workflows) available to your account.".into(),
+                    input_schema: json!({ "type": "object", "properties": {} }),
+                    annotations: Some(default_annotations("skills_list")),
+                },
+                ToolSpec {
+                    name: "skill_read".into(),
+                    description: "Read the full SKILL.md instructions for an enabled Pluxa Agent Skill by slug.".into(),
+                    input_schema: json!({
+                        "type": "object",
+                        "properties": {
+                            "slug": { "type": "string", "description": "Skill slug (e.g. pluxa-compute, pluxa-machines)" }
+                        },
+                        "required": ["slug"]
+                    }),
+                    annotations: Some(default_annotations("skill_read")),
+                },
                 ToolSpec {
                     name: "devices".to_string(),
                     description: "List all online machines and containers belonging to your Pluxa account.".to_string(),
@@ -109,6 +152,113 @@ pub async fn mcp_handler(
                     }),
                     annotations: Some(default_annotations("transfer")),
                 },
+                ToolSpec {
+                    name: "artifacts_list".into(),
+                    description: "List metadata for completed artifacts owned by the authenticated account.".into(),
+                    input_schema: json!({ "type": "object", "properties": {} }),
+                    annotations: Some(default_annotations("artifacts_list")),
+                },
+                ToolSpec {
+                    name: "jobs_status".into(),
+                    description: "List recent read-only device inspection jobs belonging to the authenticated account.".into(),
+                    input_schema: json!({ "type": "object", "properties": {} }),
+                    annotations: Some(default_annotations("jobs_status")),
+                },
+                ToolSpec {
+                    name: "kaggle_list_connections".into(),
+                    description: "List verified Kaggle accounts connected to the caller's Pluxa account.".into(),
+                    input_schema: json!({ "type": "object", "properties": {} }),
+                    annotations: Some(default_annotations("kaggle_list_connections")),
+                },
+                ToolSpec {
+                    name: "kaggle_list_notebooks".into(),
+                    description: "List owned Kaggle notebooks for an account connection (auto-selects if only 1 exists) or inspect an authorized notebook reference.".into(),
+                    input_schema: json!({
+                        "type": "object",
+                        "properties": {
+                            "connection_id": { "type": "string" },
+                            "page": { "type": "integer", "minimum": 1 },
+                            "search": { "type": "string" },
+                            "notebook": { "type": "string" }
+                        }
+                    }),
+                    annotations: Some(default_annotations("kaggle_list_notebooks")),
+                },
+                ToolSpec {
+                    name: "kaggle_prepare_run".into(),
+                    description: "Validate and prepare a Kaggle notebook execution summary requiring Console approval before submission.".into(),
+                    input_schema: json!({
+                        "type": "object",
+                        "properties": {
+                            "connection_id": { "type": "string" },
+                            "action": { "type": "string", "enum": ["create", "push"] },
+                            "target": { "type": "string" },
+                            "source_repo": { "type": "string" },
+                            "source_path": { "type": "string" },
+                            "revision": { "type": "string" },
+                            "accelerator": { "type": "string", "enum": ["cpu", "gpu", "tpu"] }
+                        },
+                        "required": ["target"]
+                    }),
+                    annotations: Some(default_annotations("kaggle_prepare_run")),
+                },
+                ToolSpec {
+                    name: "kaggle_submit_run".into(),
+                    description: "Submit a Kaggle notebook run using a single-use Console approval_id bound to exact parameters.".into(),
+                    input_schema: json!({
+                        "type": "object",
+                        "properties": {
+                            "connection_id": { "type": "string" },
+                            "action": { "type": "string", "enum": ["create", "push"] },
+                            "target": { "type": "string" },
+                            "source_repo": { "type": "string" },
+                            "source_path": { "type": "string" },
+                            "revision": { "type": "string" },
+                            "accelerator": { "type": "string", "enum": ["cpu", "gpu", "tpu"] },
+                            "idempotency_key": { "type": "string" },
+                            "approval_id": { "type": "string" }
+                        },
+                        "required": ["connection_id", "action", "target", "revision", "accelerator", "idempotency_key", "approval_id"]
+                    }),
+                    annotations: Some(default_annotations("kaggle_submit_run")),
+                },
+                ToolSpec {
+                    name: "kaggle_get_run".into(),
+                    description: "Get status, output metadata, and W&B artifact references for a Kaggle run owned by the caller.".into(),
+                    input_schema: json!({
+                        "type": "object",
+                        "properties": { "run_id": { "type": "string" } },
+                        "required": ["run_id"]
+                    }),
+                    annotations: Some(default_annotations("kaggle_get_run")),
+                },
+                ToolSpec {
+                    name: "github_list_repos".into(),
+                    description: "List GitHub repositories accessible via the caller's connected GitHub account.".into(),
+                    input_schema: json!({
+                        "type": "object",
+                        "properties": {
+                            "connection_id": { "type": "string" },
+                            "page": { "type": "integer", "minimum": 1 },
+                            "search": { "type": "string" }
+                        }
+                    }),
+                    annotations: Some(default_annotations("github_list_repos")),
+                },
+                ToolSpec {
+                    name: "github_get_repo_ref".into(),
+                    description: "Resolve a GitHub branch or tag to its exact commit SHA for reproducible Kaggle runs.".into(),
+                    input_schema: json!({
+                        "type": "object",
+                        "properties": {
+                            "connection_id": { "type": "string" },
+                            "repo": { "type": "string" },
+                            "ref": { "type": "string" }
+                        },
+                        "required": ["repo"]
+                    }),
+                    annotations: Some(default_annotations("github_get_repo_ref")),
+                },
             ];
 
             let devices = state
@@ -117,11 +267,24 @@ pub async fn mcp_handler(
                 .await;
             let mut seen = std::collections::HashSet::new();
             seen.insert("devices".to_string());
+            seen.insert("jobs_status".to_string());
+            seen.insert("artifacts_list".to_string());
             seen.insert("transfer".to_string());
+            seen.insert("kaggle_list_connections".to_string());
+            seen.insert("kaggle_list_notebooks".to_string());
+            seen.insert("kaggle_prepare_run".to_string());
+            seen.insert("kaggle_submit_run".to_string());
+            seen.insert("kaggle_get_run".to_string());
+            seen.insert("github_list_repos".to_string());
+            seen.insert("github_get_repo_ref".to_string());
 
             for dev in devices {
-                for mut t in dev.tools {
+                for spec in &dev.tools {
                     // Normalize legacy agent names to clean single-word names
+                    if spec.name == "pty_session" || !dev.allows_tool(&spec.name) {
+                        continue;
+                    }
+                    let mut t = spec.clone();
                     t.name = match t.name.as_str() {
                         "fs_list" => "files".to_string(),
                         "fs_read" => "read".to_string(),
@@ -130,6 +293,13 @@ pub async fn mcp_handler(
                         "sys_info" => "info".to_string(),
                         _ => t.name,
                     };
+                    if t.name == "clip" {
+                        t.description = "Read the Windows clipboard, or supply text to replace it. Each device independently enables read and write.".into();
+                        t.input_schema = json!({
+                            "type": "object",
+                            "properties": { "device": { "type": "string" }, "text": { "type": "string" } }
+                        });
+                    }
                     if t.annotations.is_none() {
                         t.annotations = Some(default_annotations(&t.name));
                     }
@@ -141,7 +311,7 @@ pub async fn mcp_handler(
 
             // Federate tools from enabled Pluxa Extensions (`<slug>-<tool>`)
             if let Ok(exts) = state.db.list_extensions().await {
-                for e in exts.into_iter().filter(|e| e.enabled) {
+                for e in exts.into_iter().filter(|e| e.enabled && ext::visible_to(e, principal.is_admin())) {
                     if let Ok(remote_tools) = ext::list_remote_tools(&e).await {
                         for t in remote_tools {
                             if seen.insert(t.name.clone()) {
@@ -170,6 +340,89 @@ pub async fn mcp_handler(
             let val = serde_json::to_value(tool_result).unwrap_or_else(|_| json!({}));
             (StatusCode::OK, Json(JsonRpcResponse::ok(id, val))).into_response()
         }
+        "prompts/list" => {
+            match skills::list_skills_for_user(&state, &principal.user_id).await {
+                Ok(list) => {
+                    let prompts: Vec<Value> = list
+                        .into_iter()
+                        .filter(|s| s.enabled)
+                        .map(|s| {
+                            json!({
+                                "name": s.slug,
+                                "title": s.name,
+                                "description": s.description,
+                                "arguments": [
+                                    {
+                                        "name": "task",
+                                        "description": "Optional specific goal or context for this skill",
+                                        "required": false
+                                    }
+                                ]
+                            })
+                        })
+                        .collect();
+                    (
+                        StatusCode::OK,
+                        Json(JsonRpcResponse::ok(id, json!({ "prompts": prompts }))),
+                    )
+                        .into_response()
+                }
+                Err(err) => (
+                    StatusCode::OK,
+                    Json(JsonRpcResponse::err(id, -32603, format!("Failed to list skills: {err}"))),
+                )
+                    .into_response(),
+            }
+        }
+        "prompts/get" => {
+            let params = req.params.unwrap_or_else(|| json!({}));
+            let name = params
+                .get("name")
+                .and_then(Value::as_str)
+                .unwrap_or_default();
+            let task = params
+                .get("arguments")
+                .and_then(|a| a.get("task"))
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+
+            match skills::get_enabled_skill_for_user(&state, &principal.user_id, name).await {
+                Ok(Some(skill)) => {
+                    let mut text = skill.raw_md;
+                    if let Some(t) = task {
+                        text.push_str(&format!("\n\n---\nUser task: {t}\n"));
+                    }
+                    let result = json!({
+                        "description": skill.description,
+                        "messages": [
+                            {
+                                "role": "user",
+                                "content": {
+                                    "type": "text",
+                                    "text": text
+                                }
+                            }
+                        ]
+                    });
+                    (StatusCode::OK, Json(JsonRpcResponse::ok(id, result))).into_response()
+                }
+                Ok(None) => (
+                    StatusCode::OK,
+                    Json(JsonRpcResponse::err(
+                        id,
+                        -32602,
+                        format!("Skill '{}' not found or disabled.", name),
+                    )),
+                )
+                    .into_response(),
+                Err(err) => (
+                    StatusCode::OK,
+                    Json(JsonRpcResponse::err(id, -32603, format!("Failed to load skill: {err}"))),
+                )
+                    .into_response(),
+            }
+        }
         other => (
             StatusCode::OK,
             Json(JsonRpcResponse::err(
@@ -190,6 +443,36 @@ async fn dispatch_tool(
 ) -> ToolResult {
     let started = Instant::now();
     match name {
+        "skills_list" => match skills::list_skills_for_user(state, &principal.user_id).await {
+            Ok(list) => {
+                let items: Vec<Value> = list
+                    .into_iter()
+                    .filter(|s| s.enabled)
+                    .map(|s| {
+                        json!({
+                            "slug": s.slug,
+                            "name": s.name,
+                            "description": s.description,
+                            "source": s.source,
+                        })
+                    })
+                    .collect();
+                ToolResult::text(serde_json::to_string_pretty(&json!({ "skills": items })).unwrap_or_default())
+            }
+            Err(err) => ToolResult::error(format!("Failed to list skills: {err}")),
+        },
+        "skill_read" => {
+            let slug = args.get("slug").and_then(Value::as_str).unwrap_or_default();
+            if slug.trim().is_empty() {
+                return ToolResult::error("Missing 'slug' parameter.");
+            }
+            match skills::get_enabled_skill_for_user(state, &principal.user_id, slug).await {
+                Ok(Some(skill)) => ToolResult::text(skill.raw_md),
+                Ok(None) => ToolResult::error(format!("Skill '{}' not found or disabled.", slug)),
+                Err(err) => ToolResult::error(format!("Failed to read skill: {err}")),
+            }
+        }
+        "pty_session" => ToolResult::error("Interactive PTY sessions require a console login."),
         "devices" | "list_devices" => {
             let devices = state
                 .registry
@@ -208,6 +491,7 @@ async fn dispatch_tool(
                         "workspace": d.workspace,
                         "container": d.container,
                         "modules": d.modules,
+                        "tools": d.tools.iter().filter(|tool| tool.name != "pty_session" && d.allows_tool(&tool.name)).map(|tool| &tool.name).collect::<Vec<_>>(),
                     })
                 })
                 .collect();
@@ -215,6 +499,51 @@ async fn dispatch_tool(
                 serde_json::to_string_pretty(&summary).unwrap_or_else(|_| "[]".to_string()),
             )
         }
+        "artifacts_list" => match state.db.list_artifacts(&principal.user_id).await {
+            Ok(artifacts) => {
+                let completed: Vec<_> = artifacts.into_iter().filter(|item| item.completed).collect();
+                ToolResult::text(json!({ "artifacts": completed }).to_string())
+            }
+            Err(err) => {
+                tracing::error!(%err, "Could not read artifact metadata for MCP");
+                ToolResult::error("Could not read artifact metadata.")
+            }
+        },
+        "jobs_status" => match state.db.list_device_jobs(&principal.user_id).await {
+            Ok(jobs) => ToolResult::text(json!({ "jobs": jobs }).to_string()),
+            Err(err) => {
+                tracing::error!(%err, "Could not read device jobs for MCP");
+                ToolResult::error("Could not read device jobs.")
+            }
+        },
+        "kaggle_list_connections" => match crate::kaggle::mcp_list_connections(state, principal).await {
+            Ok(val) => ToolResult::text(val.to_string()),
+            Err(err) => ToolResult::error(err.to_string()),
+        },
+        "kaggle_list_notebooks" => match crate::kaggle::mcp_list_notebooks(state, principal, &args).await {
+            Ok(val) => ToolResult::text(val.to_string()),
+            Err(err) => ToolResult::error(err.to_string()),
+        },
+        "kaggle_prepare_run" => match crate::kaggle::mcp_prepare_run(state, principal, &args).await {
+            Ok(val) => ToolResult::text(val.to_string()),
+            Err(err) => ToolResult::error(err.to_string()),
+        },
+        "kaggle_submit_run" => match crate::kaggle::mcp_submit_run(state, principal, &args).await {
+            Ok(val) => ToolResult::text(val.to_string()),
+            Err(err) => ToolResult::error(err.to_string()),
+        },
+        "kaggle_get_run" => match crate::kaggle::mcp_get_run(state, principal, &args).await {
+            Ok(val) => ToolResult::text(val.to_string()),
+            Err(err) => ToolResult::error(err.to_string()),
+        },
+        "github_list_repos" => match crate::github_conn::mcp_list_repos(state, principal, &args).await {
+            Ok(val) => ToolResult::text(val.to_string()),
+            Err(err) => ToolResult::error(err.to_string()),
+        },
+        "github_get_repo_ref" => match crate::github_conn::mcp_get_repo_ref(state, principal, &args).await {
+            Ok(val) => ToolResult::text(val.to_string()),
+            Err(err) => ToolResult::error(err.to_string()),
+        },
         "transfer" | "transfer_file" => {
             let src_dev = args
                 .get("from")
@@ -252,17 +581,20 @@ async fn dispatch_tool(
                     30,
                 )
                 .await;
-            let write_args = match read_res {
+            let (mut write_args, sha256) = match read_res {
                 Ok((true, data)) => {
-                    if let Some(b64) = data.get("content_base64").and_then(|v| v.as_str()) {
-                        json!({ "path": dst_path, "content_base64": b64 })
+                    if let Some(b64) = data.get("content_base64").and_then(Value::as_str) {
+                        if b64.len() > (25usize * 1024 * 1024).div_ceil(3) * 4 {
+                            return ToolResult::error("Source file exceeds the 25 MB transfer limit");
+                        }
+                        let Ok(bytes) = STANDARD.decode(b64) else {
+                            return ToolResult::error("Source agent returned invalid file data");
+                        };
+                        (json!({ "path": dst_path, "content_base64": b64 }), format!("{:x}", Sha256::digest(bytes)))
+                    } else if let Some(text) = data.get("content").and_then(Value::as_str) {
+                        (json!({ "path": dst_path, "content": text }), format!("{:x}", Sha256::digest(text.as_bytes())))
                     } else {
-                        let content = data
-                            .get("content")
-                            .and_then(|v| v.as_str())
-                            .unwrap_or_default()
-                            .to_string();
-                        json!({ "path": dst_path, "content": content })
+                        return ToolResult::error("Source agent returned no file data");
                     }
                 }
                 Ok((false, err)) => {
@@ -281,6 +613,7 @@ async fn dispatch_tool(
                 Err(e) => return ToolResult::error(e.to_string()),
             };
 
+            write_args["sha256"] = json!(sha256);
             let write_res = state
                 .registry
                 .invoke_on_device(
@@ -296,6 +629,11 @@ async fn dispatch_tool(
             let ms = started.elapsed().as_millis() as i32;
             match write_res {
                 Ok((true, write_data)) => {
+                    let integrity = match write_data.get("sha256").and_then(Value::as_str) {
+                        Some(actual) if actual == sha256 => format!("SHA-256 {sha256}"),
+                        Some(_) => return ToolResult::error("Destination reported a different checksum"),
+                        None => "legacy destination did not verify SHA-256".to_string(),
+                    };
                     let bytes = write_data
                         .get("bytes_written")
                         .and_then(|v| v.as_u64())
@@ -305,8 +643,8 @@ async fn dispatch_tool(
                         .log_audit(&principal.user_id, dst_dev, "transfer", true, ms)
                         .await;
                     ToolResult::text(format!(
-                        "Transferred '{}' ({}) -> '{}' ({}) ({} bytes)",
-                        src_path, src_dev, dst_path, dst_dev, bytes
+                        "Transferred '{}' ({}) -> '{}' ({}) ({} bytes, {})",
+                        src_path, src_dev, dst_path, dst_dev, bytes, integrity
                     ))
                 }
                 Ok((false, err)) => {
@@ -320,12 +658,11 @@ async fn dispatch_tool(
             }
         }
         tool_name => {
-            // Forward extension tool calls (`<slug>-<tool>` or legacy `<slug>__<tool>`)
-            let ext_split = tool_name
-                .split_once("__")
-                .or_else(|| tool_name.split_once('-'));
-            if let Some((slug, suffix)) = ext_split {
+            if let Some((slug, suffix)) = ext::split_tool_name(tool_name) {
                 if let Some(ext_row) = state.db.get_extension_by_slug(slug).await {
+                    if !ext::visible_to(&ext_row, principal.is_admin()) {
+                        return ToolResult::error("Extension requires administrator access.");
+                    }
                     if !ext_row.enabled {
                         return ToolResult::error(format!(
                             "Extension '{}' is currently disabled in Pluxa.",

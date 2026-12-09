@@ -10,6 +10,7 @@ use tracing::info;
 struct PairStartResp {
     code: String,
     approve_url: String,
+    claim_secret: String,
 }
 
 #[derive(Deserialize)]
@@ -25,6 +26,22 @@ fn token_cache_path(device_id: &str) -> PathBuf {
     PathBuf::from(base)
         .join(".pluxa")
         .join(format!("{device_id}.token"))
+}
+
+fn save_token(path: &std::path::Path, token: &str) -> std::io::Result<()> {
+    use std::io::Write;
+
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    options.open(path)?.write_all(token.as_bytes())
 }
 
 pub fn clear_saved_token(device_id: &str) {
@@ -68,7 +85,7 @@ pub async fn acquire_token(
 
     let client = reqwest::Client::new();
     let req_url = format!("{}/api/pair/request", http_base);
-    let resp: PairStartResp = client
+    let response = client
         .post(&req_url)
         .json(&json!({
             "device_id": device_id,
@@ -76,9 +93,11 @@ pub async fn acquire_token(
             "mode": mode,
         }))
         .send()
-        .await?
-        .json()
         .await?;
+    if response.status() == reqwest::StatusCode::TOO_MANY_REQUESTS {
+        return Err(anyhow!("Pairing is rate limited. Wait one minute before restarting the agent."));
+    }
+    let resp: PairStartResp = response.error_for_status()?.json().await?;
 
     println!("\n========================================================");
     println!("  PLUXA — DEVICE PAIRING AUTHORIZATION");
@@ -91,16 +110,20 @@ pub async fn acquire_token(
     let poll_url = format!("{}/api/pair/poll/{}", http_base, resp.code);
     for _ in 0..150 {
         tokio::time::sleep(Duration::from_secs(2)).await;
-        if let Ok(r) = client.get(&poll_url).send().await {
+        if let Ok(r) = client
+            .get(&poll_url)
+            .header("x-pluxa-pair-claim", &resp.claim_secret)
+            .send()
+            .await
+        {
             if let Ok(p) = r.json::<PairPollResp>().await {
                 if p.approved {
                     if let Some(tok) = p.token {
                         info!("Device pairing approved!");
                         if !ephemeral {
-                            if let Some(parent) = cache_file.parent() {
-                                let _ = std::fs::create_dir_all(parent);
+                            if let Err(error) = save_token(&cache_file, &tok) {
+                                tracing::warn!(%error, "Could not cache device token");
                             }
-                            let _ = std::fs::write(&cache_file, &tok);
                         }
                         return Ok(tok);
                     }

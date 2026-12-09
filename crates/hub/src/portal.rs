@@ -115,6 +115,10 @@ pub async fn qr_code_api(
     }
 }
 
+fn default_extension_admin_only() -> bool {
+    true
+}
+
 #[derive(Debug, Deserialize)]
 pub struct CreateExtensionReq {
     pub slug: String,
@@ -124,6 +128,8 @@ pub struct CreateExtensionReq {
     pub health_url: String,
     #[serde(default)]
     pub token: String,
+    #[serde(default = "default_extension_admin_only")]
+    pub admin_only: bool,
 }
 
 #[derive(Debug, Deserialize)]
@@ -177,8 +183,9 @@ pub async fn register_user(
         }
     };
 
-    let user = match state.db.create_user(&email, &hash).await {
-        Ok(u) => u,
+    let user = match state.db.create_user(&email, &hash, state.config.open_signup).await {
+        Ok(Some(user)) => user,
+        Ok(None) => return (StatusCode::FORBIDDEN, Json(json!({ "ok": false, "error": "Public registration is disabled." }))),
         Err(_) => {
             return (
                 StatusCode::CONFLICT,
@@ -223,7 +230,10 @@ pub async fn register_user(
     }
 
     // Fallback when RESEND_API_KEY is not configured yet
-    let _ = state.db.mark_email_verified(&user.id).await;
+    if let Err(error) = state.db.mark_email_verified(&user.id).await {
+        tracing::error!(%error, "Could not verify initial account");
+        return (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "ok": false, "error": "Account verification failed." })));
+    }
     match state.db.create_session(&user.id, "web", 30).await {
         Ok(token) => (
             StatusCode::CREATED,
@@ -645,16 +655,51 @@ pub async fn request_pair(
     Json(json!({
         "ok": true,
         "code": session.code,
-        "approve_url": format!("{}/", state.config.public_url),
+        "claim_secret": session.claim_secret,
+        "approve_url": format!("{}/console#pair={}", state.config.public_url, session.code),
     }))
+}
+
+/// Returns the pending device details to a signed-in user who has the pairing code.
+pub async fn preview_pair(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(req): Json<ApproveRequest>,
+) -> impl IntoResponse {
+    if auth::resolve_principal(&headers, &state.db, &state.config.master_token)
+        .await
+        .is_none()
+    {
+        return (
+            StatusCode::UNAUTHORIZED,
+            Json(json!({ "ok": false, "error": "Unauthorized" })),
+        );
+    }
+    match state.pairs.preview_code(&req.code).await {
+        Some(session) => (
+            StatusCode::OK,
+            Json(json!({
+                "ok": true,
+                "device_id": session.device_id,
+                "os": session.os,
+                "mode": session.mode,
+            })),
+        ),
+        None => (
+            StatusCode::NOT_FOUND,
+            Json(json!({ "ok": false, "error": "Pairing code expired, was already approved, or was not found." })),
+        ),
+    }
 }
 
 /// Polled by a PC Agent waiting for user approval (`GET /api/pair/poll/:code`).
 pub async fn poll_pair(
     State(state): State<AppState>,
     Path(code): Path<String>,
+    headers: HeaderMap,
 ) -> impl IntoResponse {
-    match state.pairs.poll_code(&code).await {
+    let claim_secret = headers.get("x-pluxa-pair-claim").and_then(|value| value.to_str().ok()).unwrap_or_default();
+    match state.pairs.poll_code(&code, claim_secret).await {
         Some(s) => (
             StatusCode::OK,
             Json(json!({
@@ -727,11 +772,19 @@ pub async fn revoke_device(
 
     match state
         .db
-        .revoke_device(&principal.user_id, &req.device_id, principal.is_admin())
+        .revoke_device(&principal.user_id, &req.device_id, false)
         .await
     {
-        Ok(_) => {
-            state.registry.unregister(&req.device_id).await;
+        Ok(updated) => {
+            let disconnected = state.registry
+                .unregister_for(&req.device_id, &principal.user_id, principal.is_admin())
+                .await;
+            if updated == 0 && !disconnected {
+                return (StatusCode::NOT_FOUND, Json(json!({ "ok": false, "error": "Device not found or access denied." })));
+            }
+            if let Err(err) = state.db.reconcile_pty(&principal.user_id, &req.device_id, None).await {
+                tracing::warn!(%err, "Could not expire revoked terminal records");
+            }
             (
                 StatusCode::OK,
                 Json(json!({ "ok": true, "revoked": req.device_id })),
@@ -769,7 +822,7 @@ pub async fn rename_device(
 
     let db_updated = state
         .db
-        .rename_device(&principal.user_id, &req.device_id, clean, principal.is_admin())
+        .rename_device(&principal.user_id, &req.device_id, clean, false)
         .await
         .unwrap_or(0);
     let live_updated = state
@@ -795,7 +848,7 @@ pub async fn list_extensions(
     State(state): State<AppState>,
     headers: HeaderMap,
 ) -> impl IntoResponse {
-    let Some(_p) = auth::resolve_principal(&headers, &state.db, &state.config.master_token).await
+    let Some(principal) = auth::resolve_principal(&headers, &state.db, &state.config.master_token).await
     else {
         return (
             StatusCode::UNAUTHORIZED,
@@ -814,7 +867,7 @@ pub async fn list_extensions(
     };
 
     let mut out = Vec::with_capacity(rows.len());
-    for r in rows {
+    for r in rows.into_iter().filter(|r| ext::visible_to(r, principal.is_admin())) {
         let online = ext::check_health(&r).await;
         let tool_count = if r.enabled && online {
             ext::list_remote_tools(&r).await.map(|t| t.len()).unwrap_or(0)
@@ -828,6 +881,7 @@ pub async fn list_extensions(
             "endpoint": r.endpoint,
             "health_url": r.health_url,
             "has_token": r.has_token,
+            "admin_only": r.admin_only,
             "enabled": r.enabled,
             "online": online,
             "tool_count": tool_count,
@@ -872,7 +926,7 @@ pub async fn create_extension(
 
     match state
         .db
-        .create_extension(&slug, name, endpoint, req.health_url.trim(), req.token.trim())
+        .create_extension(&slug, name, endpoint, req.health_url.trim(), req.token.trim(), req.admin_only)
         .await
     {
         Ok(_) => (StatusCode::OK, Json(json!({ "ok": true, "slug": slug }))),
@@ -956,7 +1010,7 @@ pub async fn audit_logs(State(state): State<AppState>, headers: HeaderMap) -> im
 
     match state
         .db
-        .list_audit_logs(&principal.user_id, principal.is_admin())
+        .list_audit_logs(&principal.user_id, principal.is_super_admin())
         .await
     {
         Ok(logs) => (StatusCode::OK, Json(json!({ "ok": true, "logs": logs }))),
@@ -995,10 +1049,9 @@ pub async fn status_api(
         .await;
     let paired = state
         .db
-        .list_paired_devices(&principal.user_id, principal.is_admin())
+        .list_paired_devices(&principal.user_id, false)
         .await
         .unwrap_or_default();
-    let pending = state.pairs.list_pending().await;
 
     (
         StatusCode::OK,
@@ -1013,30 +1066,53 @@ pub async fn status_api(
             "research_url": state.config.research_url,
             "online_devices": devices,
             "paired_devices": paired,
-            "pending_pairs": pending,
         })),
     )
 }
 
-pub async fn index_page() -> Html<&'static str> {
-    Html(include_str!("../../../web/dist/index.html"))
+pub async fn index_page() -> impl IntoResponse {
+    (
+        [(header::CACHE_CONTROL, "no-cache")],
+        Html(include_str!("../../../web/dist/index.html")),
+    )
 }
 
 pub async fn style_css() -> impl IntoResponse {
     (
-        [(header::CONTENT_TYPE, "text/css; charset=utf-8")],
+        [
+            (header::CONTENT_TYPE, "text/css; charset=utf-8"),
+            (header::CACHE_CONTROL, "no-cache"),
+        ],
         include_str!("../../../web/dist/style.css"),
     )
 }
 
+include!(concat!(env!("OUT_DIR"), "/web_chunks.rs"));
+
 pub async fn app_js() -> impl IntoResponse {
     (
-        [(
-            header::CONTENT_TYPE,
-            "application/javascript; charset=utf-8",
-        )],
+        [
+            (header::CONTENT_TYPE, "application/javascript; charset=utf-8"),
+            (header::CACHE_CONTROL, "no-cache"),
+        ],
         include_str!("../../../web/dist/app.js"),
     )
+}
+
+pub async fn chunk_js(Path(name): Path<String>) -> impl IntoResponse {
+    if let Some(body) = get_chunk(&name) {
+        (
+            StatusCode::OK,
+            [
+                (header::CONTENT_TYPE, "application/javascript; charset=utf-8"),
+                (header::CACHE_CONTROL, "public, max-age=31536000, immutable"),
+            ],
+            body,
+        )
+            .into_response()
+    } else {
+        StatusCode::NOT_FOUND.into_response()
+    }
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -1132,5 +1208,29 @@ pub async fn download_linux_agent() -> impl IntoResponse {
         )
             .into_response(),
         Err(_) => (StatusCode::NOT_FOUND, "Linux agent binary not found").into_response(),
+    }
+}
+
+pub async fn download_macos_arm64_agent() -> impl IntoResponse {
+    match tokio::fs::read("/usr/local/share/pluxa/agent-macos-arm64").await {
+        Ok(bytes) => (
+            StatusCode::OK,
+            [(header::CONTENT_TYPE, "application/octet-stream")],
+            bytes,
+        )
+            .into_response(),
+        Err(_) => (StatusCode::NOT_FOUND, "macOS arm64 agent binary not bundled").into_response(),
+    }
+}
+
+pub async fn download_macos_amd64_agent() -> impl IntoResponse {
+    match tokio::fs::read("/usr/local/share/pluxa/agent-macos-amd64").await {
+        Ok(bytes) => (
+            StatusCode::OK,
+            [(header::CONTENT_TYPE, "application/octet-stream")],
+            bytes,
+        )
+            .into_response(),
+        Err(_) => (StatusCode::NOT_FOUND, "macOS amd64 agent binary not bundled").into_response(),
     }
 }

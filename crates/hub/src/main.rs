@@ -1,21 +1,31 @@
+mod artifacts;
 mod auth;
 mod config;
 mod db;
 mod ext;
+mod github_conn;
+mod jobs;
+mod kaggle;
 mod mail;
 mod mcp;
 mod oauth;
 mod portal;
+mod provider;
+mod pty;
 mod registry;
 mod relay;
+mod runs;
 mod shield;
+mod skills;
+mod terminal;
 mod totp;
+mod trace;
 
 use auth::PairStore;
 use axum::{
     extract::DefaultBodyLimit,
     middleware,
-    routing::{get, post},
+    routing::{delete, get, patch, post},
     Router,
 };
 use config::Config;
@@ -30,29 +40,35 @@ pub struct AppState {
     pub db: Db,
     pub pairs: PairStore,
     pub registry: Registry,
+    pub kaggle: Option<kaggle::Service>,
+    pub kaggle_limit: RateLimit,
 }
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
-    tracing_subscriber::fmt()
-        .with_env_filter(
-            std::env::var("RUST_LOG").unwrap_or_else(|_| "hub=info,axum=info".to_string()),
-        )
-        .init();
+    let _otel = trace::init();
 
-    let config = Config::from_env();
+    let config = Config::from_env()?;
     let bind = config.bind_addr.clone();
 
     info!("Connecting to PostgreSQL database...");
     let db = Db::connect(&config.database_url).await?;
     info!("PostgreSQL connected and migrations verified.");
 
+    let kaggle = kaggle::Service::from_env()?;
     let state = AppState {
         config,
         db,
         pairs: PairStore::new(),
         registry: Registry::new(),
+        kaggle,
+        kaggle_limit: RateLimit::new(),
     };
+
+    tokio::spawn(jobs::worker(state.clone()));
+    tokio::spawn(runs::worker(state.clone()));
+    tokio::spawn(kaggle::worker(state.clone()));
+    tokio::spawn(artifacts::cleanup(state.clone()));
 
     let app = Router::new()
         // Portal SPA Routes & Zero-Config Bootstrap Endpoints
@@ -61,12 +77,16 @@ async fn main() -> anyhow::Result<()> {
         .route("/signup", get(portal::index_page))
         .route("/forgot", get(portal::index_page))
         .route("/console", get(portal::index_page))
+        .route("/docs", get(portal::index_page))
         .route("/style.css", get(portal::style_css))
         .route("/app.js", get(portal::app_js))
+        .route("/chunks/:name", get(portal::chunk_js))
         .route("/win", get(portal::install_ps1))
         .route("/sh", get(portal::install_sh))
         .route("/bin/agent.exe", get(portal::download_win_agent))
         .route("/bin/agent-linux", get(portal::download_linux_agent))
+        .route("/bin/agent-macos-arm64", get(portal::download_macos_arm64_agent))
+        .route("/bin/agent-macos-amd64", get(portal::download_macos_amd64_agent))
         .route("/install.ps1", get(portal::install_ps1))
         .route("/install.sh", get(portal::install_sh))
         // Email Auth, Account, 2FA, Pairing & Control Plane API
@@ -86,18 +106,90 @@ async fn main() -> anyhow::Result<()> {
         .route("/api/account/sessions/revoke", post(portal::revoke_session))
         .route("/api/pair/request", post(portal::request_pair))
         .route("/api/pair/poll/:code", get(portal::poll_pair))
+        .route("/api/pair/preview", post(portal::preview_pair))
         .route("/api/pair/approve", post(portal::approve_pair))
         .route("/api/qr", get(portal::qr_code_api))
         .route("/api/devices/rename", post(portal::rename_device))
         .route("/api/devices/revoke", post(portal::revoke_device))
-        .route("/api/extensions", get(portal::list_extensions).post(portal::create_extension))
+        .route(
+            "/api/extensions",
+            get(portal::list_extensions).post(portal::create_extension),
+        )
         .route("/api/extensions/toggle", post(portal::toggle_extension))
-        .route("/api/extensions/token", post(portal::update_extension_token))
+        .route(
+            "/api/extensions/token",
+            post(portal::update_extension_token),
+        )
         .route("/api/extensions/delete", post(portal::delete_extension))
+        .route("/api/skills", get(skills::list).post(skills::create))
+        .route(
+            "/api/skills/:slug",
+            patch(skills::update).delete(skills::remove),
+        )
         .route("/api/audit", get(portal::audit_logs))
+        .route(
+            "/api/artifacts",
+            get(artifacts::list).post(artifacts::create),
+        )
+        .route("/api/artifacts/transfer", post(artifacts::transfer))
+        .route("/api/artifacts/:id", delete(artifacts::remove))
+        .route("/api/artifacts/:id/retention", post(artifacts::retention))
+        .route(
+            "/api/artifacts/:id/chunks/:offset",
+            get(artifacts::download).put(artifacts::append),
+        )
+        .route("/api/artifacts/:id/finalize", post(artifacts::finish))
+        .route(
+            "/api/pty/:device/sessions",
+            get(pty::list).post(pty::create),
+        )
+        .route("/api/pty/:device/sessions/:id", post(pty::control))
+        .route("/api/kaggle/connections", get(kaggle::list).post(kaggle::create))
+        .route("/api/kaggle/connections/:id", delete(kaggle::disconnect).patch(kaggle::update))
+        .route("/api/kaggle/connections/:id/check", post(kaggle::check))
+        .route("/api/kaggle/connections/:id/verify", post(kaggle::verify))
+        .route("/api/kaggle/connections/:id/preferences", patch(kaggle::update_preferences))
+        .route("/api/kaggle/connections/:id/notebooks", get(kaggle::notebooks))
+        .route("/api/kaggle/connections/:id/datasets", get(kaggle::datasets))
+        .route("/api/kaggle/approvals", post(kaggle::create_approval))
+        .route("/api/kaggle/runs", post(kaggle::submit_run))
+        .route("/api/kaggle/runs/batch", post(kaggle::submit_batch))
+        .route(
+            "/api/github/connections",
+            get(github_conn::list).post(github_conn::create),
+        )
+        .route(
+            "/api/github/connections/:id",
+            delete(github_conn::disconnect),
+        )
+        .route(
+            "/api/github/connections/:id/repos",
+            get(github_conn::repos),
+        )
+        .route(
+            "/api/github/connections/:id/ref",
+            get(github_conn::resolve_repo_ref),
+        )
+        .route("/api/jobs", get(jobs::list).post(jobs::submit))
+        .route("/api/jobs/:id/cancel", post(jobs::cancel))
+        .route("/api/runs", get(runs::list).post(runs::submit))
+        .route("/api/runs/providers", get(runs::providers))
+        .route("/api/runs/:id", get(runs::detail))
+        .route("/api/runs/:id/artifacts", get(runs::artifacts))
+        .route("/api/runs/:id/import", post(runs::import))
+        .route("/api/runs/:id/cancel", post(runs::cancel))
+        .route("/api/runs/:id/wandb", post(kaggle::link_wandb))
+        .route(
+            "/api/terminal/:device/jobs",
+            get(terminal::history).post(terminal::execute),
+        )
         // MCP OAuth 2.0 + PKCE + Dynamic Client Registration (ChatGPT & Claude.ai Web)
         .route(
             "/.well-known/oauth-protected-resource",
+            get(oauth::protected_resource),
+        )
+        .route(
+            "/.well-known/oauth-protected-resource/mcp",
             get(oauth::protected_resource),
         )
         .route(
@@ -120,10 +212,15 @@ async fn main() -> anyhow::Result<()> {
             shield::throttle,
         ))
         .layer(middleware::from_fn(shield::headers))
+        .layer(trace::http_layer())
         .with_state(state);
 
     info!("Pluxa Hub v0.2.0 listening on http://{}", bind);
     let listener = tokio::net::TcpListener::bind(&bind).await?;
-    axum::serve(listener, app).await?;
+    axum::serve(
+        listener,
+        app.into_make_service_with_connect_info::<std::net::SocketAddr>(),
+    )
+    .await?;
     Ok(())
 }

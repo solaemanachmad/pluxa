@@ -1,0 +1,76 @@
+name: Quality checks
+on:
+  pull_request:
+  push:
+    branches: ['feat/**']
+permissions:
+  contents: read
+jobs:
+  rust:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - run: npm ci
+        working-directory: web
+      - run: npm run build
+        working-directory: web
+      - run: cargo test --workspace --locked
+  web:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: web
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - run: npm ci
+      - run: npm run build
+  integration:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:15-bookworm
+        env:
+          POSTGRES_USER: phase1
+          POSTGRES_PASSWORD: phase1_ci_only
+          POSTGRES_DB: phase1
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd "pg_isready -U phase1 -d phase1"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 12
+    env:
+      DATABASE_URL: postgresql://phase1:phase1_ci_only@127.0.0.1:5432/phase1
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: npm ci
+        working-directory: web
+      - run: npm run build
+        working-directory: web
+      - run: cargo build --workspace --locked
+      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends xvfb xauth x11-utils
+      - run: xvfb-run -a -s "-screen 0 800x600x24 -nolisten tcp" sh tests/with_x11.sh
+      - run: python3 tests/runs_smoke.py
+      - run: python3 -m unittest discover -s extensions/kaggle -v
+      - run: python3 tests/kaggle_connections_smoke.py
+      - run: docker compose -f compose.dev.yml config --quiet
+        env:
+          DEV_DB_PASSWORD: phase1_ci_only
+          DEV_HUB_TOKEN: phase1_ci_only

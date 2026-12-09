@@ -17,10 +17,34 @@ futures = "0.3"
 reqwest = { version = "0.12", features = ["json", "native-tls"] }
 async-trait = "0.1"
 data-encoding = "2.6"
+cap-std = "4.0.3"
+sha2 = "0.10"
+uuid.workspace = true
+arboard = { version = "3.7", default-features = false, features = ["wayland-data-control"] }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+x11rb = "0.13"
+enigo = { version = "0.6", default-features = false, features = ["x11rb"] }
+portable-pty = "0.9"
+image = { version = "0.25", default-features = false, features = ["jpeg"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+xcap = "0.9"
+enigo = "0.6"
+image = { version = "0.25", default-features = false, features = ["jpeg"] }
 
 [target.'cfg(windows)'.dependencies]
+enigo = "0.6"
+portable-pty = "0.9"
 windows-sys = { version = "0.59", features = [
   "Win32_Foundation",
+  "Win32_Security",
+  "Win32_System_JobObjects",
+  "Win32_System_Threading",
+  "Win32_Storage_FileSystem",
   "Win32_Graphics_Gdi",
   "Win32_UI_WindowsAndMessaging",
   "Win32_UI_Input_KeyboardAndMouse",
