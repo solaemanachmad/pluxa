@@ -139,12 +139,23 @@ jobs:
 
           chmod +x ~/pluxa/bin/agent-macos-arm64
           cd ~/pluxa
-          for svc in caddy nginx apache2 httpd; do
+          for svc in caddy nginx apache2 httpd traefik haproxy; do
             if systemctl is-active --quiet "$svc" 2>/dev/null; then
               echo "==> Stopping conflicting host service: $svc"
               sudo systemctl disable --now "$svc" || true
             fi
           done
+          if ! $DOCKER ps --format '{{.Names}}' | grep -qx pluxa-caddy; then
+            echo "==> Checking host sockets on ports 80/443 before starting pluxa-caddy:"
+            sudo ss -tulpn | grep -E ':80\b|:443\b' || true
+            for proc in caddy nginx traefik haproxy; do
+              if pgrep -x "$proc" >/dev/null 2>&1; then
+                echo "==> Stopping legacy host process: $proc"
+                sudo pkill -x "$proc" || true
+                sleep 1
+              fi
+            done
+          fi
           echo "==> Building & starting Pluxa Core..."
           $DOCKER compose -f compose.yml up -d --build
 
