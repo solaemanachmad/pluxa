@@ -4,6 +4,17 @@ on:
   push:
     branches: [main]
   workflow_dispatch:
+    inputs:
+      fresh_reset:
+        description: "Reset old containers, volumes, and directories on production before deploying fresh"
+        required: false
+        type: boolean
+        default: false
+      admin_email:
+        description: "Optional PLUXA_SUPER_ADMIN_EMAIL for first-time .env generation"
+        required: false
+        type: string
+        default: ""
 
 permissions:
   contents: write
@@ -37,7 +48,7 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
-  # Job 2: Auto-Deploy to Oracle Cloud Production via GitHub 'production' environment
+  # Job 2: Auto-Deploy Pluxa Core + Pluxa Research to Oracle Production
   deploy-oracle:
     needs: build-agents
     runs-on: ubuntu-latest
@@ -56,6 +67,8 @@ jobs:
           ORACLE_HOST: ${{ secrets.ORACLE_HOST }}
           ORACLE_USER: ${{ secrets.ORACLE_USER }}
           ORACLE_SSH_KEY: ${{ secrets.ORACLE_SSH_KEY }}
+          FRESH_RESET: ${{ inputs.fresh_reset == true && 'true' || 'false' }}
+          ADMIN_EMAIL: ${{ inputs.admin_email || '' }}
         run: |
           set -euo pipefail
           test -n "$ORACLE_HOST"
@@ -68,16 +81,101 @@ jobs:
           chmod 600 "$credentials/key"
           SSH_OPTS="-i $credentials/key -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=accept-new -o ConnectTimeout=15 -o ServerAliveInterval=30"
 
-          ssh $SSH_OPTS "$ORACLE_USER@$ORACLE_HOST" "mkdir -p ~/pluxa/bin"
+          ssh $SSH_OPTS "$ORACLE_USER@$ORACLE_HOST" bash -s -- "$FRESH_RESET" "$ADMIN_EMAIL" <<'REMOTE_PREP'
+          set -euo pipefail
+          FRESH_RESET="${1:-false}"
+          ADMIN_EMAIL="${2:-}"
+
+          DOCKER="docker"
+          if ! docker info >/dev/null 2>&1; then
+            DOCKER="sudo docker"
+          fi
+
+          if [ "$FRESH_RESET" = "true" ]; then
+            echo "==> Fresh reset requested: cleaning old containers, volumes, and legacy folders..."
+            $DOCKER ps -aq | xargs -r $DOCKER rm -f
+            $DOCKER volume prune -af
+            $DOCKER network prune -f
+            rm -rf ~/pluxa ~/pluxa-research ~/mcp-hub
+          fi
+
+          if [ ! -d ~/pluxa/.git ]; then
+            git clone https://github.com/solaemanachmad/pluxa.git ~/pluxa
+          fi
+          cd ~/pluxa
+          git fetch origin main
+          git checkout main
+          git pull --ff-only origin main
+          mkdir -p ~/pluxa/bin
+
+          if [ ! -f ~/pluxa/.env ]; then
+            echo "==> Generating fresh ~/pluxa/.env (secrets stay strictly on server)..."
+            cat > ~/pluxa/.env <<EOF
+          PLUXA_PUBLIC_URL=https://pluxa.tech
+          PLUXA_TOKEN=$(openssl rand -hex 32)
+          PLUXA_DB_PASS=$(openssl rand -hex 32)
+          PLUXA_KAGGLE_STORAGE_KEY=$(openssl rand -base64 32)
+          PLUXA_SUPER_ADMIN_EMAIL=${ADMIN_EMAIL}
+          PLUXA_SIGNUP=false
+          PLUXA_SIGNUP_REQUIRE_EMAIL=false
+          RESEND_API_KEY=
+          MAIL_FROM=Pluxa <noreply@pluxa.tech>
+          RESEARCH_URL=https://research.pluxa.tech
+          NINE_ROUTER_URL=https://router.pluxa.tech/v1
+          EOF
+            chmod 600 ~/pluxa/.env
+          fi
+          REMOTE_PREP
+
           scp $SSH_OPTS release/win/agent.exe "$ORACLE_USER@$ORACLE_HOST:~/pluxa/bin/agent.exe"
           scp $SSH_OPTS release/macos/agent "$ORACLE_USER@$ORACLE_HOST:~/pluxa/bin/agent-macos-arm64"
-          ssh $SSH_OPTS "$ORACLE_USER@$ORACLE_HOST" "
-            set -euo pipefail
-            chmod +x ~/pluxa/bin/agent-macos-arm64
-            cd ~/pluxa
-            git fetch origin main
-            git checkout main
-            git pull --ff-only origin main
-            docker compose -f compose.yml up -d --build
-            docker image prune -f
-          "
+
+          ssh $SSH_OPTS "$ORACLE_USER@$ORACLE_HOST" bash -s <<'REMOTE_DEPLOY'
+          set -euo pipefail
+          DOCKER="docker"
+          if ! docker info >/dev/null 2>&1; then
+            DOCKER="sudo docker"
+          fi
+
+          chmod +x ~/pluxa/bin/agent-macos-arm64
+          cd ~/pluxa
+          echo "==> Building & starting Pluxa Core..."
+          $DOCKER compose -f compose.yml up -d --build
+
+          if [ ! -d ~/pluxa-research/.git ]; then
+            git clone https://github.com/solaemanachmad/pluxa-research.git ~/pluxa-research
+          fi
+          cd ~/pluxa-research
+          git fetch origin main
+          git checkout main
+          git pull --ff-only origin main
+
+          if [ ! -f ~/pluxa-research/.env ]; then
+            echo "==> Generating fresh ~/pluxa-research/.env (DB=research, USER=pluxa)..."
+            cat > ~/pluxa-research/.env <<EOF
+          EXTENSION_MODE=research
+          HUB_TOKEN=$(openssl rand -hex 32)
+          POSTGRES_DB=research
+          POSTGRES_USER=pluxa
+          POSTGRES_PASSWORD=$(openssl rand -hex 32)
+          AI_API_KEY=
+          EOF
+            chmod 600 ~/pluxa-research/.env
+          fi
+
+          echo "==> Building & starting Pluxa Research (v0.3.0)..."
+          $DOCKER compose -f compose.pluxa.yml up -d --build
+          $DOCKER image prune -f
+
+          echo "==> Waiting for health checks..."
+          for i in $(seq 1 20); do
+            if curl -fsS http://127.0.0.1:8080/health >/dev/null 2>&1; then
+              break
+            fi
+            sleep 3
+          done
+          echo -n "Pluxa Core: "
+          curl -fsS http://127.0.0.1:8080/health && echo ""
+          echo -n "Pluxa Research: "
+          $DOCKER exec pluxa-research curl -fsS http://127.0.0.1:8000/health && echo ""
+          REMOTE_DEPLOY
