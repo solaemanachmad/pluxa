@@ -244,6 +244,101 @@ impl GitHubClient {
             "message": message,
         }))
     }
+
+    pub async fn list_branches(&self, token: &str, repo: &str) -> Result<Vec<Value>> {
+        let (owner, name) = valid_repo(repo).ok_or_else(|| anyhow!("Invalid owner/repo."))?;
+        let mut url = self
+            .base
+            .join(&format!("repos/{owner}/{name}/branches"))?;
+        url.query_pairs_mut().append_pair("per_page", "100");
+        let resp = self
+            .http
+            .get(url)
+            .bearer_auth(token)
+            .header("Accept", "application/vnd.github+json")
+            .send()
+            .await?;
+        ensure!(
+            resp.status().is_success(),
+            "GitHub branches lookup returned HTTP {}.",
+            resp.status()
+        );
+        let items: Vec<Value> = resp.json().await.unwrap_or_default();
+        Ok(items
+            .into_iter()
+            .filter_map(|item| {
+                let branch_name = item.get("name")?.as_str()?.trim().to_string();
+                if branch_name.is_empty() {
+                    return None;
+                }
+                let sha = item
+                    .get("commit")
+                    .and_then(|c| c.get("sha"))
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string();
+                Some(json!({ "name": branch_name, "sha": sha }))
+            })
+            .collect())
+    }
+
+    pub async fn list_notebooks(
+        &self,
+        token: &str,
+        repo: &str,
+        git_ref: &str,
+    ) -> Result<Vec<String>> {
+        let (owner, name) = valid_repo(repo).ok_or_else(|| anyhow!("Invalid owner/repo."))?;
+        let clean_ref = git_ref.trim();
+        ensure!(
+            !clean_ref.is_empty()
+                && clean_ref.len() <= 128
+                && clean_ref
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'/')),
+            "Invalid git ref."
+        );
+        let mut url = self
+            .base
+            .join(&format!("repos/{owner}/{name}/git/trees/"))?;
+        url.path_segments_mut()
+            .map_err(|_| anyhow!("Invalid URL"))?
+            .pop_if_empty()
+            .push(clean_ref);
+        url.query_pairs_mut().append_pair("recursive", "1");
+        let resp = self
+            .http
+            .get(url)
+            .bearer_auth(token)
+            .header("Accept", "application/vnd.github+json")
+            .send()
+            .await?;
+        ensure!(
+            resp.status().is_success(),
+            "GitHub tree lookup returned HTTP {}.",
+            resp.status()
+        );
+        let body: Value = resp.json().await?;
+        let mut paths: Vec<String> = body
+            .get("tree")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(|entry| {
+                if entry.get("type").and_then(Value::as_str) != Some("blob") {
+                    return None;
+                }
+                let path = entry.get("path")?.as_str()?.trim();
+                if !path.ends_with(".ipynb") || path.contains(".ipynb_checkpoints/") {
+                    return None;
+                }
+                Some(path.to_string())
+            })
+            .collect();
+        paths.sort();
+        paths.truncate(200);
+        Ok(paths)
+    }
 }
 
 #[derive(Deserialize)]
@@ -567,6 +662,57 @@ pub async fn resolve_repo_ref(
     }
 }
 
+#[derive(Deserialize)]
+pub struct BranchesQuery {
+    pub repo: String,
+}
+
+pub async fn branches(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    Query(q): Query<BranchesQuery>,
+    headers: HeaderMap,
+) -> Response {
+    let Some(user) = principal(&state, &headers).await else {
+        return error(StatusCode::UNAUTHORIZED, "Sign in to list GitHub branches.");
+    };
+    let (_, _, token) = match resolve_connection_token(&state, &user.user_id, Some(&id)).await {
+        Ok(v) => v,
+        Err(e) => return error(StatusCode::NOT_FOUND, &e.to_string()),
+    };
+    let client = match GitHubClient::new(&api_base()) {
+        Ok(c) => c,
+        Err(e) => return error(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()),
+    };
+    match client.list_branches(&token, &q.repo).await {
+        Ok(branches) => (StatusCode::OK, Json(json!({ "ok": true, "branches": branches }))),
+        Err(e) => error(StatusCode::BAD_GATEWAY, &e.to_string()),
+    }
+}
+
+pub async fn notebooks(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    Query(q): Query<RefQuery>,
+    headers: HeaderMap,
+) -> Response {
+    let Some(user) = principal(&state, &headers).await else {
+        return error(StatusCode::UNAUTHORIZED, "Sign in to list GitHub notebooks.");
+    };
+    let (_, _, token) = match resolve_connection_token(&state, &user.user_id, Some(&id)).await {
+        Ok(v) => v,
+        Err(e) => return error(StatusCode::NOT_FOUND, &e.to_string()),
+    };
+    let client = match GitHubClient::new(&api_base()) {
+        Ok(c) => c,
+        Err(e) => return error(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()),
+    };
+    match client.list_notebooks(&token, &q.repo, &q.git_ref).await {
+        Ok(notebooks) => (StatusCode::OK, Json(json!({ "ok": true, "notebooks": notebooks }))),
+        Err(e) => error(StatusCode::BAD_GATEWAY, &e.to_string()),
+    }
+}
+
 pub async fn mcp_list_repos(
     state: &AppState,
     principal: &AuthPrincipal,
@@ -658,6 +804,28 @@ mod tests {
                         "commit": { "message": "Initial training script" }
                     }))
                 }),
+            )
+            .route(
+                "/repos/octocat/ml-train/branches",
+                get(|| async {
+                    Json(json!([
+                        { "name": "main", "commit": { "sha": "0123456789abcdef0123456789abcdef01234567" } },
+                        { "name": "dev", "commit": { "sha": "fedcba9876543210fedcba9876543210fedcba98" } }
+                    ]))
+                }),
+            )
+            .route(
+                "/repos/octocat/ml-train/git/trees/main",
+                get(|| async {
+                    Json(json!({
+                        "tree": [
+                            { "path": "README.md", "type": "blob" },
+                            { "path": "notebooks/train.ipynb", "type": "blob" },
+                            { "path": ".ipynb_checkpoints/train-checkpoint.ipynb", "type": "blob" },
+                            { "path": "eval.ipynb", "type": "blob" }
+                        ]
+                    }))
+                }),
             );
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
@@ -672,5 +840,10 @@ mod tests {
         assert_eq!(repos[0].full_name, "octocat/ml-train");
         let info = client.resolve_ref("tok", "octocat/ml-train", "main").await.unwrap();
         assert_eq!(info["sha"], "0123456789abcdef0123456789abcdef01234567");
+        let branches = client.list_branches("tok", "octocat/ml-train").await.unwrap();
+        assert_eq!(branches.len(), 2);
+        assert_eq!(branches[0]["name"], "main");
+        let nbs = client.list_notebooks("tok", "octocat/ml-train", "main").await.unwrap();
+        assert_eq!(nbs, vec!["eval.ipynb".to_string(), "notebooks/train.ipynb".to_string()]);
     }
 }

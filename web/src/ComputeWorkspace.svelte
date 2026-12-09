@@ -35,18 +35,27 @@
   // Source (GitHub)
   let selectedGhId = $state('');
   let ghRepos = $state([]);
-  let sourceRepo = $state('solaemanachmad/pluxa');
-  let sourcePath = $state('notebooks/train.ipynb');
+  let ghReposLoading = $state(false);
+  let ghBranches = $state([]);
+  let ghBranchesLoading = $state(false);
+  let ghNotebooks = $state([]);
+  let ghNotebooksLoading = $state(false);
+  let customRepoMode = $state(false);
+  let customBranchMode = $state(false);
+  let customPathMode = $state(false);
+  let sourceRepo = $state('');
+  let sourcePath = $state('');
   let gitBranch = $state('main');
-  let revision = $state('main');
+  let revision = $state('');
   let resolvingSha = $state(false);
 
   // Parallel Targets (1..N Kaggle accounts)
   let targets = $state([
-    { key: 1, connection_id: '', action: 'push', target: '', accelerator: 'gpu' },
+    { key: 1, connection_id: '', action: 'push', target: '', accelerator: 'gpu', customTarget: false },
   ]);
   let nextKey = 2;
   let submitBusy = $state(false);
+  let notebooksByConn = $state({});
 
   // Notebook Discovery
   let browseConnId = $state('');
@@ -153,19 +162,97 @@
 
   async function fetchRepos(connId) {
     if (!connId) return;
+    ghReposLoading = true;
     try {
       const res = await fetch(`/api/github/connections/${encodeURIComponent(connId)}/repos`, {
         headers: { Authorization: 'Bearer ' + token },
       });
       const data = await res.json();
-      if (res.ok) ghRepos = data.repos || [];
+      if (res.ok) {
+        ghRepos = data.repos || [];
+        if (ghRepos.length > 0) {
+          customRepoMode = false;
+          const existing = ghRepos.find((r) => r.full_name === sourceRepo);
+          const chosen = existing || ghRepos[0];
+          sourceRepo = chosen.full_name;
+          gitBranch = chosen.default_branch || 'main';
+          await fetchRepoBranches(connId, sourceRepo, gitBranch);
+        }
+      }
     } catch {
       // Manual repo entry remains available
+    } finally {
+      ghReposLoading = false;
     }
   }
 
-  async function resolveCommitSha() {
-    if (!selectedGhId || !sourceRepo.trim()) return;
+  async function fetchRepoBranches(connId = selectedGhId, repo = sourceRepo, preferredBranch = '') {
+    if (!connId || !repo.trim()) {
+      ghBranches = [];
+      ghNotebooks = [];
+      return;
+    }
+    ghBranchesLoading = true;
+    try {
+      const params = new URLSearchParams({ repo: repo.trim() });
+      const res = await fetch(
+        `/api/github/connections/${encodeURIComponent(connId)}/branches?${params}`,
+        { headers: { Authorization: 'Bearer ' + token } }
+      );
+      const data = await res.json();
+      if (res.ok) {
+        ghBranches = data.branches || [];
+        if (ghBranches.length > 0) {
+          customBranchMode = false;
+          const chosen =
+            ghBranches.find((b) => b.name === preferredBranch) ||
+            ghBranches.find((b) => b.name === gitBranch) ||
+            ghBranches[0];
+          gitBranch = chosen.name;
+          if (chosen.sha) revision = chosen.sha;
+          await fetchRepoNotebooks(connId, repo, chosen.sha || chosen.name);
+        } else {
+          await fetchRepoNotebooks(connId, repo, gitBranch || 'main');
+        }
+      }
+    } catch {
+      ghBranches = [];
+    } finally {
+      ghBranchesLoading = false;
+    }
+  }
+
+  async function fetchRepoNotebooks(connId = selectedGhId, repo = sourceRepo, ref = revision || gitBranch) {
+    if (!connId || !repo.trim() || !ref.trim()) {
+      ghNotebooks = [];
+      return;
+    }
+    ghNotebooksLoading = true;
+    try {
+      const params = new URLSearchParams({ repo: repo.trim(), ref: ref.trim() });
+      const res = await fetch(
+        `/api/github/connections/${encodeURIComponent(connId)}/notebooks?${params}`,
+        { headers: { Authorization: 'Bearer ' + token } }
+      );
+      const data = await res.json();
+      if (res.ok) {
+        ghNotebooks = data.notebooks || [];
+        if (ghNotebooks.length > 0) {
+          customPathMode = false;
+          if (!ghNotebooks.includes(sourcePath)) {
+            sourcePath = ghNotebooks[0];
+          }
+        }
+      }
+    } catch {
+      ghNotebooks = [];
+    } finally {
+      ghNotebooksLoading = false;
+    }
+  }
+
+  async function resolveCommitSha(silent = false) {
+    if (!selectedGhId || !sourceRepo.trim()) return '';
     resolvingSha = true;
     try {
       const params = new URLSearchParams({
@@ -179,11 +266,33 @@
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || 'Could not resolve commit SHA.');
       revision = data.commit.sha;
-      notify(`Pinned ${data.commit.repo}@${data.commit.sha.slice(0, 7)}`);
+      if (!silent) {
+        notify(`Pinned ${data.commit.repo}@${data.commit.sha.slice(0, 7)}`);
+      }
+      return data.commit.sha;
     } catch (e) {
-      notify(e.message, 'error');
+      if (!silent) notify(e.message, 'error');
+      return '';
     } finally {
       resolvingSha = false;
+    }
+  }
+
+  async function ensureConnNotebooks(connId) {
+    if (!connId || notebooksByConn[connId]) return;
+    try {
+      const params = new URLSearchParams({ page: '1', page_size: '50', group: 'mine' });
+      const res = await fetch(
+        `/api/kaggle/connections/${encodeURIComponent(connId)}/notebooks?${params}`,
+        { headers: { Authorization: 'Bearer ' + token } }
+      );
+      const data = await res.json();
+      if (res.ok) {
+        const list = data.notebooks || [];
+        notebooksByConn = { ...notebooksByConn, [connId]: list };
+      }
+    } catch {
+      // Manual target input remains available
     }
   }
 
@@ -205,6 +314,18 @@
       if (!res.ok) throw new Error(data.error || 'Could not load notebooks.');
       notebooks = data.notebooks || [];
       nbPage = page;
+      if (nbGroup === 'mine' && page === 1 && !nbSearch.trim()) {
+        notebooksByConn = { ...notebooksByConn, [connId]: notebooks };
+        // Pre-select first owned notebook on target[0] if still empty or trailing slash
+        if (
+          notebooks.length > 0 &&
+          targets[0]?.connection_id === connId &&
+          targets[0]?.action === 'push' &&
+          (!targets[0].target || targets[0].target.endsWith('/'))
+        ) {
+          targets[0].target = notebooks[0].reference;
+        }
+      }
     } catch (e) {
       notify(e.message, 'error');
     } finally {
@@ -312,16 +433,21 @@
   function addParallelTarget() {
     if (targets.length >= 8) return;
     const nextConn = kaggleConns[targets.length % kaggleConns.length] || kaggleConns[0];
+    const connId = nextConn?.id || '';
+    if (connId) ensureConnNotebooks(connId);
+    const cached = connId ? notebooksByConn[connId] : null;
     targets = [
       ...targets,
       {
         key: nextKey++,
-        connection_id: nextConn?.id || '',
+        connection_id: connId,
         action: 'push',
         target:
+          cached?.[0]?.reference ||
           nextConn?.notebook ||
           (nextConn?.kaggle_username ? `${nextConn.kaggle_username}/` : ''),
         accelerator: 'gpu',
+        customTarget: false,
       },
     ];
   }
@@ -333,7 +459,7 @@
 
   function useNotebookInRun(ref) {
     targets = targets.map((t, i) =>
-      i === 0 ? { ...t, connection_id: browseConnId, target: ref, action: 'push' } : t
+      i === 0 ? { ...t, connection_id: browseConnId, target: ref, action: 'push', customTarget: false } : t
     );
     subTab = 'run';
   }
@@ -343,13 +469,18 @@
     if (submitBusy) return;
     submitBusy = true;
     try {
+      let resolvedRev = revision.trim();
+      if (!/^[0-9a-f]{40}$/i.test(resolvedRev) && selectedGhId && sourceRepo.trim()) {
+        const pinned = await resolveCommitSha(true);
+        if (pinned) resolvedRev = pinned;
+      }
       const cleanItems = targets.map((t) => ({
         connection_id: t.connection_id,
         action: t.action,
         target: normalizeRef(t.target),
         source_repo: sourceRepo.trim(),
         source_path: sourcePath.trim(),
-        revision: revision.trim(),
+        revision: resolvedRev,
         accelerator: t.accelerator,
       }));
       const batchKey = `kg-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
@@ -497,70 +628,218 @@
             <div class="compute-section-head">
               <h3><GitBranch size={14} aria-hidden="true" /> 1. Source Code (GitHub)</h3>
               {#if githubConns.length > 0}
-                <select
-                  class="select"
-                  bind:value={selectedGhId}
-                  onchange={() => fetchRepos(selectedGhId)}
-                  aria-label="Select GitHub account"
-                >
-                  {#each githubConns as gh (gh.id)}
-                    <option value={gh.id}>@{gh.github_username} ({gh.label})</option>
-                  {/each}
-                </select>
+                <div class="compute-gh-picker">
+                  <select
+                    class="select"
+                    bind:value={selectedGhId}
+                    onchange={() => fetchRepos(selectedGhId)}
+                    aria-label="Select GitHub account"
+                  >
+                    {#each githubConns as gh (gh.id)}
+                      <option value={gh.id}>@{gh.github_username} ({gh.label})</option>
+                    {/each}
+                  </select>
+                  <IconButton
+                    label="Refresh GitHub repositories"
+                    disabled={ghReposLoading || ghBranchesLoading}
+                    onclick={() => fetchRepos(selectedGhId)}
+                  >
+                    <RefreshCw size={14} class={ghReposLoading ? 'spin' : ''} aria-hidden="true" />
+                  </IconButton>
+                </div>
               {/if}
             </div>
 
-            {#if githubConns.length > 0 && ghRepos.length > 0}
-              <div class="field-grid-2">
-                <label class="field">
-                  <span class="field-label">Repository</span>
+            <div class="field-grid-2">
+              <label class="field">
+                <span class="field-label">Repository</span>
+                {#if githubConns.length > 0 && ghRepos.length > 0 && !customRepoMode}
                   <select
                     class="select"
-                    bind:value={sourceRepo}
-                    onchange={() => {
-                      const found = ghRepos.find((r) => r.full_name === sourceRepo);
-                      if (found) {
-                        gitBranch = found.default_branch;
-                        revision = found.default_branch;
+                    value={sourceRepo}
+                    onchange={(e) => {
+                      const val = e.currentTarget.value;
+                      if (val === '__custom__') {
+                        customRepoMode = true;
+                        ghBranches = [];
+                        ghNotebooks = [];
+                        return;
                       }
+                      sourceRepo = val;
+                      const found = ghRepos.find((r) => r.full_name === val);
+                      gitBranch = found?.default_branch || 'main';
+                      fetchRepoBranches(selectedGhId, val, gitBranch);
                     }}
                   >
                     {#each ghRepos as repo (repo.full_name)}
-                      <option value={repo.full_name}>{repo.full_name}{repo.private ? ' (private)' : ''}</option>
+                      <option value={repo.full_name}>
+                        {repo.full_name}{repo.private ? ' (private)' : ''}
+                      </option>
                     {/each}
+                    <option value="__custom__">Custom owner/repo…</option>
                   </select>
-                </label>
-                <label class="field">
-                  <span class="field-label">Branch / Tag</span>
-                  <div style="display:flex;gap:6px">
-                    <input class="input mono" type="text" bind:value={gitBranch} placeholder="main" />
-                    <button type="button" class="btn btn-sm" onclick={resolveCommitSha} disabled={resolvingSha}>
-                      {resolvingSha ? 'Pinning…' : 'Pin SHA'}
-                    </button>
+                {:else}
+                  <div class="compute-inline-field">
+                    <input
+                      class="input mono"
+                      type="text"
+                      bind:value={sourceRepo}
+                      placeholder="owner/repo"
+                      required
+                      onblur={() => {
+                        if (selectedGhId && sourceRepo.includes('/')) {
+                          fetchRepoBranches(selectedGhId, sourceRepo, gitBranch);
+                        }
+                      }}
+                    />
+                    {#if ghRepos.length > 0}
+                      <button
+                        type="button"
+                        class="btn btn-sm"
+                        onclick={() => {
+                          customRepoMode = false;
+                          sourceRepo = ghRepos[0].full_name;
+                          fetchRepoBranches(selectedGhId, sourceRepo, ghRepos[0].default_branch);
+                        }}
+                      >
+                        List
+                      </button>
+                    {/if}
                   </div>
-                </label>
-              </div>
-            {:else}
-              <div class="field-grid-2">
-                <label class="field">
-                  <span class="field-label">Repository (owner/repo)</span>
-                  <input class="input mono" type="text" bind:value={sourceRepo} placeholder="owner/repo" />
-                </label>
-                <label class="field">
-                  <span class="field-label">Revision (branch or commit SHA)</span>
-                  <input class="input mono" type="text" bind:value={revision} placeholder="main" required />
-                </label>
-              </div>
-            {/if}
+                {/if}
+              </label>
+
+              <label class="field">
+                <span class="field-label">
+                  Branch{ghBranchesLoading ? ' (loading…)' : ''}
+                </span>
+                {#if githubConns.length > 0 && ghBranches.length > 0 && !customBranchMode}
+                  <select
+                    class="select mono"
+                    value={gitBranch}
+                    onchange={(e) => {
+                      const val = e.currentTarget.value;
+                      if (val === '__custom__') {
+                        customBranchMode = true;
+                        return;
+                      }
+                      gitBranch = val;
+                      const found = ghBranches.find((b) => b.name === val);
+                      if (found?.sha) revision = found.sha;
+                      fetchRepoNotebooks(selectedGhId, sourceRepo, found?.sha || val);
+                    }}
+                  >
+                    {#each ghBranches as br (br.name)}
+                      <option value={br.name}>{br.name}</option>
+                    {/each}
+                    <option value="__custom__">Custom branch / tag…</option>
+                  </select>
+                {:else}
+                  <div class="compute-inline-field">
+                    <input
+                      class="input mono"
+                      type="text"
+                      bind:value={gitBranch}
+                      placeholder="main"
+                      onblur={() => {
+                        if (selectedGhId && sourceRepo.includes('/')) {
+                          resolveCommitSha(true).then((sha) =>
+                            fetchRepoNotebooks(selectedGhId, sourceRepo, sha || gitBranch)
+                          );
+                        }
+                      }}
+                    />
+                    {#if ghBranches.length > 0}
+                      <button
+                        type="button"
+                        class="btn btn-sm"
+                        onclick={() => {
+                          customBranchMode = false;
+                          gitBranch = ghBranches[0].name;
+                          if (ghBranches[0].sha) revision = ghBranches[0].sha;
+                          fetchRepoNotebooks(selectedGhId, sourceRepo, revision || gitBranch);
+                        }}
+                      >
+                        List
+                      </button>
+                    {/if}
+                  </div>
+                {/if}
+              </label>
+            </div>
 
             <div class="field-grid-2">
               <label class="field">
-                <span class="field-label">Notebook path</span>
-                <input class="input mono" type="text" bind:value={sourcePath} placeholder="notebooks/train.ipynb" />
+                <span class="field-label">
+                  Notebook (.ipynb){ghNotebooksLoading ? ' (scanning…)' : ''}
+                </span>
+                {#if githubConns.length > 0 && ghNotebooks.length > 0 && !customPathMode}
+                  <select
+                    class="select mono"
+                    value={sourcePath}
+                    onchange={(e) => {
+                      const val = e.currentTarget.value;
+                      if (val === '__custom__') {
+                        customPathMode = true;
+                        return;
+                      }
+                      sourcePath = val;
+                    }}
+                  >
+                    {#each ghNotebooks as nbPath (nbPath)}
+                      <option value={nbPath}>{nbPath}</option>
+                    {/each}
+                    <option value="__custom__">Custom .ipynb path…</option>
+                  </select>
+                {:else}
+                  <div class="compute-inline-field">
+                    <input
+                      class="input mono"
+                      type="text"
+                      bind:value={sourcePath}
+                      placeholder={
+                        githubConns.length > 0 && !ghNotebooksLoading && ghNotebooks.length === 0 && sourceRepo
+                          ? 'No .ipynb found — type path (e.g. train.ipynb)'
+                          : 'notebooks/train.ipynb'
+                      }
+                      required
+                    />
+                    {#if ghNotebooks.length > 0}
+                      <button
+                        type="button"
+                        class="btn btn-sm"
+                        onclick={() => {
+                          customPathMode = false;
+                          sourcePath = ghNotebooks[0];
+                        }}
+                      >
+                        List
+                      </button>
+                    {/if}
+                  </div>
+                {/if}
               </label>
+
               <label class="field">
-                <span class="field-label">Pinned revision</span>
-                <input class="input mono" type="text" bind:value={revision} required />
+                <span class="field-label">Commit SHA</span>
+                <div class="compute-inline-field">
+                  <input
+                    class="input mono"
+                    type="text"
+                    bind:value={revision}
+                    placeholder="Auto-pinned from branch"
+                    required
+                  />
+                  {#if githubConns.length > 0}
+                    <IconButton
+                      label="Refresh latest commit SHA"
+                      disabled={resolvingSha || !sourceRepo.trim()}
+                      onclick={() => resolveCommitSha(false)}
+                    >
+                      <RefreshCw size={14} class={resolvingSha ? 'spin' : ''} aria-hidden="true" />
+                    </IconButton>
+                  {/if}
+                </div>
               </label>
             </div>
           </div>
@@ -582,14 +861,22 @@
 
             <div class="compute-targets">
               {#each targets as item, idx (item.key)}
+                {@const connNotebooks = notebooksByConn[item.connection_id] || []}
+                {@const useTargetSelect =
+                  item.action === 'push' && connNotebooks.length > 0 && !item.customTarget}
                 <div class="compute-target-row">
                   <select
                     class="select"
                     bind:value={item.connection_id}
                     aria-label={`Kaggle account ${idx + 1}`}
-                    onchange={() => {
+                    onchange={async () => {
+                      item.customTarget = false;
+                      await ensureConnNotebooks(item.connection_id);
+                      const list = notebooksByConn[item.connection_id] || [];
                       const conn = kaggleConns.find((c) => c.id === item.connection_id);
-                      if (conn) {
+                      if (item.action === 'push' && list.length > 0) {
+                        item.target = list[0].reference;
+                      } else if (conn) {
                         item.target =
                           conn.notebook ||
                           (conn.kaggle_username ? `${conn.kaggle_username}/` : '');
@@ -602,17 +889,72 @@
                       </option>
                     {/each}
                   </select>
-                  <select class="select" bind:value={item.action} aria-label="Action">
+                  <select
+                    class="select"
+                    bind:value={item.action}
+                    aria-label="Action"
+                    onchange={() => {
+                      if (item.action === 'push') {
+                        item.customTarget = false;
+                        const list = notebooksByConn[item.connection_id] || [];
+                        if (list.length > 0 && (!item.target || item.target.endsWith('/'))) {
+                          item.target = list[0].reference;
+                        }
+                      } else {
+                        const conn = kaggleConns.find((c) => c.id === item.connection_id);
+                        if (conn?.kaggle_username && (!item.target || !item.target.includes('/'))) {
+                          item.target = `${conn.kaggle_username}/`;
+                        }
+                      }
+                    }}
+                  >
                     <option value="push">Push</option>
                     <option value="create">Create private</option>
                   </select>
-                  <input
-                    class="input mono"
-                    type="text"
-                    bind:value={item.target}
-                    placeholder="owner/notebook-slug"
-                    required
-                  />
+                  {#if useTargetSelect}
+                    <select
+                      class="select mono"
+                      value={connNotebooks.some((n) => n.reference === item.target) ? item.target : connNotebooks[0].reference}
+                      aria-label={`Target notebook ${idx + 1}`}
+                      onchange={(e) => {
+                        const val = e.currentTarget.value;
+                        if (val === '__custom__') {
+                          item.customTarget = true;
+                          return;
+                        }
+                        item.target = val;
+                      }}
+                    >
+                      {#each connNotebooks as nb (nb.reference)}
+                        <option value={nb.reference}>
+                          {nb.title ? `${nb.title} (${nb.reference})` : nb.reference}
+                        </option>
+                      {/each}
+                      <option value="__custom__">Custom owner/slug…</option>
+                    </select>
+                  {:else}
+                    <div class="compute-inline-field">
+                      <input
+                        class="input mono"
+                        type="text"
+                        bind:value={item.target}
+                        placeholder="owner/notebook-slug"
+                        required
+                      />
+                      {#if item.action === 'push' && connNotebooks.length > 0}
+                        <button
+                          type="button"
+                          class="btn btn-sm"
+                          onclick={() => {
+                            item.customTarget = false;
+                            item.target = connNotebooks[0].reference;
+                          }}
+                        >
+                          List
+                        </button>
+                      {/if}
+                    </div>
+                  {/if}
                   <select class="select" bind:value={item.accelerator} aria-label="Accelerator">
                     <option value="cpu">CPU</option>
                     <option value="gpu">GPU</option>
@@ -983,6 +1325,22 @@
     display: inline-flex;
     align-items: center;
     gap: 6px;
+  }
+  .compute-gh-picker {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    max-width: 100%;
+  }
+  .compute-inline-field {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+  }
+  .compute-inline-field .input {
+    flex: 1;
+    min-width: 0;
   }
   .compute-targets {
     display: grid;

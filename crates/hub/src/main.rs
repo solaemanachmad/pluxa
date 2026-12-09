@@ -173,6 +173,14 @@ async fn main() -> anyhow::Result<()> {
             "/api/github/connections/:id/ref",
             get(github_conn::resolve_repo_ref),
         )
+        .route(
+            "/api/github/connections/:id/branches",
+            get(github_conn::branches),
+        )
+        .route(
+            "/api/github/connections/:id/notebooks",
+            get(github_conn::notebooks),
+        )
         .route("/api/jobs", get(jobs::list).post(jobs::submit))
         .route("/api/jobs/:id/cancel", post(jobs::cancel))
         .route("/api/runs", get(runs::list).post(runs::submit))

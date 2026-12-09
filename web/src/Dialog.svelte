@@ -114,7 +114,9 @@
           <X size={15} aria-hidden="true" />
         </button>
       </div>
-      {@render children()}
+      <div class="dialog-body">
+        {@render children()}
+      </div>
     </div>
   </div>
 {/if}
