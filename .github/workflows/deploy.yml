@@ -139,6 +139,12 @@ jobs:
 
           chmod +x ~/pluxa/bin/agent-macos-arm64
           cd ~/pluxa
+          for svc in caddy nginx apache2 httpd; do
+            if systemctl is-active --quiet "$svc" 2>/dev/null; then
+              echo "==> Stopping conflicting host service: $svc"
+              sudo systemctl disable --now "$svc" || true
+            fi
+          done
           echo "==> Building & starting Pluxa Core..."
           $DOCKER compose -f compose.yml up -d --build
 
