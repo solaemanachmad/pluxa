@@ -1962,7 +1962,7 @@ async fn resolve_default_connection_id(
     .await?;
     ensure!(
         !rows.is_empty(),
-        "No Kaggle account connected. Add one in Account → Connections."
+        "No Kaggle account connected. Add one in Integrations → Accounts."
     );
     if rows.len() == 1 {
         return Ok(rows[0].get("id"));

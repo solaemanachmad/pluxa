@@ -339,6 +339,14 @@
   }
 
   function openIntegrations() {
+    expandProviderOnOpen = '';
+    switchTab('extensions');
+    fetchExtensions();
+  }
+
+  function openProviderAccounts(providerId = '') {
+    expandProviderOnOpen = providerId || '';
+    integrationsTab = 'accounts';
     switchTab('extensions');
     fetchExtensions();
   }
@@ -938,7 +946,7 @@
   let desktopWindowsLoading = $state(false);
   let desktopWindowDevice = $state('');
   let showWindowsDialog = $state(false);
-  let expandKaggleOnOpen = $state(false);
+  let expandProviderOnOpen = $state('');
 
   async function readDesktopWindows() {
     const device = selectedDevice?.device_id;
@@ -2764,8 +2772,8 @@
 
           {#if integrationsTab === 'accounts'}
             <div class="card-body integrations-accounts-body">
-              <GitHubConnections token={sessionToken} embedded={true} />
-              <KaggleConnections token={sessionToken} embedded={true} />
+              <GitHubConnections token={sessionToken} initialExpanded={expandProviderOnOpen === 'github'} embedded={true} />
+              <KaggleConnections token={sessionToken} initialExpanded={expandProviderOnOpen === 'kaggle'} embedded={true} />
             </div>
           {:else}
             <div class="extension-intro">
@@ -3037,11 +3045,7 @@
         <ComputeWorkspace
           token={sessionToken}
           onSubmitted={() => switchTab('jobs')}
-          onOpenConnections={() => {
-            expandKaggleOnOpen = true;
-            switchTab('account');
-            accountTab = 'connections';
-          }}
+          onOpenConnections={(providerId) => openProviderAccounts(providerId)}
         />
       {/if}
 
@@ -3051,7 +3055,7 @@
           {#snippet header()}
             <SegmentedTabs
               ariaLabel="Account sections"
-              maxWidth="460px"
+              maxWidth="360px"
               value={accountTab}
               onChange={(next) => {
                 accountTab = next;
@@ -3059,7 +3063,6 @@
               }}
               items={[
                 { id: 'profile', label: 'Profile' },
-                { id: 'connections', label: 'Connections' },
                 { id: 'security', label: 'Security' },
                 { id: 'sessions', label: 'Sessions' },
               ]}
@@ -3078,12 +3081,7 @@
             {/if}
           {/snippet}
 
-          {#if accountTab === 'connections'}
-            <div class="card-body integrations-accounts-body">
-              <GitHubConnections token={sessionToken} embedded={true} />
-              <KaggleConnections token={sessionToken} initialExpanded={expandKaggleOnOpen} embedded={true} />
-            </div>
-          {:else if accountTab === 'profile'}
+          {#if accountTab === 'profile'}
             <div class="card-body">
               <div class="field">
                 <span class="field-label">Email</span>

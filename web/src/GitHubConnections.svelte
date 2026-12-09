@@ -6,10 +6,14 @@
   import ConnectionSection from './ui/ConnectionSection.svelte';
   import IconButton from './ui/IconButton.svelte';
 
-  let { token, embedded = false } = $props();
+  let { token, initialExpanded = false, embedded = false } = $props();
   let connections = $state([]);
   let loading = $state(true);
   let expanded = $state(false);
+
+  $effect(() => {
+    if (initialExpanded) expanded = true;
+  });
   let adding = $state(false);
   let busy = $state(false);
   let label = $state('');

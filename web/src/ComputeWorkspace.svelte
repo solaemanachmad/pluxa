@@ -287,7 +287,7 @@
     {/if}
 
     <div class="compute-bar-actions">
-      <IconButton label="Manage accounts" onclick={onOpenConnections}>
+      <IconButton label="Manage accounts" onclick={() => onOpenConnections?.(provider)}>
         <Settings size={16} aria-hidden="true" />
       </IconButton>
     </div>
@@ -299,8 +299,8 @@
     <div class="empty-state">
       <Cpu size={28} strokeWidth={1.6} color="var(--text-muted)" aria-hidden="true" />
       <strong>No compute accounts connected</strong>
-      <span>Connect a Kaggle account in Integrations or Account → Connections to launch runs.</span>
-      <button type="button" class="btn btn-sm btn-primary" onclick={onOpenConnections}>
+      <span>Connect a Kaggle account in Integrations → Accounts to launch runs.</span>
+      <button type="button" class="btn btn-sm btn-primary" onclick={() => onOpenConnections?.(provider)}>
         Connect account
       </button>
     </div>

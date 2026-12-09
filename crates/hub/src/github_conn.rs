@@ -402,7 +402,7 @@ async fn resolve_connection_token(
             .bind(user_id)
             .fetch_all(state.db.pool())
             .await?;
-            ensure!(!rows.is_empty(), "No GitHub account connected. Add one in Account → Connections.");
+            ensure!(!rows.is_empty(), "No GitHub account connected. Add one in Integrations → Accounts.");
             ensure!(
                 rows.len() == 1,
                 "Multiple GitHub connections exist; specify connection_id."
