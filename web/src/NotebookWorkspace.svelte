@@ -663,11 +663,7 @@
       onChange={(next) => (activeTab = next)}
       items={[
         { id: 'notebook', label: 'Notebook', icon: Code2 },
-        {
-          id: 'config',
-          label: `Config${nbDatasets.length ? ` (${nbDatasets.length})` : ''}`,
-          icon: SlidersHorizontal,
-        },
+        { id: 'config', label: 'Config', icon: SlidersHorizontal },
         ...(!isCreate
           ? [{ id: 'outputs', label: `Outputs${nbFiles.length ? ` (${nbFiles.length})` : ''}`, icon: Terminal }]
           : []),
