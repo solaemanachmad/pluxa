@@ -9,46 +9,75 @@ permissions:
   contents: write
 
 jobs:
-  # Job 1: Verify & Build Windows + Linux Agent Binaries automatically
+  # Job 1: Build Windows + macOS ARM64 + Linux Agent Binaries automatically
   build-agents:
     strategy:
       matrix:
         include:
           - os: ubuntu-latest
-            target: x86_64-unknown-linux-gnu
             artifact: pluxa-agent-linux-amd64
             bin: target/release/agent
           - os: windows-latest
-            target: x86_64-pc-windows-msvc
-            artifact: pluxa-agent-windows-amd64.exe
+            artifact: pluxa-agent-windows-amd64
             bin: target/release/agent.exe
+          - os: macos-latest
+            artifact: pluxa-agent-macos-arm64
+            bin: target/release/agent
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       - name: Build Agent Release Binary
-        run: cargo build --release -p agent
+        run: cargo build --release --locked -p agent
       - name: Upload Agent Artifact
         uses: actions/upload-artifact@v4
         with:
           name: ${{ matrix.artifact }}
           path: ${{ matrix.bin }}
+          if-no-files-found: error
+          retention-days: 7
 
-  # Job 2: Auto-Deploy to Oracle Cloud VPS via SSH when pushed to main
+  # Job 2: Auto-Deploy to Oracle Cloud Production via GitHub 'production' environment
   deploy-oracle:
     needs: build-agents
     runs-on: ubuntu-latest
-    if: ${{ secrets.ORACLE_HOST != '' }}
+    environment: production
     steps:
-      - name: Deploy to Oracle Cloud via SSH
-        uses: appleboy/ssh-action@v1.0.3
+      - uses: actions/download-artifact@v4
         with:
-          host: ${{ secrets.ORACLE_HOST }}
-          username: ${{ secrets.ORACLE_USER }}
-          key: ${{ secrets.ORACLE_SSH_KEY }}
-          script: |
-            set -e
+          name: pluxa-agent-windows-amd64
+          path: release/win
+      - uses: actions/download-artifact@v4
+        with:
+          name: pluxa-agent-macos-arm64
+          path: release/macos
+      - name: Deploy to Oracle Production via SSH
+        env:
+          ORACLE_HOST: ${{ secrets.ORACLE_HOST }}
+          ORACLE_USER: ${{ secrets.ORACLE_USER }}
+          ORACLE_SSH_KEY: ${{ secrets.ORACLE_SSH_KEY }}
+        run: |
+          set -euo pipefail
+          test -n "$ORACLE_HOST"
+          test -n "$ORACLE_USER"
+          test -n "$ORACLE_SSH_KEY"
+          umask 077
+          credentials=$(mktemp -d)
+          trap 'rm -rf "$credentials"' EXIT
+          printf '%s\n' "$ORACLE_SSH_KEY" > "$credentials/key"
+          chmod 600 "$credentials/key"
+          SSH_OPTS="-i $credentials/key -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=accept-new -o ConnectTimeout=15 -o ServerAliveInterval=30"
+
+          ssh $SSH_OPTS "$ORACLE_USER@$ORACLE_HOST" "mkdir -p ~/pluxa/bin"
+          scp $SSH_OPTS release/win/agent.exe "$ORACLE_USER@$ORACLE_HOST:~/pluxa/bin/agent.exe"
+          scp $SSH_OPTS release/macos/agent "$ORACLE_USER@$ORACLE_HOST:~/pluxa/bin/agent-macos-arm64"
+          ssh $SSH_OPTS "$ORACLE_USER@$ORACLE_HOST" "
+            set -euo pipefail
+            chmod +x ~/pluxa/bin/agent-macos-arm64
             cd ~/pluxa
-            git pull origin main
+            git fetch origin main
+            git checkout main
+            git pull --ff-only origin main
             docker compose -f compose.yml up -d --build
             docker image prune -f
+          "
