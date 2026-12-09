@@ -4,7 +4,7 @@
 
 <script>
   import { onDestroy } from 'svelte';
-  import { Ellipsis, X } from '@lucide/svelte';
+  import { Ellipsis } from '@lucide/svelte';
 
   let {
     label = 'Actions',
@@ -14,14 +14,9 @@
   } = $props();
 
   let open = $state(false);
-  let isMobileSheet = $state(false);
   let menuStyle = $state('');
   let wrapEl = $state(null);
   let menuEl = $state(null);
-
-  const sheetTitle = $derived(
-    label.replace(/^Actions for\s+/i, '').trim() || 'Actions'
-  );
 
   function portal(node) {
     document.body.appendChild(node);
@@ -34,7 +29,6 @@
 
   function closeSelf() {
     open = false;
-    isMobileSheet = false;
     if (closeActiveMenu === closeSelf) {
       closeActiveMenu = null;
     }
@@ -52,50 +46,41 @@
       closeActiveMenu();
     }
 
-    const mobile = window.innerWidth <= 720;
-    if (mobile) {
-      isMobileSheet = true;
-      menuStyle = '';
-      open = true;
-      closeActiveMenu = closeSelf;
-      return;
-    }
-
-    isMobileSheet = false;
     const rect = event.currentTarget?.getBoundingClientRect?.();
     if (rect) {
-      const margin = 12;
-      const estimatedHeight = Math.min(340, items.length * 36 + 14);
-      const canPlaceLeft = rect.left >= 188;
+      const mobile = window.innerWidth <= 720;
+      const topMargin = 12;
+      const bottomMargin = mobile ? 84 : 12;
+      const rowHeight = mobile ? 38 : 34;
+      const estimatedHeight = Math.min(340, items.length * rowHeight + 12);
+      const canPlaceLeft = rect.left >= 156;
       const right = canPlaceLeft
-        ? Math.max(margin, Math.round(window.innerWidth - rect.left + 8))
-        : Math.max(margin, Math.round(window.innerWidth - rect.right));
-      const spaceBelow = window.innerHeight - rect.top - margin;
-      const spaceAbove = rect.bottom - margin;
+        ? Math.max(12, Math.round(window.innerWidth - rect.left + 8))
+        : Math.max(12, Math.round(window.innerWidth - rect.right));
+      const spaceBelow = window.innerHeight - rect.top - bottomMargin;
+      const spaceAbove = rect.bottom - topMargin;
 
       if (canPlaceLeft) {
         if (spaceBelow >= estimatedHeight || spaceBelow >= spaceAbove) {
-          const top = Math.max(
-            margin,
-            Math.min(Math.round(rect.top), window.innerHeight - estimatedHeight - margin)
-          );
+          const maxTop = Math.max(topMargin, window.innerHeight - estimatedHeight - bottomMargin);
+          const top = Math.max(topMargin, Math.min(Math.round(rect.top), maxTop));
           menuStyle = `position:fixed;right:${right}px;top:${top}px;bottom:auto;z-index:200;`;
         } else {
           const bottom = Math.max(
-            margin,
+            bottomMargin,
             Math.round(window.innerHeight - rect.bottom)
           );
           menuStyle = `position:fixed;right:${right}px;bottom:${bottom}px;top:auto;z-index:200;`;
         }
       } else {
         const openUp =
-          window.innerHeight - rect.bottom - margin < estimatedHeight &&
+          window.innerHeight - rect.bottom - bottomMargin < estimatedHeight &&
           rect.top > window.innerHeight - rect.bottom;
         if (openUp) {
-          const bottom = Math.max(margin, Math.round(window.innerHeight - rect.top + 4));
+          const bottom = Math.max(bottomMargin, Math.round(window.innerHeight - rect.top + 4));
           menuStyle = `position:fixed;right:${right}px;bottom:${bottom}px;top:auto;z-index:200;`;
         } else {
-          const top = Math.max(margin, Math.round(rect.bottom + 4));
+          const top = Math.max(topMargin, Math.round(rect.bottom + 4));
           menuStyle = `position:fixed;right:${right}px;top:${top}px;bottom:auto;z-index:200;`;
         }
       }
@@ -109,7 +94,6 @@
   function handleWindowClick(event) {
     if (
       open &&
-      !isMobileSheet &&
       wrapEl &&
       !wrapEl.contains(event.target) &&
       (!menuEl || !menuEl.contains(event.target))
@@ -125,7 +109,7 @@
   }
 
   function handleScroll(event) {
-    if (open && !isMobileSheet && (!menuEl || !menuEl.contains(event.target))) {
+    if (open && (!menuEl || !menuEl.contains(event.target))) {
       closeSelf();
     }
   }
@@ -157,53 +141,7 @@
     <Ellipsis size={iconSize} aria-hidden="true" />
   </button>
 
-  {#if open && isMobileSheet}
-    <div
-      class="row-sheet-backdrop"
-      role="presentation"
-      use:portal
-      onclick={(event) => {
-        if (event.target === event.currentTarget) closeSelf();
-      }}
-    >
-      <div
-        class="row-sheet"
-        role="menu"
-        aria-label={label}
-        bind:this={menuEl}
-      >
-        <div class="row-sheet-handle" aria-hidden="true"></div>
-        <div class="row-sheet-head">
-          <span class="row-sheet-title">{sheetTitle}</span>
-          <button
-            type="button"
-            class="icon-btn"
-            aria-label="Close actions"
-            onclick={closeSelf}
-          >
-            <X size={15} aria-hidden="true" />
-          </button>
-        </div>
-        <div class="row-sheet-items">
-          {#each items as item (item.label)}
-            <button
-              type="button"
-              role="menuitem"
-              class:danger={item.danger}
-              disabled={item.disabled}
-              onclick={(e) => {
-                e.stopPropagation();
-                closeSelf();
-                item.onclick?.(e);
-              }}
-            >
-              {item.label}
-            </button>
-          {/each}
-        </div>
-      </div>
-    </div>
-  {:else if open}
+  {#if open}
     <div
       class="row-menu"
       style={menuStyle}
