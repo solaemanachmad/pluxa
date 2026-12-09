@@ -1857,9 +1857,17 @@ html, body {
   width: min(520px, 100%);
   background: var(--surface);
   border: 1px solid var(--border-strong);
-  border-radius: 12px;
+  border-radius: 14px;
   box-shadow: var(--shadow);
+  display: flex;
+  flex-direction: column;
+  max-height: calc(100dvh - 32px);
   overflow: hidden;
+}
+
+.modal-card > .card-head {
+  flex-shrink: 0;
+  padding: 14px 20px;
 }
 
 /* Pluggable Extensions Row & Toggle Switch */
@@ -2776,6 +2784,21 @@ html, body {
   color: var(--text);
 }
 
+.dialog-body {
+  padding: 18px 20px 20px;
+  overflow-y: auto;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+.dialog-body > .card-body,
+.dialog-body > .modal-form,
+.dialog-body > .window-modal-body,
+.dialog-body > .screen-sizing,
+.dialog-body > .jobs-detail-card {
+  padding: 0;
+  border: 0;
+  background: transparent;
+}
 .dialog-copy {
   margin: 0 0 18px;
   font-size: 13.5px;
@@ -3201,7 +3224,7 @@ html { scrollbar-gutter: stable; }
 }
 .toolbar-refresh { width: var(--console-control-size); }
 
-.modal-card { max-height: calc(100dvh - 40px); overflow: auto; }
+.modal-card { max-height: calc(100dvh - 32px); overflow: hidden; }
 .modal-card:has(.screen-sizing) { width: 100%; }
 .modal-card .screen-sizing { border: 0; border-radius: 0; }
 .cloud-bar-left { min-width: 0; max-width: 100%; }
