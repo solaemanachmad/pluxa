@@ -830,21 +830,12 @@ impl KaggleClient {
         let status = self.notebook_status(creds, reference, None).await.ok();
         let mut out_args = notebook_args(reference, None)?;
         out_args["pageSize"] = json!(MAX_OUTPUT_FILES);
-        let files = self
+        let (files, log) = self
             .call(creds, "list_notebook_session_output", out_args)
             .await
             .ok()
-            .and_then(|body| {
-                body.get("files").and_then(Value::as_array).map(|entries| {
-                    entries
-                        .iter()
-                        .take(MAX_OUTPUT_FILES)
-                        .filter_map(|entry| entry.get("file_name").and_then(Value::as_str))
-                        .map(|name| json!({"fileName": name}))
-                        .collect::<Vec<_>>()
-                })
-            })
-            .unwrap_or_default();
+            .map(|body| parse_session_output(&body))
+            .unwrap_or_else(|| (Vec::new(), String::new()));
 
         if info.is_none() && status.is_none() {
             anyhow::bail!("Could not load notebook details from Kaggle.");
@@ -925,6 +916,37 @@ impl KaggleClient {
             "dataset_data_sources": dataset_data_sources,
             "source": source,
             "files": files,
+            "log": log,
+        }))
+    }
+
+    pub async fn read_notebook_session_status(
+        &self,
+        creds: &KaggleCredentials,
+        reference: &str,
+    ) -> Result<Value> {
+        if !valid_notebook(reference) {
+            anyhow::bail!("Invalid Kaggle notebook reference.");
+        }
+        let status = self.notebook_status(creds, reference, None).await?;
+        let mut out_args = notebook_args(reference, None)?;
+        out_args["pageSize"] = json!(MAX_OUTPUT_FILES);
+        let (files, log) = self
+            .call(creds, "list_notebook_session_output", out_args)
+            .await
+            .ok()
+            .map(|body| parse_session_output(&body))
+            .unwrap_or_else(|| (Vec::new(), String::new()));
+        Ok(json!({
+            "reference": reference,
+            "url": format!("https://www.kaggle.com/code/{reference}"),
+            "status": status.get("status").and_then(Value::as_str).unwrap_or("unknown"),
+            "failure_message": status
+                .get("failure_message")
+                .and_then(Value::as_str)
+                .map(|m| m.chars().take(512).collect::<String>()),
+            "files": files,
+            "log": log,
         }))
     }
 
@@ -1261,6 +1283,80 @@ fn json_i64(val: &Value) -> Option<i64> {
 fn json_u64(val: &Value) -> Option<u64> {
     val.as_u64()
         .or_else(|| val.as_str().and_then(|s| s.trim().parse::<u64>().ok()))
+}
+
+const MAX_SESSION_LOG_CHARS: usize = 65_536;
+
+fn parse_session_output(body: &Value) -> (Vec<Value>, String) {
+    let files = body
+        .get("files")
+        .and_then(Value::as_array)
+        .map(|entries| {
+            entries
+                .iter()
+                .take(MAX_OUTPUT_FILES)
+                .filter_map(|entry| {
+                    let name = entry
+                        .get("file_name")
+                        .or_else(|| entry.get("fileName"))
+                        .and_then(Value::as_str)?;
+                    let url = entry
+                        .get("url")
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|u| {
+                            Url::parse(u)
+                                .map(|parsed| parsed.scheme() == "https")
+                                .unwrap_or(false)
+                        });
+                    Some(match url {
+                        Some(u) => json!({ "fileName": name, "url": u }),
+                        None => json!({ "fileName": name }),
+                    })
+                })
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_default();
+
+    let raw_log = body
+        .get("log")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim();
+    let formatted_log = if raw_log.is_empty() {
+        String::new()
+    } else if let Ok(entries) = serde_json::from_str::<Vec<Value>>(raw_log) {
+        let mut out = String::new();
+        for entry in entries {
+            let Some(data) = entry.get("data").and_then(Value::as_str) else {
+                continue;
+            };
+            let prefix = entry
+                .get("time")
+                .and_then(Value::as_f64)
+                .map(|secs| format!("[{secs:6.1}s] "))
+                .unwrap_or_default();
+            for line in data.lines() {
+                if out.len() >= MAX_SESSION_LOG_CHARS {
+                    break;
+                }
+                if !out.is_empty() {
+                    out.push('\n');
+                }
+                out.push_str(&prefix);
+                out.push_str(line);
+            }
+            if out.len() >= MAX_SESSION_LOG_CHARS {
+                out.push_str("\n… (log truncated)");
+                break;
+            }
+        }
+        out
+    } else {
+        raw_log.chars().take(MAX_SESSION_LOG_CHARS).collect()
+    };
+
+    (files, formatted_log)
 }
 
 fn ensure_ipynb_json(raw: &str) -> String {
@@ -1696,6 +1792,47 @@ pub async fn notebook_detail(
                 "connection_id": id,
                 "kaggle_username": kaggle_username,
                 "notebook": detail,
+            })),
+        ),
+        Err(err) => error(StatusCode::BAD_GATEWAY, &err.to_string()),
+    }
+}
+
+pub async fn notebook_status(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    Query(q): Query<NotebookDetailQuery>,
+) -> Response {
+    let Some(user) = owner(&state, &headers).await else {
+        return error(
+            StatusCode::UNAUTHORIZED,
+            "Sign in to check Kaggle notebook status.",
+        );
+    };
+    let reference = q.notebook.trim().to_lowercase();
+    if !valid_notebook(&reference) {
+        return error(StatusCode::BAD_REQUEST, "Use owner/slug for the notebook reference.");
+    }
+    let (_, creds, _) = match load_connection_creds(&state, &user, &id).await {
+        Ok(pair) => pair,
+        Err((code, msg)) => return error(code, &msg),
+    };
+    let Some(service) = &state.kaggle else {
+        return disabled();
+    };
+    match service
+        .0
+        .client
+        .read_notebook_session_status(&creds, &reference)
+        .await
+    {
+        Ok(session) => (
+            StatusCode::OK,
+            Json(json!({
+                "ok": true,
+                "connection_id": id,
+                "session": session,
             })),
         ),
         Err(err) => error(StatusCode::BAD_GATEWAY, &err.to_string()),
@@ -3056,5 +3193,24 @@ mod tests {
         ] {
             assert!(!valid_notebook(invalid));
         }
+    }
+
+    #[test]
+    fn parse_session_output_formats_json_logs_and_keeps_https_urls() {
+        let body = json!({
+            "files": [
+                { "file_name": "submission.csv", "url": "https://www.kaggleusercontent.com/kf/1/submission.csv" },
+                { "file_name": "unsafe.txt", "url": "javascript:alert(1)" }
+            ],
+            "log": "[{\"stream_name\":\"stderr\",\"time\":3.05,\"data\":\"Start\\n\"},{\"stream_name\":\"stdout\",\"time\":12.4,\"data\":\"Epoch 1: 0.91\\n\"}]"
+        });
+        let (files, log) = parse_session_output(&body);
+        assert_eq!(files.len(), 2);
+        assert_eq!(files[0]["fileName"], "submission.csv");
+        assert_eq!(files[0]["url"], "https://www.kaggleusercontent.com/kf/1/submission.csv");
+        assert_eq!(files[1]["fileName"], "unsafe.txt");
+        assert!(files[1].get("url").is_none());
+        assert!(log.contains("[   3.0s] Start") || log.contains("[   3.1s] Start"));
+        assert!(log.contains("[  12.4s] Epoch 1: 0.91"));
     }
 }
