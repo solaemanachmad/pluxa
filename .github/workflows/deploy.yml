@@ -96,7 +96,7 @@ jobs:
             $DOCKER ps -aq | xargs -r $DOCKER rm -f
             $DOCKER volume prune -af
             $DOCKER network prune -f
-            rm -rf ~/pluxa ~/pluxa-research ~/mcp-hub
+            sudo rm -rf ~/pluxa ~/pluxa-research ~/mcp-hub
           fi
 
           if [ ! -d ~/pluxa/.git ]; then
