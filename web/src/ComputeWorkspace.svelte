@@ -3,10 +3,8 @@
   import { notify } from './notifications.js';
   import {
     BookOpen,
-    Copy,
     Cpu,
     Database,
-    ExternalLink,
     GitBranch,
     Layers,
     Play,
@@ -15,7 +13,7 @@
     Settings,
     Trash2,
   } from '@lucide/svelte';
-  import Dialog from './Dialog.svelte';
+  import DatasetWorkspace from './DatasetWorkspace.svelte';
   import PageCard from './ui/PageCard.svelte';
   import SegmentedTabs from './ui/SegmentedTabs.svelte';
   import IconButton from './ui/IconButton.svelte';
@@ -64,16 +62,15 @@
   let NotebookWorkspaceComponent = $state(null);
   let nbEditorLoading = $state(false);
 
-  // Dataset Discovery & Inspector
+  // Dataset Discovery & Full-Page Workspace
   let datasets = $state([]);
   let dsLoading = $state(false);
   let dsLoadedOnce = $state(false);
   let dsPage = $state(1);
   let dsSearch = $state('');
   let dsGroup = $state('my'); // 'my' | 'private' | 'shared' | 'public'
-  let dsModalOpen = $state(false);
-  let dsDetailLoading = $state(false);
-  let dsDetail = $state(null);
+  let activeDataset = $state(null); // { key, reference, summary }
+  let datasetKeySeq = 1;
 
   const browseConn = $derived(kaggleConns.find((c) => c.id === browseConnId) || null);
   const searchLooksLikeRef = $derived(
@@ -240,34 +237,21 @@
     }
   }
 
-  async function openDataset(reference) {
+  function openDataset(reference) {
     const cleanRef = normalizeDatasetRef(reference);
     if (!browseConnId || !cleanRef) return;
-    const slug = cleanRef.split('/')[1] || cleanRef;
-    dsDetail = {
+    subTab = 'datasets';
+    activeNotebook = null;
+    const summary = datasets.find((d) => d.reference === cleanRef) || null;
+    activeDataset = {
+      key: datasetKeySeq++,
       reference: cleanRef,
-      title: slug,
-      subtitle: '',
-      input_path: `/kaggle/input/${slug}`,
-      url: `https://www.kaggle.com/datasets/${cleanRef}`,
-      files: [],
+      summary,
     };
-    dsDetailLoading = true;
-    dsModalOpen = true;
-    try {
-      const params = new URLSearchParams({ dataset: cleanRef });
-      const res = await fetch(
-        `/api/kaggle/connections/${encodeURIComponent(browseConnId)}/datasets/detail?${params}`,
-        { headers: { Authorization: 'Bearer ' + token } }
-      );
-      const data = await res.json();
-      if (!res.ok || !data.ok) throw new Error(data.error || 'Could not load dataset details.');
-      dsDetail = data.dataset || dsDetail;
-    } catch (e) {
-      notify(e.message, 'error');
-    } finally {
-      dsDetailLoading = false;
-    }
+  }
+
+  function closeDatasetWorkspace() {
+    activeDataset = null;
   }
 
   function switchSubTab(next) {
@@ -295,7 +279,7 @@
   async function openNewNotebook(initialDatasetRef = '') {
     if (!browseConnId) return;
     const cleanDs = normalizeDatasetRef(initialDatasetRef);
-    dsModalOpen = false;
+    activeDataset = null;
     subTab = 'notebooks';
     activeNotebook = {
       key: notebookKeySeq++,
@@ -439,6 +423,17 @@
       </div>
     </PageCard>
   {/if}
+{:else if activeDataset}
+  {#key activeDataset.key}
+    <DatasetWorkspace
+      {token}
+      connId={browseConnId}
+      reference={activeDataset.reference}
+      initialSummary={activeDataset.summary}
+      onBack={closeDatasetWorkspace}
+      onNewNotebook={(dsRef) => openNewNotebook(dsRef)}
+    />
+  {/key}
 {:else}
 <PageCard label="Compute workspace" className="compute-shell" headerClass="compute-bar">
   {#snippet header()}
@@ -917,96 +912,6 @@
 </PageCard>
 {/if}
 
-<Dialog
-  open={dsModalOpen}
-  title={dsDetail?.title || dsDetail?.reference || 'Kaggle dataset'}
-  maxWidth="620px"
-  onClose={() => (dsModalOpen = false)}
->
-  {#if dsDetail}
-    <div class="ds-detail">
-      <div class="nb-modal-meta">
-        <span class="mono nb-ref-pill">{dsDetail.reference}</span>
-        {#if dsDetail.is_private}
-          <span class="badge">Private</span>
-        {:else if dsDetail.is_private === false}
-          <span class="badge">Public</span>
-        {/if}
-        {#if dsDetail.version}
-          <span class="badge mono">v{dsDetail.version}</span>
-        {/if}
-        {#if formatBytes(dsDetail.total_bytes)}
-          <span class="badge">{formatBytes(dsDetail.total_bytes)}</span>
-        {/if}
-        {#if dsDetail.url}
-          <a class="nb-ext-link" href={dsDetail.url} target="_blank" rel="noreferrer">
-            Kaggle <ExternalLink size={12} aria-hidden="true" />
-          </a>
-        {/if}
-      </div>
-
-      {#if dsDetail.subtitle}
-        <p class="compute-muted">{dsDetail.subtitle}</p>
-      {/if}
-
-      <div class="ds-path-row">
-        <span class="field-label" style="margin:0">Notebook input path</span>
-        <div class="ds-path-box">
-          <code class="mono">{dsDetail.input_path}</code>
-          <IconButton
-            label="Copy input path"
-            onclick={() => copyText(dsDetail.input_path, 'Copied path')}
-          >
-            <Copy size={14} aria-hidden="true" />
-          </IconButton>
-        </div>
-      </div>
-
-      <div class="nb-files-head">
-        <span>Files ({dsDetail.files?.length || 0})</span>
-        <IconButton
-          label="Refresh dataset"
-          disabled={dsDetailLoading}
-          onclick={() => openDataset(dsDetail.reference)}
-        >
-          <RefreshCw size={14} class={dsDetailLoading ? 'spin' : ''} aria-hidden="true" />
-        </IconButton>
-      </div>
-
-      {#if dsDetailLoading}
-        <p class="compute-muted">Loading dataset files…</p>
-      {:else if !dsDetail.files || dsDetail.files.length === 0}
-        <p class="compute-muted">No files listed for this dataset.</p>
-      {:else}
-        <ul class="nb-files-list">
-          {#each dsDetail.files as file (file.name)}
-            <li class="ds-file-row">
-              <span class="mono ds-file-name">{file.name}</span>
-              {#if formatBytes(file.total_bytes)}
-                <span class="compute-ds-size">{formatBytes(file.total_bytes)}</span>
-              {/if}
-            </li>
-          {/each}
-        </ul>
-      {/if}
-
-      <div class="dialog-actions">
-        <button
-          type="button"
-          class="btn btn-sm btn-primary"
-          style="margin-right:auto"
-          onclick={() => openNewNotebook(dsDetail.reference)}
-        >
-          New notebook with dataset
-        </button>
-        <button type="button" class="btn btn-sm" onclick={() => (dsModalOpen = false)}>
-          Close
-        </button>
-      </div>
-    </div>
-  {/if}
-</Dialog>
-
 <style>
   :global(.compute-shell) {
     display: block;
@@ -1195,48 +1100,6 @@
     font-size: 12.5px;
     color: var(--text-secondary);
   }
-  .nb-modal-meta {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    flex-wrap: wrap;
-    min-width: 0;
-  }
-  .nb-ref-pill {
-    font-size: 12px;
-    color: var(--text-secondary);
-  }
-  .nb-ext-link {
-    display: inline-flex;
-    align-items: center;
-    gap: 4px;
-    font-size: 12px;
-    color: var(--emerald);
-    text-decoration: none;
-  }
-  .nb-ext-link:hover { text-decoration: underline; }
-  .nb-files-head {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 8px;
-    font-size: 13px;
-  }
-  .nb-files-list {
-    margin: 0;
-    padding: 0;
-    list-style: none;
-    display: grid;
-    gap: 6px;
-    max-height: 36vh;
-    overflow-y: auto;
-  }
-  .nb-files-list li {
-    padding: 7px 10px;
-    border: 1px solid var(--border);
-    border-radius: 6px;
-    font-size: 12px;
-  }
   .compute-nb-head {
     display: flex;
     align-items: center;
@@ -1254,43 +1117,6 @@
     color: var(--text-muted);
     white-space: nowrap;
     flex-shrink: 0;
-  }
-  .ds-detail {
-    display: grid;
-    gap: 12px;
-  }
-  .ds-path-row {
-    display: grid;
-    gap: 6px;
-  }
-  .ds-path-box {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 8px;
-    padding: 6px 8px 6px 10px;
-    border: 1px solid var(--border);
-    border-radius: 8px;
-    background: var(--bg-subtle, transparent);
-    font-size: 12.5px;
-    min-width: 0;
-  }
-  .ds-path-box code {
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-  .ds-file-row {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 10px;
-  }
-  .ds-file-name {
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-    min-width: 0;
   }
   :global(.compute-shell), :global(.compute-shell .card-body) {
     min-width: 0;
