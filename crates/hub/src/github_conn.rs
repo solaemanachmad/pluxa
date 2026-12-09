@@ -339,6 +339,66 @@ impl GitHubClient {
         paths.truncate(200);
         Ok(paths)
     }
+
+    pub async fn fetch_raw_file(
+        &self,
+        token: &str,
+        repo: &str,
+        path: &str,
+        git_ref: &str,
+    ) -> Result<Vec<u8>> {
+        let (owner, name) = valid_repo(repo).ok_or_else(|| anyhow!("Invalid owner/repo."))?;
+        let clean_ref = git_ref.trim();
+        ensure!(
+            !clean_ref.is_empty()
+                && clean_ref.len() <= 128
+                && clean_ref
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'/')),
+            "Invalid git ref."
+        );
+        let mut url = self
+            .base
+            .join(&format!("repos/{owner}/{name}/contents/"))?;
+        {
+            let mut segs = url
+                .path_segments_mut()
+                .map_err(|_| anyhow!("Invalid URL"))?;
+            segs.pop_if_empty();
+            for part in path.split('/') {
+                ensure!(
+                    !part.is_empty() && part != "." && part != "..",
+                    "Invalid file path."
+                );
+                segs.push(part);
+            }
+        }
+        url.query_pairs_mut().append_pair("ref", clean_ref);
+        let mut resp = self
+            .http
+            .get(url)
+            .bearer_auth(token)
+            .header("Accept", "application/vnd.github.raw+json")
+            .send()
+            .await
+            .map_err(|_| anyhow!("Could not reach GitHub API."))?;
+        ensure!(
+            resp.status().is_success(),
+            "GitHub returned HTTP {} fetching {}.",
+            resp.status(),
+            path
+        );
+        const MAX_RAW_BYTES: usize = 8 * 1024 * 1024;
+        let mut bytes = Vec::new();
+        while let Some(chunk) = resp.chunk().await? {
+            ensure!(
+                bytes.len() + chunk.len() <= MAX_RAW_BYTES,
+                "Notebook file exceeds the 8 MB limit."
+            );
+            bytes.extend_from_slice(&chunk);
+        }
+        Ok(bytes)
+    }
 }
 
 #[derive(Deserialize)]
@@ -746,6 +806,37 @@ pub async fn resolve_ref_for_user(
         .ok_or_else(|| anyhow!("Missing commit SHA"))
 }
 
+pub async fn fetch_raw_file_for_user(
+    state: &AppState,
+    user_id: &str,
+    repo: &str,
+    path: &str,
+    git_ref: &str,
+) -> Result<Vec<u8>> {
+    let rows = query(
+        "SELECT id, sealed_token FROM github_connections WHERE user_id = $1 ORDER BY created_at ASC",
+    )
+    .bind(user_id)
+    .fetch_all(state.db.pool())
+    .await?;
+    ensure!(!rows.is_empty(), "No GitHub account connected.");
+    let client = GitHubClient::new(&api_base())?;
+    let key = storage_key(state);
+    let mut last_err = anyhow!("Could not fetch file from GitHub.");
+    for row in rows {
+        let id: String = row.get("id");
+        let sealed: Vec<u8> = row.get("sealed_token");
+        let Ok(token) = unseal(&key, user_id, &id, sealed) else {
+            continue;
+        };
+        match client.fetch_raw_file(&token, repo, path, git_ref).await {
+            Ok(bytes) => return Ok(bytes),
+            Err(err) => last_err = err,
+        }
+    }
+    Err(last_err)
+}
+
 pub async fn mcp_get_repo_ref(
     state: &AppState,
     principal: &AuthPrincipal,
@@ -826,6 +917,14 @@ mod tests {
                         ]
                     }))
                 }),
+            )
+            .route(
+                "/repos/octocat/ml-train/contents/notebooks/train.ipynb",
+                get(|headers: HeaderMap| async move {
+                    assert_eq!(headers["authorization"], "Bearer tok");
+                    assert_eq!(headers["accept"], "application/vnd.github.raw+json");
+                    "{\"nbformat\":4,\"cells\":[]}"
+                }),
             );
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
@@ -845,5 +944,10 @@ mod tests {
         assert_eq!(branches[0]["name"], "main");
         let nbs = client.list_notebooks("tok", "octocat/ml-train", "main").await.unwrap();
         assert_eq!(nbs, vec!["eval.ipynb".to_string(), "notebooks/train.ipynb".to_string()]);
+        let raw = client
+            .fetch_raw_file("tok", "octocat/ml-train", "notebooks/train.ipynb", "main")
+            .await
+            .unwrap();
+        assert_eq!(String::from_utf8(raw).unwrap(), "{\"nbformat\":4,\"cells\":[]}");
     }
 }
