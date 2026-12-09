@@ -8,6 +8,7 @@
     Code2,
     Copy,
     Database,
+    Download,
     ExternalLink,
     Eye,
     FileText,
@@ -45,6 +46,7 @@
   let editorView = $state('cells'); // 'cells' | 'raw'
   let loading = $state(false);
   let saving = $state(false);
+  let statusRefreshing = $state(false);
   let dirty = $state(false);
   let discardDialogOpen = $state(false);
 
@@ -54,6 +56,7 @@
   let nbFailure = $state('');
   let nbUrl = $state('');
   let nbFiles = $state([]);
+  let nbLog = $state('');
   let nbAccel = $state('gpu');
   let nbInternet = $state(true);
   let nbDatasets = $state([]);
@@ -67,11 +70,15 @@
   const displayTitle = $derived(
     isCreate ? (nbTitle.trim() || 'New Kaggle notebook') : (nbTitle.trim() || nbRef || 'Kaggle notebook')
   );
+  const isActiveRun = $derived.by(() => {
+    const s = (nbStatus || '').toUpperCase();
+    return s === 'QUEUED' || s === 'RUNNING' || s === 'CANCEL_REQUESTED';
+  });
   const statusTone = $derived.by(() => {
     const s = (nbStatus || '').toUpperCase();
     if (s === 'COMPLETE') return 'ok';
     if (s === 'ERROR' || s === 'FAILED') return 'err';
-    if (s === 'RUNNING' || s === 'QUEUED') return 'warn';
+    if (s === 'RUNNING' || s === 'QUEUED' || s === 'CANCEL_REQUESTED') return 'warn';
     return '';
   });
 
@@ -318,6 +325,7 @@
       nbFailure = nb.failure_message || '';
       nbUrl = nb.url || nbUrl;
       nbFiles = nb.files || [];
+      nbLog = nb.log || '';
       nbAccel = nb.accelerator || 'gpu';
       nbInternet = nb.enable_internet !== false;
       nbDatasets = Array.isArray(nb.dataset_data_sources) ? nb.dataset_data_sources : [];
@@ -331,6 +339,44 @@
       notify(e.message, 'error');
     } finally {
       loading = false;
+    }
+  }
+
+  async function pollSessionStatus(manual = false) {
+    const cleanRef = normalizeRef(nbRef || reference);
+    if (!connId || !cleanRef || statusRefreshing) return;
+    const prevStatus = (nbStatus || '').toUpperCase();
+    statusRefreshing = true;
+    try {
+      const params = new URLSearchParams({ notebook: cleanRef });
+      const res = await fetch(
+        `/api/kaggle/connections/${encodeURIComponent(connId)}/notebooks/status?${params}`,
+        { headers: { Authorization: 'Bearer ' + token } }
+      );
+      const data = await res.json();
+      if (!res.ok || !data.ok) {
+        if (manual) throw new Error(data.error || 'Could not refresh notebook status.');
+        return;
+      }
+      const sess = data.session || {};
+      const nextStatus = sess.status || nbStatus || 'unknown';
+      nbStatus = nextStatus;
+      nbFailure = sess.failure_message || '';
+      if (sess.url) nbUrl = sess.url;
+      if (Array.isArray(sess.files)) nbFiles = sess.files;
+      if (typeof sess.log === 'string') nbLog = sess.log;
+
+      const wasActive = prevStatus === 'QUEUED' || prevStatus === 'RUNNING' || prevStatus === 'CANCEL_REQUESTED';
+      const upper = nextStatus.toUpperCase();
+      if (wasActive && upper === 'COMPLETE') {
+        notify(`Notebook ${cleanRef} completed on Kaggle.`);
+      } else if (wasActive && (upper === 'ERROR' || upper === 'FAILED')) {
+        notify(`Notebook ${cleanRef} failed on Kaggle.`, 'error');
+      }
+    } catch (e) {
+      if (manual) notify(e.message, 'error');
+    } finally {
+      statusRefreshing = false;
     }
   }
 
@@ -487,6 +533,7 @@
       if (!res.ok || !data.ok) throw new Error(data.error || 'Could not save Kaggle notebook.');
       dirty = false;
       nbStatus = 'QUEUED';
+      nbFailure = '';
       if (data.reference) nbRef = data.reference;
       if (data.url) nbUrl = data.url;
       notify(
@@ -501,6 +548,14 @@
       saving = false;
     }
   }
+
+  $effect(() => {
+    if (isCreate || !nbRef || !isActiveRun) return;
+    const timer = setInterval(() => {
+      pollSessionStatus(false);
+    }, 5000);
+    return () => clearInterval(timer);
+  });
 
   function requestBack() {
     if (saving) return;
@@ -534,7 +589,12 @@
             <span class="nb-dirty-dot" title="Unsaved changes"></span>
           {/if}
           {#if nbStatus}
-            <span class={`badge nb-status-badge ${statusTone}`}>{nbStatus}</span>
+            <span class={`badge nb-status-badge ${statusTone}`}>
+              {#if isActiveRun}
+                <span class="nb-live-dot" aria-hidden="true"></span>
+              {/if}
+              {nbStatus}
+            </span>
           {/if}
         </div>
         {#if !isCreate && nbRef}
@@ -966,35 +1026,107 @@
       </div>
     {:else}
       <div class="nb-status-panel">
-        <div class="nb-status-row">
-          <span>Last Kaggle session status</span>
-          <div class="nb-status-actions">
-            <strong class={`badge nb-status-badge ${statusTone}`}>{nbStatus || 'unknown'}</strong>
-            <IconButton label="Refresh status" disabled={loading} onclick={loadNotebook}>
-              <RefreshCw size={14} class={loading ? 'spin' : ''} aria-hidden="true" />
-            </IconButton>
+        <div class="nb-status-card">
+          <div class="nb-status-row">
+            <div class="nb-status-meta">
+              <span>Kaggle session status</span>
+              {#if isActiveRun}
+                <span class="nb-polling-hint">Auto-updating every 5s…</span>
+              {/if}
+            </div>
+            <div class="nb-status-actions">
+              <strong class={`badge nb-status-badge ${statusTone}`}>
+                {#if isActiveRun}
+                  <span class="nb-live-dot" aria-hidden="true"></span>
+                {/if}
+                {nbStatus || 'unknown'}
+              </strong>
+              <IconButton
+                label="Refresh status & outputs"
+                disabled={statusRefreshing || loading}
+                onclick={() => pollSessionStatus(true)}
+              >
+                <RefreshCw size={14} class={statusRefreshing ? 'spin' : ''} aria-hidden="true" />
+              </IconButton>
+            </div>
           </div>
-        </div>
-        {#if nbFailure}
-          <pre class="nb-failure-box mono">{nbFailure}</pre>
-        {/if}
-        <div class="nb-files-head">
-          <span>Output files ({nbFiles.length})</span>
-          {#if nbUrl}
-            <a class="nb-ext-link" href={nbUrl} target="_blank" rel="noreferrer">
-              View on Kaggle <ExternalLink size={12} aria-hidden="true" />
-            </a>
+          {#if nbFailure}
+            <pre class="nb-failure-box mono">{nbFailure}</pre>
           {/if}
         </div>
-        {#if nbFiles.length === 0}
-          <p class="nb-config-hint">No output files recorded for this notebook session yet.</p>
-        {:else}
-          <ul class="nb-files-list">
-            {#each nbFiles as file (file.fileName)}
-              <li class="mono">{file.fileName}</li>
-            {/each}
-          </ul>
-        {/if}
+
+        <section class="nb-out-section">
+          <div class="nb-files-head">
+            <h3>Output files ({nbFiles.length})</h3>
+            {#if nbUrl}
+              <a class="nb-ext-link" href={nbUrl} target="_blank" rel="noreferrer">
+                View on Kaggle <ExternalLink size={12} aria-hidden="true" />
+              </a>
+            {/if}
+          </div>
+          {#if nbFiles.length === 0}
+            <p class="nb-config-hint">
+              {isActiveRun
+                ? 'Waiting for Kaggle run to produce output files…'
+                : 'No output files recorded for this notebook session yet.'}
+            </p>
+          {:else}
+            <div class="nb-files-list">
+              {#each nbFiles as file (file.fileName)}
+                <div class="nb-file-row">
+                  <div class="nb-file-left">
+                    <FileText size={14} aria-hidden="true" />
+                    <span class="mono nb-file-name" title={file.fileName}>{file.fileName}</span>
+                  </div>
+                  <div class="nb-file-actions">
+                    <IconButton
+                      label={`Copy ${file.fileName}`}
+                      onclick={() => copyText(file.fileName, 'Copied filename')}
+                    >
+                      <Copy size={13} aria-hidden="true" />
+                    </IconButton>
+                    {#if file.url}
+                      <a
+                        class="icon-btn nb-download-btn"
+                        href={file.url}
+                        download={file.fileName}
+                        target="_blank"
+                        rel="noreferrer"
+                        aria-label={`Download ${file.fileName}`}
+                        title={`Download ${file.fileName}`}
+                      >
+                        <Download size={14} aria-hidden="true" />
+                      </a>
+                    {/if}
+                  </div>
+                </div>
+              {/each}
+            </div>
+          {/if}
+        </section>
+
+        <section class="nb-out-section">
+          <div class="nb-files-head">
+            <h3><Terminal size={14} aria-hidden="true" /> Session log</h3>
+            {#if nbLog}
+              <IconButton
+                label="Copy session log"
+                onclick={() => copyText(nbLog, 'Copied session log')}
+              >
+                <Copy size={13} aria-hidden="true" />
+              </IconButton>
+            {/if}
+          </div>
+          {#if nbLog}
+            <pre class="nb-log-box mono">{nbLog}</pre>
+          {:else}
+            <p class="nb-config-hint">
+              {isActiveRun
+                ? 'Session log will appear here as Kaggle executes the notebook…'
+                : 'No session log available for this notebook.'}
+            </p>
+          {/if}
+        </section>
       </div>
     {/if}
   </div>
@@ -1409,9 +1541,43 @@
     flex: 1;
     min-width: 0;
   }
+  .nb-live-dot {
+    display: inline-block;
+    width: 6px;
+    height: 6px;
+    border-radius: 999px;
+    background: currentColor;
+    margin-right: 4px;
+    animation: nb-pulse 1.2s ease-in-out infinite;
+  }
+  @keyframes nb-pulse {
+    0%, 100% { opacity: 1; transform: scale(1); }
+    50% { opacity: 0.35; transform: scale(0.8); }
+  }
   .nb-status-panel {
     display: grid;
-    gap: 12px;
+    gap: 16px;
+  }
+  .nb-status-card {
+    display: grid;
+    gap: 10px;
+    padding: 12px 14px;
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    background: var(--bg-subtle);
+  }
+  .nb-status-meta {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+    font-size: 13px;
+    font-weight: 500;
+  }
+  .nb-polling-hint {
+    font-size: 11.5px;
+    font-weight: 400;
+    color: var(--text-muted);
   }
   .nb-status-row,
   .nb-files-head {
@@ -1421,10 +1587,22 @@
     gap: 8px;
     font-size: 13px;
   }
+  .nb-files-head h3 {
+    margin: 0;
+    font-size: 13.5px;
+    font-weight: 600;
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+  }
   .nb-status-actions {
     display: inline-flex;
     align-items: center;
     gap: 8px;
+  }
+  .nb-out-section {
+    display: grid;
+    gap: 10px;
   }
   .nb-failure-box {
     margin: 0;
@@ -1449,18 +1627,59 @@
     text-decoration: underline;
   }
   .nb-files-list {
-    margin: 0;
-    padding: 0;
-    list-style: none;
     display: grid;
     gap: 6px;
   }
-  .nb-files-list li {
-    padding: 8px 10px;
+  .nb-file-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    padding: 7px 8px 7px 12px;
     border: 1px solid var(--border);
-    border-radius: 6px;
-    font-size: 12px;
+    border-radius: 8px;
     background: var(--bg-subtle);
+    min-width: 0;
+  }
+  .nb-file-left {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+    flex: 1;
+    color: var(--text-muted);
+  }
+  .nb-file-name {
+    font-size: 12.5px;
+    color: var(--text);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    min-width: 0;
+  }
+  .nb-file-actions {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    flex-shrink: 0;
+  }
+  .nb-download-btn {
+    text-decoration: none;
+    color: var(--text-secondary);
+  }
+  .nb-log-box {
+    margin: 0;
+    padding: 12px 14px;
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    background: var(--bg-subtle);
+    color: var(--text);
+    font-size: 12px;
+    line-height: 1.55;
+    max-height: 420px;
+    overflow: auto;
+    white-space: pre-wrap;
+    word-break: break-word;
   }
   @media (max-width: 720px) {
     .nb-ws-subbar {
