@@ -1,4 +1,9 @@
+<script module>
+  let closeActiveMenu = null;
+</script>
+
 <script>
+  import { onDestroy } from 'svelte';
   import { Ellipsis } from '@lucide/svelte';
 
   let {
@@ -12,11 +17,23 @@
   let openUp = $state(false);
   let wrapEl = $state(null);
 
+  function closeSelf() {
+    open = false;
+    if (closeActiveMenu === closeSelf) {
+      closeActiveMenu = null;
+    }
+  }
+
+  onDestroy(closeSelf);
+
   function toggle(event) {
     event.stopPropagation();
     if (open) {
-      open = false;
+      closeSelf();
       return;
+    }
+    if (closeActiveMenu && closeActiveMenu !== closeSelf) {
+      closeActiveMenu();
     }
     const rect = event.currentTarget?.getBoundingClientRect?.();
     if (rect) {
@@ -26,17 +43,18 @@
       openUp = false;
     }
     open = true;
+    closeActiveMenu = closeSelf;
   }
 
   function handleWindowClick(event) {
     if (open && wrapEl && !wrapEl.contains(event.target)) {
-      open = false;
+      closeSelf();
     }
   }
 
   function handleKeydown(event) {
     if (open && event.key === 'Escape') {
-      open = false;
+      closeSelf();
     }
   }
 </script>
@@ -65,7 +83,8 @@
           class:danger={item.danger}
           disabled={item.disabled}
           onclick={(e) => {
-            open = false;
+            e.stopPropagation();
+            closeSelf();
             item.onclick?.(e);
           }}
         >
