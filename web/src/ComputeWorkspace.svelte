@@ -19,7 +19,11 @@
 
   let { token, onSubmitted, onOpenConnections } = $props();
 
-  let provider = $state('kaggle');
+  const COMPUTE_PROVIDERS = [
+    { id: 'kaggle', label: 'Kaggle' },
+  ];
+
+  let provider = $state(COMPUTE_PROVIDERS[0].id);
   let subTab = $state('run'); // 'run' | 'notebooks'
 
   let kaggleConns = $state([]);
@@ -248,38 +252,44 @@
 
 <PageCard label="Compute workspace" className="compute-shell" headerClass="compute-bar">
   {#snippet header()}
-    <div class="compute-providers" role="tablist" aria-label="Compute providers">
-      <button
-        type="button"
-        role="tab"
-        aria-selected={provider === 'kaggle'}
-        class="compute-provider-pill"
-        class:active={provider === 'kaggle'}
-        onclick={() => (provider = 'kaggle')}
+    <div class="compute-provider-picker">
+      <span class="compute-provider-icon" aria-hidden="true">
+        {#if provider === 'kaggle'}
+          <svg viewBox="0 0 24 24" width="14" height="14" fill="#20BEFF">
+            <path d="M18.825 23.859c-.022.092-.117.141-.281.141h-3.139c-.187 0-.351-.082-.492-.248l-5.178-6.589-1.448 1.374v5.111c0 .235-.117.352-.351.352H5.505c-.236 0-.354-.117-.354-.352V.353c0-.233.118-.353.354-.353h2.431c.234 0 .351.12.351.353v14.343l6.203-6.272c.165-.165.33-.246.495-.246h3.239c.144 0 .236.06.281.18.046.149.034.255-.036.315l-6.555 6.344 6.836 8.507c.095.104.117.208.075.339"/>
+          </svg>
+        {:else}
+          <Cpu size={14} />
+        {/if}
+      </span>
+      <select
+        class="select compute-provider-select"
+        aria-label="Compute provider"
+        bind:value={provider}
       >
-        <svg viewBox="0 0 24 24" width="14" height="14" fill="#20BEFF" aria-hidden="true">
-          <path d="M18.825 23.859c-.022.092-.117.141-.281.141h-3.139c-.187 0-.351-.082-.492-.248l-5.178-6.589-1.448 1.374v5.111c0 .235-.117.352-.351.352H5.505c-.236 0-.354-.117-.354-.352V.353c0-.233.118-.353.354-.353h2.431c.234 0 .351.12.351.353v14.343l6.203-6.272c.165-.165.33-.246.495-.246h3.239c.144 0 .236.06.281.18.046.149.034.255-.036.315l-6.555 6.344 6.836 8.507c.095.104.117.208.075.339"/>
-        </svg>
-        <span>Kaggle</span>
-      </button>
+        {#each COMPUTE_PROVIDERS as item (item.id)}
+          <option value={item.id}>{item.label}</option>
+        {/each}
+      </select>
     </div>
 
-    <div class="compute-bar-right">
-      {#if kaggleConns.length > 0}
-        <SegmentedTabs
-          ariaLabel="Kaggle workspace views"
-          className="compute-subtabs"
-          value={subTab}
-          onChange={(next) => (subTab = next)}
-          items={[
-            { id: 'run', label: 'Run', icon: Layers },
-            { id: 'notebooks', label: 'Notebooks', icon: BookOpen },
-          ]}
-        />
-        <IconButton label="Manage accounts" onclick={onOpenConnections}>
-          <Settings size={16} aria-hidden="true" />
-        </IconButton>
-      {/if}
+    {#if kaggleConns.length > 0}
+      <SegmentedTabs
+        ariaLabel="Compute workspace views"
+        className="compute-subtabs"
+        value={subTab}
+        onChange={(next) => (subTab = next)}
+        items={[
+          { id: 'run', label: 'Run', icon: Layers },
+          { id: 'notebooks', label: 'Notebooks', icon: BookOpen },
+        ]}
+      />
+    {/if}
+
+    <div class="compute-bar-actions">
+      <IconButton label="Manage accounts" onclick={onOpenConnections}>
+        <Settings size={16} aria-hidden="true" />
+      </IconButton>
     </div>
   {/snippet}
 
@@ -535,45 +545,45 @@
     max-width: 100%;
   }
   :global(.compute-bar) {
-    display: flex;
+    display: grid;
+    grid-template-columns: minmax(150px, 210px) 1fr auto;
     align-items: center;
-    justify-content: space-between;
     gap: 10px 12px;
-    flex-wrap: wrap;
   }
-  .compute-bar-right {
+  .compute-provider-picker {
+    position: relative;
     display: flex;
     align-items: center;
-    gap: 8px;
-    flex-wrap: wrap;
+    min-width: 0;
+    grid-column: 1;
   }
-  .compute-providers {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-  }
-  .compute-provider-pill {
+  .compute-provider-icon {
+    position: absolute;
+    left: 11px;
     display: inline-flex;
     align-items: center;
-    gap: 7px;
-    padding: 7px 14px;
-    border-radius: 999px;
-    border: 1px solid var(--border);
-    background: var(--surface);
+    justify-content: center;
+    pointer-events: none;
     color: var(--text-secondary);
-    font: inherit;
-    font-size: 13px;
+  }
+  select.compute-provider-select {
+    width: 100%;
+    padding: 0 28px 0 32px;
     font-weight: 500;
     cursor: pointer;
   }
-  .compute-provider-pill.active {
-    border-color: var(--emerald);
-    color: var(--text);
-    background: var(--surface-raised);
-  }
   :global(.compute-subtabs) {
+    grid-column: 2;
+    justify-self: end;
     width: auto;
-    grid-template-columns: repeat(2, minmax(92px, 1fr));
+    min-width: 224px;
+  }
+  .compute-bar-actions {
+    grid-column: 3;
+    justify-self: end;
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
   }
   .compute-form {
     display: grid;
@@ -689,6 +699,25 @@
     max-width: 100%;
   }
   @media (max-width: 720px) {
+    :global(.compute-bar) {
+      grid-template-columns: minmax(0, 1fr) auto;
+      gap: 10px 8px;
+    }
+    .compute-provider-picker {
+      grid-column: 1;
+      grid-row: 1;
+    }
+    .compute-bar-actions {
+      grid-column: 2;
+      grid-row: 1;
+    }
+    :global(.compute-bar .compute-subtabs) {
+      grid-column: 1 / -1;
+      grid-row: 2;
+      justify-self: stretch;
+      width: 100%;
+      min-width: 0;
+    }
     .compute-target-row {
       grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
       padding: 10px;
