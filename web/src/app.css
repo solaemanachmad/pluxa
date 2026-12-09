@@ -875,6 +875,12 @@ html, body {
   gap: 3px;
 }
 
+.side-nav-sep {
+  height: 1px;
+  margin: 6px 8px;
+  background: var(--border);
+}
+
 .side-item {
   width: 100%;
   background: transparent;
