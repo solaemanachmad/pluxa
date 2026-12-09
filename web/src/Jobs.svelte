@@ -6,7 +6,6 @@
     ArrowLeft,
     Ban,
     CheckCircle2,
-    ChevronDown,
     Clock,
     File,
     ListChecks,
@@ -31,7 +30,6 @@
   let runEvents = $state({});
   let loadingDetail = $state('');
   let openJobKey = $state('');
-  let expandedMobileKey = $state('');
 
   const STATUS_META = {
     queued: { label: 'Queued', attention: false },
@@ -569,78 +567,105 @@
           <tbody>
             {#each visibleItems as item (item.key)}
               {@const meta = statusMeta(item.status)}
-              <tr class:mobile-expanded={expandedMobileKey === item.key}>
+              <tr>
                 <td>
                   <div class="job-mobile-head">
-                    <button type="button" class="job-title-btn" onclick={() => openDetail(item)}>
-                      {item.title}
-                    </button>
+                    <div class="job-mobile-id">
+                      <button type="button" class="job-title-btn" onclick={() => openDetail(item)}>
+                        {item.title}
+                      </button>
+                      <span class="job-mobile-target">{item.targetLabel}</span>
+                    </div>
                     <div class="job-mobile-right">
-                      <span class="job-status job-status-compact job-status-{item.status}" class:job-status-attention={meta.attention}>
-                        <span class="job-status-label">{meta.label}</span>
+                      <span
+                        class="job-status-icon job-status-{item.status}"
+                        title={meta.label}
+                        aria-label={meta.label}
+                      >
+                        {#if item.status === 'completed'}
+                          <CheckCircle2 size={16} strokeWidth={2.2} aria-hidden="true" />
+                        {:else if item.status === 'failed'}
+                          <XCircle size={16} strokeWidth={2.2} aria-hidden="true" />
+                        {:else if ['unknown', 'interrupted', 'retrying'].includes(item.status)}
+                          <AlertTriangle size={16} strokeWidth={2.2} aria-hidden="true" />
+                        {:else if ['cancelled', 'cancelling'].includes(item.status)}
+                          <Ban size={16} strokeWidth={2.2} aria-hidden="true" />
+                        {:else if ['running', 'dispatching'].includes(item.status)}
+                          <LoaderCircle size={16} strokeWidth={2.2} class="spin" aria-hidden="true" />
+                        {:else}
+                          <Clock size={16} strokeWidth={2.2} aria-hidden="true" />
+                        {/if}
                       </span>
+                      {#if ['queued', 'retrying', 'dispatching', 'running'].includes(item.status)}
+                        <button
+                          type="button"
+                          class="icon-btn job-mobile-action"
+                          aria-label="Cancel job"
+                          title="Cancel job"
+                          onclick={() => cancel(item)}
+                          disabled={cancelling !== ''}
+                        >
+                          <Ban size={15} strokeWidth={2} aria-hidden="true" />
+                        </button>
+                      {/if}
                       <button
                         type="button"
-                        class="icon-btn job-mobile-detail"
+                        class="icon-btn job-mobile-action"
                         aria-label="Details"
                         title="Details"
                         onclick={() => openDetail(item)}
                       >
-                        <File size={14} strokeWidth={2} aria-hidden="true" />
-                      </button>
-                      <button
-                        type="button"
-                        class="icon-btn job-mobile-expand"
-                        aria-expanded={expandedMobileKey === item.key}
-                        aria-label={expandedMobileKey === item.key ? 'Hide job details' : 'Show job details'}
-                        onclick={() => (expandedMobileKey = expandedMobileKey === item.key ? '' : item.key)}
-                      >
-                        <ChevronDown size={15} aria-hidden="true" />
+                        <File size={15} strokeWidth={2} aria-hidden="true" />
                       </button>
                     </div>
                   </div>
-                  <span class="job-mobile-meta">{item.provider} · {item.targetLabel}</span>
                 </td>
                 <td class="job-target-cell">
                   <span>{item.targetLabel}</span>
                   <span class="job-provider">{item.provider}</span>
                 </td>
                 <td class="job-status-cell">
-                  <span class="job-status job-status-{item.status}" class:job-status-attention={meta.attention}>
+                  <span
+                    class="job-status-icon job-status-{item.status}"
+                    title={meta.label}
+                    aria-label={meta.label}
+                  >
                     {#if item.status === 'completed'}
-                      <CheckCircle2 size={14} strokeWidth={2.2} aria-hidden="true" />
+                      <CheckCircle2 size={16} strokeWidth={2.2} aria-hidden="true" />
                     {:else if item.status === 'failed'}
-                      <XCircle size={14} strokeWidth={2.2} aria-hidden="true" />
+                      <XCircle size={16} strokeWidth={2.2} aria-hidden="true" />
                     {:else if ['unknown', 'interrupted', 'retrying'].includes(item.status)}
-                      <AlertTriangle size={14} strokeWidth={2.2} aria-hidden="true" />
+                      <AlertTriangle size={16} strokeWidth={2.2} aria-hidden="true" />
                     {:else if ['cancelled', 'cancelling'].includes(item.status)}
-                      <Ban size={14} strokeWidth={2.2} aria-hidden="true" />
+                      <Ban size={16} strokeWidth={2.2} aria-hidden="true" />
                     {:else if ['running', 'dispatching'].includes(item.status)}
-                      <LoaderCircle size={14} strokeWidth={2.2} class="spin" aria-hidden="true" />
+                      <LoaderCircle size={16} strokeWidth={2.2} class="spin" aria-hidden="true" />
                     {:else}
-                      <Clock size={14} strokeWidth={2.2} aria-hidden="true" />
+                      <Clock size={16} strokeWidth={2.2} aria-hidden="true" />
                     {/if}
-                    <span class="job-status-label">{meta.label}</span>
                   </span>
                 </td>
                 <td class="job-actions-cell">
                   {#if ['queued', 'retrying', 'dispatching', 'running'].includes(item.status)}
                     <button
                       type="button"
-                      class="btn btn-sm"
+                      class="icon-btn"
+                      aria-label="Cancel job"
+                      title="Cancel job"
                       onclick={() => cancel(item)}
                       disabled={cancelling !== ''}
                     >
-                      Cancel
+                      <Ban size={15} strokeWidth={2} aria-hidden="true" />
                     </button>
                   {/if}
                   <button
                     type="button"
-                    class="btn btn-sm job-desktop-detail"
+                    class="icon-btn"
+                    aria-label="Details"
+                    title="Details"
                     onclick={() => openDetail(item)}
                   >
-                    <File size={14} strokeWidth={2} aria-hidden="true" />
-                    Details
+                    <File size={15} strokeWidth={2} aria-hidden="true" />
                   </button>
                 </td>
               </tr>
@@ -872,7 +897,17 @@
   @media (prefers-reduced-motion: reduce) {
     :global(.spin) { animation: none; }
   }
+  .job-status-icon {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 24px;
+    height: 24px;
+    flex: none;
+  }
   .job-mobile-head { display: contents; }
+  .job-mobile-id { display: contents; }
+  .job-mobile-target { display: none; }
   .job-mobile-right { display: none; }
   @media (max-width: 720px) {
     .jobs-toolbar {
@@ -909,13 +944,26 @@
       display: flex;
       align-items: center;
       justify-content: space-between;
-      gap: 8px;
+      gap: 10px;
       width: 100%;
       min-width: 0;
     }
-    .job-title-btn {
+    .job-mobile-id {
+      display: grid;
+      gap: 2px;
       flex: 1;
       min-width: 0;
+    }
+    .job-title-btn {
+      min-width: 0;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+    .job-mobile-target {
+      display: block;
+      font-size: 12px;
+      color: var(--text-muted);
       overflow: hidden;
       text-overflow: ellipsis;
       white-space: nowrap;
@@ -926,31 +974,14 @@
       gap: 6px;
       flex: none;
     }
-    .job-mobile-detail,
-    .job-mobile-expand {
-      width: 32px;
-      height: 32px;
-    }
-    .job-mobile-expand {
-      transition: transform 0.15s ease;
-    }
-    tr.mobile-expanded .job-mobile-expand {
-      transform: rotate(180deg);
+    .job-mobile-action {
+      width: 34px;
+      height: 34px;
     }
     .jobs-table td.job-target-cell,
     .jobs-table td.job-status-cell,
-    .jobs-table td.job-actions-cell,
-    .job-mobile-meta,
-    .job-desktop-detail {
+    .jobs-table td.job-actions-cell {
       display: none;
-    }
-    tr.mobile-expanded .job-mobile-meta {
-      display: block;
-    }
-    .jobs-table tr.mobile-expanded td.job-actions-cell:has(button:not(.job-desktop-detail)) {
-      display: flex;
-      gap: 8px;
-      padding-top: 6px;
     }
   }
   .inspection-result { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 130px), 1fr)); gap: 12px; margin: 0; }
