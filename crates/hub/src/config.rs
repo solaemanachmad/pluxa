@@ -7,6 +7,8 @@ pub struct Config {
     pub public_url: String,
     pub router_url: String,
     pub research_url: String,
+    pub research_internal_url: String,
+    pub research_token: String,
     pub database_url: String,
     pub open_signup: bool,
     pub resend_api_key: String,
@@ -26,6 +28,15 @@ impl Config {
             .unwrap_or_else(|_| "https://router.pluxa.tech/v1".to_string());
         let research_url = env::var("RESEARCH_URL")
             .unwrap_or_else(|_| "https://research.pluxa.tech".to_string());
+        let research_internal_url = env::var("RESEARCH_INTERNAL_URL")
+            .unwrap_or_default()
+            .trim()
+            .trim_end_matches('/')
+            .to_string();
+        let research_token = env::var("RESEARCH_TOKEN")
+            .unwrap_or_default()
+            .trim()
+            .to_string();
         let database_url = required_env("DATABASE_URL")?;
         let signup_requested = env::var("PLUXA_SIGNUP")
             .or_else(|_| env::var("PLUXA_OPEN_SIGNUP"))
@@ -48,6 +59,8 @@ impl Config {
             public_url,
             router_url,
             research_url,
+            research_internal_url,
+            research_token,
             database_url,
             open_signup,
             resend_api_key,
