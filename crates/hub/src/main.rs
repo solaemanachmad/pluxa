@@ -150,6 +150,8 @@ async fn main() -> anyhow::Result<()> {
         .route("/api/kaggle/connections/:id/verify", post(kaggle::verify))
         .route("/api/kaggle/connections/:id/preferences", patch(kaggle::update_preferences))
         .route("/api/kaggle/connections/:id/notebooks", get(kaggle::notebooks))
+        .route("/api/kaggle/connections/:id/notebooks/detail", get(kaggle::notebook_detail))
+        .route("/api/kaggle/connections/:id/notebooks/save", post(kaggle::save_notebook_direct))
         .route("/api/kaggle/connections/:id/datasets", get(kaggle::datasets))
         .route("/api/kaggle/approvals", post(kaggle::create_approval))
         .route("/api/kaggle/runs", post(kaggle::submit_run))

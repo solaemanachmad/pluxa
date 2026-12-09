@@ -783,6 +783,111 @@ impl KaggleClient {
         self.inspect_notebook_version(creds, reference, None).await
     }
 
+    pub async fn read_notebook_detail(
+        &self,
+        creds: &KaggleCredentials,
+        reference: &str,
+    ) -> Result<Value> {
+        let Some((owner, slug)) = reference.split_once('/') else {
+            anyhow::bail!("Use owner/slug for the Kaggle notebook reference.");
+        };
+        if !valid_notebook(reference) {
+            anyhow::bail!("Invalid Kaggle notebook reference.");
+        }
+        let info = self
+            .call(
+                creds,
+                "get_notebook_info",
+                json!({"userName": owner, "kernelSlug": slug}),
+            )
+            .await
+            .ok();
+        let status = self.notebook_status(creds, reference, None).await.ok();
+        let mut out_args = notebook_args(reference, None)?;
+        out_args["pageSize"] = json!(MAX_OUTPUT_FILES);
+        let files = self
+            .call(creds, "list_notebook_session_output", out_args)
+            .await
+            .ok()
+            .and_then(|body| {
+                body.get("files").and_then(Value::as_array).map(|entries| {
+                    entries
+                        .iter()
+                        .take(MAX_OUTPUT_FILES)
+                        .filter_map(|entry| entry.get("file_name").and_then(Value::as_str))
+                        .map(|name| json!({"fileName": name}))
+                        .collect::<Vec<_>>()
+                })
+            })
+            .unwrap_or_default();
+
+        if info.is_none() && status.is_none() {
+            anyhow::bail!("Could not load notebook details from Kaggle.");
+        }
+
+        let meta = info.as_ref().and_then(|b| b.get("metadata"));
+        let source = info
+            .as_ref()
+            .and_then(|b| {
+                b.get("blob")
+                    .and_then(|blob| blob.get("source"))
+                    .and_then(Value::as_str)
+                    .or_else(|| b.get("source").and_then(Value::as_str))
+                    .or_else(|| b.get("code").and_then(Value::as_str))
+            })
+            .unwrap_or("");
+        let title = meta
+            .and_then(|m| m.get("title"))
+            .and_then(Value::as_str)
+            .unwrap_or(slug);
+        let enable_gpu = meta
+            .and_then(|m| m.get("enable_gpu").or_else(|| m.get("enableGpu")))
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        let enable_tpu = meta
+            .and_then(|m| m.get("enable_tpu").or_else(|| m.get("enableTpu")))
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        let enable_internet = meta
+            .and_then(|m| m.get("enable_internet").or_else(|| m.get("enableInternet")))
+            .and_then(Value::as_bool)
+            .unwrap_or(true);
+        let is_private = meta
+            .and_then(|m| m.get("is_private").or_else(|| m.get("isPrivate")))
+            .and_then(Value::as_bool)
+            .unwrap_or(true);
+        let language = meta
+            .and_then(|m| m.get("language"))
+            .and_then(Value::as_str)
+            .unwrap_or("python");
+        let kernel_type = meta
+            .and_then(|m| m.get("kernel_type").or_else(|| m.get("kernelType")))
+            .and_then(Value::as_str)
+            .unwrap_or("notebook");
+        let accelerator = if enable_tpu {
+            "tpu"
+        } else if enable_gpu {
+            "gpu"
+        } else {
+            "cpu"
+        };
+
+        Ok(json!({
+            "reference": reference,
+            "title": title,
+            "url": format!("https://www.kaggle.com/code/{reference}"),
+            "status": status.as_ref().and_then(|s| s.get("status")).and_then(Value::as_str).unwrap_or("unknown"),
+            "failure_message": status.as_ref().and_then(|s| s.get("failure_message")).and_then(Value::as_str).map(|m| m.chars().take(512).collect::<String>()),
+            "language": language,
+            "kernel_type": kernel_type,
+            "is_private": is_private,
+            "accelerator": accelerator,
+            "enable_internet": enable_internet,
+            "source": source,
+            "files": files,
+        }))
+    }
+
     async fn search_datasets(
         &self,
         creds: &KaggleCredentials,
@@ -917,6 +1022,151 @@ impl KaggleClient {
             Err(err) => KaggleSubmitOutcome::Rejected(err.to_string()),
         }
     }
+
+    async fn save_notebook_source(
+        &self,
+        creds: &KaggleCredentials,
+        target: &str,
+        action: &str,
+        title: &str,
+        accelerator: &str,
+        enable_internet: bool,
+        source: &str,
+    ) -> KaggleSubmitOutcome {
+        let Some((owner, slug)) = target.split_once('/') else {
+            return KaggleSubmitOutcome::Rejected("Use owner/slug for the target notebook.".into());
+        };
+        let ipynb = ensure_ipynb_json(source);
+        let mut request = json!({
+            "slug": target,
+            "text": ipynb,
+            "language": "python",
+            "kernelType": "notebook",
+            "isPrivate": true,
+            "enableGpu": accelerator == "gpu",
+            "enableTpu": accelerator == "tpu",
+            "enableInternet": enable_internet
+        });
+        let existing = self
+            .call(
+                creds,
+                "get_notebook_info",
+                json!({"userName": owner, "kernelSlug": slug}),
+            )
+            .await;
+        match (action, existing) {
+            ("create", Err(McpError::NotFound)) => {
+                let clean_title = title.trim();
+                request["newTitle"] = json!(if clean_title.is_empty() { slug } else { clean_title });
+            }
+            ("push", Ok(body)) => {
+                let Some(metadata) = body.get("metadata") else {
+                    return KaggleSubmitOutcome::Rejected(
+                        "Kaggle did not return the existing notebook metadata.".into(),
+                    );
+                };
+                let Some(id) = metadata["id"].as_u64().filter(|v| *v > 0) else {
+                    return KaggleSubmitOutcome::Rejected(
+                        "Kaggle did not return a notebook ID.".into(),
+                    );
+                };
+                request["id"] = json!(id);
+                if let Some(is_priv) = metadata
+                    .get("is_private")
+                    .or_else(|| metadata.get("isPrivate"))
+                    .and_then(Value::as_bool)
+                {
+                    request["isPrivate"] = json!(is_priv);
+                }
+                let clean_title = title.trim();
+                if !clean_title.is_empty() {
+                    request["newTitle"] = json!(clean_title);
+                } else if let Some(old_title) = metadata.get("title") {
+                    request["newTitle"] = old_title.clone();
+                }
+                for (from, to) in [
+                    ("dataset_data_sources", "datasetDataSources"),
+                    ("competition_data_sources", "competitionDataSources"),
+                    ("kernel_data_sources", "kernelDataSources"),
+                    ("model_data_sources", "modelDataSources"),
+                    ("category_ids", "categoryIds"),
+                ] {
+                    if let Some(value) = metadata.get(from) {
+                        request[to] = value.clone();
+                    }
+                }
+            }
+            ("create", Ok(_)) => {
+                return KaggleSubmitOutcome::Rejected(
+                    "This Kaggle notebook already exists. Choose a new slug or edit the existing one.".into(),
+                );
+            }
+            (_, Err(err)) => return KaggleSubmitOutcome::Rejected(err.to_string()),
+            _ => return KaggleSubmitOutcome::Rejected("Unsupported notebook action.".into()),
+        }
+        match self.call(creds, "save_notebook", request).await {
+            Ok(body)
+                if body
+                    .get("error")
+                    .and_then(Value::as_str)
+                    .is_some_and(|message| !message.is_empty()) =>
+            {
+                let msg = body["error"].as_str().unwrap_or("Kaggle rejected the notebook submission.");
+                KaggleSubmitOutcome::Rejected(msg.to_string())
+            }
+            Ok(body) => match body
+                .get("version_number")
+                .and_then(Value::as_u64)
+                .filter(|v| *v > 0)
+            {
+                Some(version) => KaggleSubmitOutcome::Accepted {
+                    external_id: format!("v{version}"),
+                    url: format!("https://www.kaggle.com/code/{target}?scriptVersionId={version}"),
+                },
+                None => KaggleSubmitOutcome::Ambiguous,
+            },
+            Err(McpError::Throttled) => KaggleSubmitOutcome::Throttled,
+            Err(McpError::Transport | McpError::Rejected) => KaggleSubmitOutcome::Ambiguous,
+            Err(err) => KaggleSubmitOutcome::Rejected(err.to_string()),
+        }
+    }
+}
+
+fn ensure_ipynb_json(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if let Ok(val) = serde_json::from_str::<Value>(trimmed) {
+        if val.get("cells").and_then(Value::as_array).is_some() {
+            return trimmed.to_string();
+        }
+    }
+    let lines: Vec<String> = raw
+        .split_inclusive('\n')
+        .map(ToString::to_string)
+        .collect();
+    json!({
+        "nbformat": 4,
+        "nbformat_minor": 4,
+        "metadata": {
+            "kernelspec": {
+                "display_name": "Python 3",
+                "language": "python",
+                "name": "python3"
+            },
+            "language_info": {
+                "name": "python"
+            }
+        },
+        "cells": [
+            {
+                "cell_type": "code",
+                "execution_count": null,
+                "metadata": {},
+                "outputs": [],
+                "source": lines
+            }
+        ]
+    })
+    .to_string()
 }
 
 fn notebook_args(reference: &str, version: Option<&str>) -> Result<Value> {
@@ -1265,6 +1515,153 @@ pub async fn notebooks(
             })),
         ),
         Err(err) => error(StatusCode::BAD_GATEWAY, &err.to_string()),
+    }
+}
+
+#[derive(Deserialize)]
+pub struct NotebookDetailQuery {
+    notebook: String,
+}
+
+pub async fn notebook_detail(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    Query(q): Query<NotebookDetailQuery>,
+) -> Response {
+    let Some(user) = owner(&state, &headers).await else {
+        return error(
+            StatusCode::UNAUTHORIZED,
+            "Sign in to open Kaggle notebooks.",
+        );
+    };
+    let reference = q.notebook.trim().to_lowercase();
+    if !valid_notebook(&reference) {
+        return error(StatusCode::BAD_REQUEST, "Use owner/slug for the notebook reference.");
+    }
+    let (kaggle_username, creds, _) = match load_connection_creds(&state, &user, &id).await {
+        Ok(pair) => pair,
+        Err((code, msg)) => return error(code, &msg),
+    };
+    let Some(service) = &state.kaggle else {
+        return disabled();
+    };
+    match service.0.client.read_notebook_detail(&creds, &reference).await {
+        Ok(detail) => (
+            StatusCode::OK,
+            Json(json!({
+                "ok": true,
+                "connection_id": id,
+                "kaggle_username": kaggle_username,
+                "notebook": detail,
+            })),
+        ),
+        Err(err) => error(StatusCode::BAD_GATEWAY, &err.to_string()),
+    }
+}
+
+fn default_notebook_accel() -> String {
+    "gpu".to_string()
+}
+
+fn default_true() -> bool {
+    true
+}
+
+#[derive(Deserialize)]
+pub struct SaveNotebookInput {
+    action: String,
+    target: String,
+    #[serde(default)]
+    title: String,
+    source: String,
+    #[serde(default = "default_notebook_accel")]
+    accelerator: String,
+    #[serde(default = "default_true")]
+    enable_internet: bool,
+}
+
+pub async fn save_notebook_direct(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    Json(input): Json<SaveNotebookInput>,
+) -> Response {
+    let Some(user) = owner(&state, &headers).await else {
+        return error(
+            StatusCode::UNAUTHORIZED,
+            "Sign in to save Kaggle notebooks.",
+        );
+    };
+    let action = input.action.trim().to_lowercase();
+    if action != "create" && action != "push" {
+        return error(StatusCode::BAD_REQUEST, "Action must be 'create' or 'push'.");
+    }
+    let accel = input.accelerator.trim().to_lowercase();
+    if !valid_accelerator(&accel) {
+        return error(StatusCode::BAD_REQUEST, "Accelerator must be cpu, gpu, or tpu.");
+    }
+    if input.source.trim().is_empty() || input.source.len() > 2_000_000 {
+        return error(StatusCode::BAD_REQUEST, "Notebook source must be between 1 byte and 2 MB.");
+    }
+    let (kaggle_username, creds, _) = match load_connection_creds(&state, &user, &id).await {
+        Ok(pair) => pair,
+        Err((code, msg)) => return error(code, &msg),
+    };
+    let raw_target = input.target.trim().to_lowercase();
+    let target = if raw_target.contains('/') {
+        raw_target
+    } else if !kaggle_username.is_empty() {
+        format!("{}/{}", kaggle_username.to_lowercase(), raw_target)
+    } else {
+        raw_target
+    };
+    if !valid_notebook(&target) {
+        return error(
+            StatusCode::BAD_REQUEST,
+            "Provide a valid notebook slug (e.g. my-experiment or owner/my-experiment).",
+        );
+    }
+    let Some(service) = &state.kaggle else {
+        return disabled();
+    };
+    match service
+        .0
+        .client
+        .save_notebook_source(
+            &creds,
+            &target,
+            &action,
+            input.title.trim(),
+            &accel,
+            input.enable_internet,
+            &input.source,
+        )
+        .await
+    {
+        KaggleSubmitOutcome::Accepted { external_id, url } => (
+            StatusCode::OK,
+            Json(json!({
+                "ok": true,
+                "reference": target,
+                "version": external_id,
+                "url": url,
+            })),
+        ),
+        KaggleSubmitOutcome::Ambiguous => (
+            StatusCode::ACCEPTED,
+            Json(json!({
+                "ok": true,
+                "reference": target,
+                "url": format!("https://www.kaggle.com/code/{target}"),
+                "pending": true,
+            })),
+        ),
+        KaggleSubmitOutcome::Throttled => error(
+            StatusCode::TOO_MANY_REQUESTS,
+            "Kaggle rate-limited this save. Wait a moment and try again.",
+        ),
+        KaggleSubmitOutcome::Rejected(msg) => error(StatusCode::BAD_GATEWAY, &msg),
     }
 }
 
