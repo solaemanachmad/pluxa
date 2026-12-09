@@ -584,20 +584,29 @@ enum McpError {
     Unauthorized,
     NotFound,
     Throttled,
-    Rejected,
+    Rejected(String),
     Transport,
 }
 
 impl std::fmt::Display for McpError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(match self {
-            Self::LegacyCredential => "Generate a Kaggle API token (KGAT) for MCP access.",
-            Self::Unauthorized => "Kaggle rejected the token or denied access to this resource.",
-            Self::NotFound => "The requested Kaggle resource was not found.",
-            Self::Throttled => "Kaggle is rate limiting requests.",
-            Self::Rejected => "Kaggle MCP rejected this operation.",
-            Self::Transport => "Kaggle MCP is unavailable or returned an unexpected response.",
-        })
+        match self {
+            Self::LegacyCredential => {
+                f.write_str("Generate a Kaggle API token (KGAT) for MCP access.")
+            }
+            Self::Unauthorized => {
+                f.write_str("Kaggle rejected the token or denied access to this resource.")
+            }
+            Self::NotFound => f.write_str("The requested Kaggle resource was not found."),
+            Self::Throttled => f.write_str("Kaggle is rate limiting requests."),
+            Self::Rejected(detail) if !detail.is_empty() => {
+                write!(f, "Kaggle MCP rejected this operation: {detail}")
+            }
+            Self::Rejected(_) => f.write_str("Kaggle MCP rejected this operation."),
+            Self::Transport => {
+                f.write_str("Kaggle MCP is unavailable or returned an unexpected response.")
+            }
+        }
     }
 }
 
@@ -662,7 +671,11 @@ impl KaggleClient {
         let bytes = read_limited(response)
             .await
             .map_err(|_| McpError::Transport)?;
-        decode_mcp_result(&bytes, &id)
+        let decoded = decode_mcp_result(&bytes, &id);
+        if let Err(ref err) = decoded {
+            tracing::warn!(tool = name, error = %err, "Kaggle MCP tool call failed");
+        }
+        decoded
     }
 
     pub async fn verify_identity(&self, creds: &KaggleCredentials) -> Result<String> {
@@ -684,7 +697,7 @@ impl KaggleClient {
         page_size: u32,
         search: &str,
     ) -> Result<Vec<NotebookSummary>> {
-        self.list_notebooks_with_group(creds, "PROFILE", page, page_size, search)
+        self.list_notebooks_with_group(creds, "Profile", page, page_size, search)
             .await
     }
 
@@ -940,19 +953,20 @@ impl KaggleClient {
             .flatten()
             .take(20)
             .filter_map(|dataset| {
-                let reference = dataset["ref"].as_str()?;
-                if !valid_notebook(reference) {
+                let raw_ref = dataset.get("ref").and_then(Value::as_str)?;
+                let reference = raw_ref.trim().to_lowercase();
+                if !valid_notebook(&reference) {
                     return None;
                 }
-                let slug = reference.split_once('/').map(|(_, s)| s).unwrap_or(reference);
+                let slug = reference.split_once('/').map(|(_, s)| s).unwrap_or(&reference);
                 Some(json!({
                     "reference": reference,
-                    "title": dataset.get("title").and_then(Value::as_str).unwrap_or(reference),
+                    "title": dataset.get("title").and_then(Value::as_str).unwrap_or(&reference),
                     "subtitle": dataset.get("subtitle").and_then(Value::as_str).unwrap_or(""),
                     "owner": dataset.get("owner_ref").or_else(|| dataset.get("owner_name")).and_then(Value::as_str).unwrap_or(""),
                     "is_private": dataset.get("is_private").or_else(|| dataset.get("isPrivate")).and_then(Value::as_bool),
-                    "total_bytes": dataset.get("total_bytes").or_else(|| dataset.get("totalBytes")).and_then(Value::as_i64),
-                    "version": dataset.get("current_version_number").or_else(|| dataset.get("currentVersionNumber")).and_then(Value::as_u64),
+                    "total_bytes": dataset.get("total_bytes").or_else(|| dataset.get("totalBytes")).and_then(json_i64),
+                    "version": dataset.get("current_version_number").or_else(|| dataset.get("currentVersionNumber")).and_then(json_u64),
                     "last_updated": dataset.get("last_updated").or_else(|| dataset.get("lastUpdated")).and_then(Value::as_str),
                     "input_path": format!("/kaggle/input/{slug}"),
                     "url": format!("https://www.kaggle.com/datasets/{reference}"),
@@ -1008,7 +1022,7 @@ impl KaggleClient {
                         let name = f.get("name").or_else(|| f.get("ref")).and_then(Value::as_str)?;
                         Some(json!({
                             "name": name,
-                            "total_bytes": f.get("total_bytes").or_else(|| f.get("totalBytes")).and_then(Value::as_i64),
+                            "total_bytes": f.get("total_bytes").or_else(|| f.get("totalBytes")).and_then(json_i64),
                             "file_type": f.get("file_type").or_else(|| f.get("fileType")).and_then(Value::as_str).unwrap_or(""),
                         }))
                     })
@@ -1022,8 +1036,8 @@ impl KaggleClient {
             "subtitle": info.as_ref().and_then(|b| b.get("subtitle")).and_then(Value::as_str).unwrap_or(""),
             "owner": info.as_ref().and_then(|b| b.get("owner_ref").or_else(|| b.get("owner_name"))).and_then(Value::as_str).unwrap_or(owner),
             "is_private": info.as_ref().and_then(|b| b.get("is_private").or_else(|| b.get("isPrivate"))).and_then(Value::as_bool),
-            "total_bytes": info.as_ref().and_then(|b| b.get("total_bytes").or_else(|| b.get("totalBytes"))).and_then(Value::as_i64),
-            "version": info.as_ref().and_then(|b| b.get("current_version_number").or_else(|| b.get("currentVersionNumber"))).and_then(Value::as_u64),
+            "total_bytes": info.as_ref().and_then(|b| b.get("total_bytes").or_else(|| b.get("totalBytes"))).and_then(json_i64),
+            "version": info.as_ref().and_then(|b| b.get("current_version_number").or_else(|| b.get("currentVersionNumber"))).and_then(json_u64),
             "input_path": format!("/kaggle/input/{slug}"),
             "url": format!("https://www.kaggle.com/datasets/{reference}"),
             "files": files,
@@ -1121,7 +1135,7 @@ impl KaggleClient {
                 None => KaggleSubmitOutcome::Ambiguous,
             },
             Err(McpError::Throttled) => KaggleSubmitOutcome::Throttled,
-            Err(McpError::Transport | McpError::Rejected) => KaggleSubmitOutcome::Ambiguous,
+            Err(McpError::Transport | McpError::Rejected(_)) => KaggleSubmitOutcome::Ambiguous,
             Err(err) => KaggleSubmitOutcome::Rejected(err.to_string()),
         }
     }
@@ -1233,10 +1247,20 @@ impl KaggleClient {
                 None => KaggleSubmitOutcome::Ambiguous,
             },
             Err(McpError::Throttled) => KaggleSubmitOutcome::Throttled,
-            Err(McpError::Transport | McpError::Rejected) => KaggleSubmitOutcome::Ambiguous,
+            Err(McpError::Transport) => KaggleSubmitOutcome::Ambiguous,
             Err(err) => KaggleSubmitOutcome::Rejected(err.to_string()),
         }
     }
+}
+
+fn json_i64(val: &Value) -> Option<i64> {
+    val.as_i64()
+        .or_else(|| val.as_str().and_then(|s| s.trim().parse::<i64>().ok()))
+}
+
+fn json_u64(val: &Value) -> Option<u64> {
+    val.as_u64()
+        .or_else(|| val.as_str().and_then(|s| s.trim().parse::<u64>().ok()))
 }
 
 fn ensure_ipynb_json(raw: &str) -> String {
@@ -1332,14 +1356,20 @@ fn decode_mcp_result(bytes: &[u8], id: &str) -> Result<Value, McpError> {
         })
         .unwrap_or_default();
     if result["isError"] == true {
-        let message = payload.trim().to_ascii_lowercase();
+        let clean_detail: String = payload
+            .trim()
+            .chars()
+            .filter(|c| !c.is_control())
+            .take(180)
+            .collect();
+        let message = clean_detail.to_ascii_lowercase();
         return Err(match message.as_str() {
             "unauthenticated" | "permission denied" | "forbidden" => McpError::Unauthorized,
             _ if message.contains("was denied") => McpError::Unauthorized,
             _ if message.contains("not found") && !message.contains("permission") => {
                 McpError::NotFound
             }
-            _ => McpError::Rejected,
+            _ => McpError::Rejected(clean_detail),
         });
     }
     if let Some(value) = result
@@ -1609,8 +1639,8 @@ pub async fn notebooks(
     let page_size = q.page_size.unwrap_or(20).clamp(1, 50);
     let search = q.search.as_deref().unwrap_or("");
     let group = match q.group.as_deref().map(str::trim).unwrap_or("mine") {
-        "shared" | "collaboration" | "COLLABORATION" => "COLLABORATION",
-        _ => "PROFILE",
+        "shared" | "collaboration" | "Collaboration" | "COLLABORATION" => "Collaboration",
+        _ => "Profile",
     };
     match client
         .list_notebooks_with_group(&creds, group, page, page_size, search)
@@ -1831,10 +1861,10 @@ pub async fn datasets(
     }
     let group_key = q.group.as_deref().map(str::trim).unwrap_or("my");
     let group_enum = match group_key {
-        "private" | "myPrivate" => "DATASET_SELECTION_GROUP_MY_PRIVATE",
-        "shared" | "collaboration" => "DATASET_SELECTION_GROUP_USER_SHARED_WITH_ME",
-        "public" => "DATASET_SELECTION_GROUP_PUBLIC",
-        _ => "DATASET_SELECTION_GROUP_MY",
+        "private" | "myPrivate" | "MyPrivate" => "MyPrivate",
+        "shared" | "collaboration" | "Collaboration" => "Collaboration",
+        "public" | "Public" => "Public",
+        _ => "My",
     };
     let Some(service) = &state.kaggle else {
         return disabled();
@@ -1850,12 +1880,23 @@ pub async fn datasets(
         );
     }
     let page = q.page.unwrap_or(1).clamp(1, 100);
-    match service
+    let result = match service
         .0
         .client
         .search_datasets(&creds, group_enum, search, page)
         .await
     {
+        Ok(datasets) if datasets.is_empty() && group_enum == "Collaboration" && page == 1 => {
+            service
+                .0
+                .client
+                .search_datasets(&creds, "UserSharedWithMe", search, page)
+                .await
+                .or(Ok(datasets))
+        }
+        other => other,
+    };
+    match result {
         Ok(datasets) => (
             StatusCode::OK,
             Json(json!({"ok": true, "datasets": datasets, "page": page, "group": group_key})),
@@ -2897,10 +2938,13 @@ mod tests {
             let request = &body["params"]["arguments"]["request"];
             let output = match body["params"]["name"].as_str().unwrap() {
                 "search_notebooks" => {
-                    assert_eq!(request["group"], "PROFILE");
+                    assert_eq!(request["group"], "Profile");
                     json!({"kernels":[{"ref":"alice/train-one","author":"Alice Example"},{"ref":"alice/eval-two"}]})
                 }
-                "search_datasets" => json!({"datasets":[{"ref":"alice/input","title":"Input","current_version_number":2}]}),
+                "search_datasets" => {
+                    assert_eq!(request["group"], "My");
+                    json!({"datasets":[{"ref":"alice/input","title":"Input","total_bytes":"486513","current_version_number":2}]})
+                }
                 "get_notebook_session_status" => {
                     assert_eq!(request["versionLabel"], "v7");
                     json!({"status":"COMPLETE"})
@@ -2946,13 +2990,12 @@ mod tests {
                 .len(),
             2
         );
-        assert_eq!(
-            client
-                .search_datasets(&creds, "DATASET_SELECTION_GROUP_MY", "input", 1)
-                .await
-                .unwrap()[0]["version"],
-            2
-        );
+        let datasets = client
+            .search_datasets(&creds, "My", "input", 1)
+            .await
+            .unwrap();
+        assert_eq!(datasets[0]["version"], 2);
+        assert_eq!(datasets[0]["total_bytes"], 486513);
         let detail = client
             .inspect_notebook_version(&creds, "alice/train-one", Some("v7"))
             .await
