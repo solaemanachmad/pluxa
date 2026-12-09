@@ -146,15 +146,13 @@ jobs:
             fi
           done
           if ! $DOCKER ps --format '{{.Names}}' | grep -qx pluxa-caddy; then
-            echo "==> Checking host sockets on ports 80/443 before starting pluxa-caddy:"
-            sudo ss -tulpn | grep -E ':80\b|:443\b' || true
-            for proc in caddy nginx traefik haproxy; do
-              if pgrep -x "$proc" >/dev/null 2>&1; then
-                echo "==> Stopping legacy host process: $proc"
-                sudo pkill -x "$proc" || true
-                sleep 1
+            if sudo ss -tulpn | grep -q 'tailscale0:443'; then
+              PRIMARY_IP=$(ip -4 route get 1.1.1.1 | awk '{for (i=1;i<=NF;i++) if ($i=="src") {print $(i+1); exit}}')
+              if [ -n "$PRIMARY_IP" ] && ! grep -q '^CADDY_BIND=' ~/pluxa/.env; then
+                echo "==> Tailscale is using tailscale0:443; binding Caddy to primary VNIC IP ($PRIMARY_IP)..."
+                echo "CADDY_BIND=${PRIMARY_IP}" >> ~/pluxa/.env
               fi
-            done
+            fi
           fi
           echo "==> Building & starting Pluxa Core..."
           $DOCKER compose -f compose.yml up -d --build
