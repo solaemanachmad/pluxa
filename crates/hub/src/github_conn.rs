@@ -248,8 +248,37 @@ impl GitHubClient {
 
 #[derive(Deserialize)]
 pub struct CreateGitHubConn {
+    #[serde(default)]
     pub label: String,
     pub token: String,
+}
+
+#[derive(Deserialize)]
+pub struct UpdateGitHubConn {
+    pub label: String,
+    pub token: Option<String>,
+}
+
+fn valid_label(label: &str) -> bool {
+    !label.is_empty() && label.len() <= 64 && !label.chars().any(char::is_control)
+}
+
+fn pick_unique_label(base: &str, existing: &[String]) -> String {
+    let trimmed = base.trim();
+    let base_clean = if trimmed.is_empty() { "GitHub" } else { trimmed };
+    let candidate = base_clean.chars().take(64).collect::<String>();
+    if !existing.iter().any(|l| l == &candidate) {
+        return candidate;
+    }
+    for n in 2..=99 {
+        let suffix = format!(" {n}");
+        let max_base = 64usize.saturating_sub(suffix.len());
+        let next = format!("{}{}", base_clean.chars().take(max_base).collect::<String>(), suffix);
+        if !existing.iter().any(|l| l == &next) {
+            return next;
+        }
+    }
+    candidate
 }
 
 #[derive(Deserialize)]
@@ -311,10 +340,10 @@ pub async fn create(
     let Some(user) = principal(&state, &headers).await else {
         return error(StatusCode::UNAUTHORIZED, "Sign in to connect GitHub.");
     };
-    let label = input.label.trim();
+    let raw_label = input.label.trim();
     let token = input.token.trim();
-    if label.is_empty() || label.len() > 64 || token.is_empty() || token.len() > 512 {
-        return error(StatusCode::BAD_REQUEST, "Provide a connection label and GitHub token.");
+    if (!raw_label.is_empty() && !valid_label(raw_label)) || token.is_empty() || token.len() > 512 {
+        return error(StatusCode::BAD_REQUEST, "Provide a valid GitHub token (and optional connection name up to 64 chars).");
     }
     let client = match GitHubClient::new(&api_base()) {
         Ok(c) => c,
@@ -323,6 +352,18 @@ pub async fn create(
     let login = match client.verify_user(token).await {
         Ok(u) => u,
         Err(err) => return error(StatusCode::BAD_GATEWAY, &err.to_string()),
+    };
+
+    let label = if raw_label.is_empty() {
+        let existing: Vec<String> = query("SELECT label FROM github_connections WHERE user_id = $1")
+            .bind(&user.user_id)
+            .fetch_all(state.db.pool())
+            .await
+            .map(|rows| rows.into_iter().map(|r| r.get::<String, _>("label")).collect())
+            .unwrap_or_default();
+        pick_unique_label(&login, &existing)
+    } else {
+        raw_label.to_string()
     };
 
     let id = format!("ghc_{}", Uuid::new_v4());
@@ -338,7 +379,7 @@ pub async fn create(
     )
     .bind(&id)
     .bind(&user.user_id)
-    .bind(label)
+    .bind(&label)
     .bind(&login)
     .bind(sealed)
     .execute(state.db.pool())
@@ -358,6 +399,63 @@ pub async fn create(
         ),
         Ok(_) => error(StatusCode::CONFLICT, "Label already in use or connection limit reached."),
         Err(_) => error(StatusCode::INTERNAL_SERVER_ERROR, "Could not save GitHub connection."),
+    }
+}
+
+pub async fn update(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+    Json(input): Json<UpdateGitHubConn>,
+) -> Response {
+    let Some(user) = principal(&state, &headers).await else {
+        return error(StatusCode::UNAUTHORIZED, "Sign in to edit a GitHub connection.");
+    };
+    let label = input.label.trim();
+    let token = input.token.as_deref().map(str::trim).filter(|s| !s.is_empty());
+    if !valid_label(label) || token.is_some_and(|t| t.len() > 512) {
+        return error(StatusCode::BAD_REQUEST, "Provide a valid connection name (and optional replacement token).");
+    }
+
+    let (new_login, new_sealed) = if let Some(tok) = token {
+        let client = match GitHubClient::new(&api_base()) {
+            Ok(c) => c,
+            Err(err) => return error(StatusCode::INTERNAL_SERVER_ERROR, &err.to_string()),
+        };
+        let login = match client.verify_user(tok).await {
+            Ok(u) => u,
+            Err(err) => return error(StatusCode::BAD_GATEWAY, &err.to_string()),
+        };
+        let Ok(sealed) = seal(&storage_key(&state), &user.user_id, &id, tok) else {
+            return error(StatusCode::INTERNAL_SERVER_ERROR, "Could not encrypt token.");
+        };
+        (Some(login), Some(sealed))
+    } else {
+        (None, None)
+    };
+
+    match query(
+        "UPDATE github_connections
+         SET label = $3,
+             github_username = COALESCE($4, github_username),
+             sealed_token = COALESCE($5, sealed_token),
+             checked_at = CASE WHEN $5 IS NOT NULL THEN NOW() ELSE checked_at END
+         WHERE id = $1 AND user_id = $2",
+    )
+    .bind(&id)
+    .bind(&user.user_id)
+    .bind(label)
+    .bind(new_login)
+    .bind(new_sealed)
+    .execute(state.db.pool())
+    .await
+    {
+        Ok(r) if r.rows_affected() == 1 => (StatusCode::OK, Json(json!({ "ok": true, "label": label }))),
+        Ok(_) => error(StatusCode::NOT_FOUND, "GitHub connection not found."),
+        Err(sqlx_core::error::Error::Database(err)) if err.is_unique_violation() => {
+            error(StatusCode::CONFLICT, "This connection name is already in use.")
+        }
+        Err(_) => error(StatusCode::INTERNAL_SERVER_ERROR, "Could not update GitHub connection."),
     }
 }
 

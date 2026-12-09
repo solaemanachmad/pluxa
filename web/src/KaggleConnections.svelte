@@ -207,9 +207,9 @@
   </ConnectionSection>
 {/if}
 
-<Dialog open={adding} title={editingId ? 'Edit Kaggle account' : 'Add Kaggle account'} maxWidth="460px" onClose={() => { if (!busy) { adding = false; credential = ''; } }}>
+<Dialog open={adding} title={editingId ? 'Edit Kaggle account' : 'Add Kaggle account'} maxWidth="460px" closeOnBackdrop={false} onClose={() => { if (!busy) { adding = false; credential = ''; } }}>
   <form class="connection-form modal-form" onsubmit={save}>
-    <label>Connection name <input class="input" bind:value={label} placeholder="Main / Research" maxlength="64" required /></label>
+    <label>{editingId ? 'Connection name' : 'Connection name (optional)'} <input class="input" bind:value={label} placeholder={editingId ? 'Main / Research' : 'Auto (updates after Verify)'} maxlength="64" required={Boolean(editingId)} /></label>
     <label>Default notebook (optional) <input class="input" bind:value={notebook} placeholder="Kaggle notebook URL or owner/slug" maxlength="512" /></label>
     <label>API token <input class="input" type="password" bind:value={credential}
                             maxlength="512" autocomplete="off" aria-describedby="kaggle-token-help" required={!editingId} /></label>
