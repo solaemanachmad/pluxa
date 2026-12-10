@@ -129,7 +129,36 @@
   let editingNoteId = $state(null);
   let noteForm = $state({ project: 'general', title: '', content: '', tags: '' });
 
-  // Writer
+  // Writer, Manuscripts & Experiments
+  let studioModPromise;
+  const loadLaTeXStudio = () => (studioModPromise ??= import('./LaTeXStudio.svelte'));
+  let activeManuscriptId = $state(null);
+  let writeView = $state('manuscripts'); // 'manuscripts' | 'experiments' | 'exports'
+
+  let manuscripts = $state([]);
+  let showAddManuscript = $state(false);
+  let msBusy = $state(false);
+  let msForm = $state({
+    project: 'general',
+    title: '',
+    venue: '',
+    template: 'ieee',
+    authors: '',
+    repo_ref: '',
+  });
+
+  let experiments = $state([]);
+  let showAddExp = $state(false);
+  let expBusy = $state(false);
+  let expForm = $state({
+    project: 'general',
+    name: '',
+    dataset_slug: '',
+    target_node: 'kaggle',
+    metrics_text: '{"accuracy": 0.942, "f1": 0.938}',
+    artifact_url: '',
+  });
+
   let writeKind = $state('matrix'); // 'matrix' | 'bibtex' | 'table' | 'manuscript' | 'check'
   let writeFmt = $state('markdown');
   let writeTemplate = $state('ieee');
@@ -139,6 +168,14 @@
   let writeBusy = $state(false);
   let writeOutput = $state('');
   let writeCheckResult = $state(null);
+
+  const MS_STATUS_LABELS = {
+    drafting: 'Drafting',
+    submitted: 'Submitted',
+    major_revision: 'Major revision',
+    minor_revision: 'Minor revision',
+    accepted: 'Accepted',
+  };
 
   // Projects Modal
   let showProjectsDialog = $state(false);
@@ -265,6 +302,18 @@
     notes = data.notes || [];
   }
 
+  async function loadManuscripts() {
+    const params = new URLSearchParams({ project: selectedProject });
+    const data = await apiJson(`manuscripts?${params}`);
+    manuscripts = data.manuscripts || [];
+  }
+
+  async function loadExperiments() {
+    const params = new URLSearchParams({ project: selectedProject, limit: '50' });
+    const data = await apiJson(`experiments?${params}`);
+    experiments = data.experiments || [];
+  }
+
   async function loadTabData() {
     if (!status?.online) return;
     loading = true;
@@ -272,6 +321,7 @@
       if (subTab === 'papers') await loadPapers();
       else if (subTab === 'refs') await Promise.all([loadRefs(), loadDatasets()]);
       else if (subTab === 'notes') await loadNotes();
+      else if (subTab === 'write') await Promise.all([loadManuscripts(), loadExperiments()]);
     } catch (err) {
       notify(err.message, 'error');
     } finally {
@@ -808,10 +858,117 @@
     }
   }
 
+  // Manuscripts & Experiments CRUD
+  function openNewManuscript() {
+    msForm = {
+      project: defaultProject,
+      title: '',
+      venue: '',
+      template: 'ieee',
+      authors: '',
+      repo_ref: '',
+    };
+    showAddManuscript = true;
+    loadCoreConnections();
+  }
+
+  async function submitManuscript(e) {
+    e.preventDefault();
+    msBusy = true;
+    try {
+      const data = await apiJson('manuscripts', {
+        method: 'POST',
+        body: JSON.stringify({
+          project: msForm.project || 'general',
+          title: msForm.title.trim(),
+          venue: msForm.venue.trim(),
+          template: msForm.template,
+          authors: msForm.authors.trim() || 'Author Name',
+          repo_ref: msForm.repo_ref.trim(),
+          auto_scaffold: true,
+        }),
+      });
+      showAddManuscript = false;
+      notify('Manuscript created.');
+      await loadManuscripts();
+      if (data.manuscript?.id) {
+        activeManuscriptId = data.manuscript.id;
+      }
+    } catch (err) {
+      notify(err.message, 'error');
+    } finally {
+      msBusy = false;
+    }
+  }
+
+  async function deleteManuscript(ms) {
+    if (!confirm(`Delete manuscript "${ms.title}"?`)) return;
+    try {
+      await apiJson(`manuscripts/${ms.id}`, { method: 'DELETE' });
+      notify('Manuscript deleted.');
+      await loadManuscripts();
+    } catch (err) {
+      notify(err.message, 'error');
+    }
+  }
+
+  function openAddExperiment() {
+    expForm = {
+      project: defaultProject,
+      name: '',
+      dataset_slug: '',
+      target_node: 'kaggle',
+      metrics_text: '{"accuracy": 0.942, "f1": 0.938}',
+      artifact_url: '',
+    };
+    showAddExp = true;
+  }
+
+  async function submitExperiment(e) {
+    e.preventDefault();
+    expBusy = true;
+    try {
+      let metrics = {};
+      if (expForm.metrics_text.trim()) {
+        metrics = JSON.parse(expForm.metrics_text);
+      }
+      await apiJson('experiments', {
+        method: 'POST',
+        body: JSON.stringify({
+          project: expForm.project || 'general',
+          name: expForm.name.trim(),
+          dataset_slug: expForm.dataset_slug.trim(),
+          target_node: expForm.target_node.trim() || 'kaggle',
+          metrics,
+          artifact_url: expForm.artifact_url.trim(),
+        }),
+      });
+      showAddExp = false;
+      notify('Experiment result recorded.');
+      await loadExperiments();
+    } catch (err) {
+      notify(err.message, 'error');
+    } finally {
+      expBusy = false;
+    }
+  }
+
+  async function deleteExperiment(exp) {
+    if (!confirm(`Remove experiment "${exp.name}"?`)) return;
+    try {
+      await apiJson(`experiments/${encodeURIComponent(exp.id)}`, { method: 'DELETE' });
+      notify('Experiment removed.');
+      await loadExperiments();
+    } catch (err) {
+      notify(err.message, 'error');
+    }
+  }
+
   function handlePrimaryAdd() {
     if (subTab === 'papers') openAddPaper();
     else if (subTab === 'refs') (refView === 'datasets' ? openAddDataset() : openAddRef());
     else if (subTab === 'notes') openNewNote();
+    else if (subTab === 'write') (writeView === 'experiments' ? openAddExperiment() : openNewManuscript());
   }
 
   function handleProjectChange() {
@@ -828,6 +985,24 @@
   });
 </script>
 
+{#if activeManuscriptId}
+  {#await loadLaTeXStudio()}
+    <PageCard label="LaTeX Studio"><div class="empty-state"><strong>Loading LaTeX Studio…</strong></div></PageCard>
+  {:then { default: LaTeXStudio }}
+    <LaTeXStudio
+      {token}
+      manuscriptId={activeManuscriptId}
+      onBack={() => {
+        activeManuscriptId = null;
+        loadManuscripts();
+      }}
+      onDeleted={() => {
+        activeManuscriptId = null;
+        loadManuscripts();
+      }}
+    />
+  {/await}
+{:else}
 <PageCard label="Research" className="research-page" headerClass="research-toolbar">
   {#snippet header()}
     <SegmentedTabs
@@ -871,9 +1046,9 @@
           <RefreshCw size={15} aria-hidden="true" />
         </IconButton>
 
-        {#if subTab !== 'write'}
+        {#if subTab !== 'write' || writeView !== 'exports'}
           <IconButton
-            label={subTab === 'papers' ? 'Add paper' : subTab === 'notes' ? 'New note' : refView === 'datasets' ? 'Add dataset' : 'Add reference'}
+            label={subTab === 'papers' ? 'Add paper' : subTab === 'notes' ? 'New note' : subTab === 'write' ? (writeView === 'experiments' ? 'Log experiment' : 'New manuscript') : refView === 'datasets' ? 'Add dataset' : 'Add reference'}
             variant="primary"
             onclick={handlePrimaryAdd}
           >
@@ -1277,116 +1452,299 @@
       </div>
     {/if}
   {:else}
-    <div class="card-body research-panel">
-      <form class="research-writer-controls" onsubmit={runWriter}>
-        <div class="research-writer-grid">
-          <div class="field">
-            <label class="field-label" for="rw-kind">Output</label>
-            <select id="rw-kind" class="select" bind:value={writeKind}>
-              <option value="matrix">Literature review matrix</option>
-              <option value="bibtex">BibTeX bibliography</option>
-              <option value="table">Experiment table</option>
-              <option value="manuscript">LaTeX manuscript</option>
-              <option value="check">LaTeX syntax check</option>
-            </select>
-          </div>
+    <div class="research-subbar">
+      <div class="research-pills" role="tablist" aria-label="Write views">
+        <button type="button" class="research-pill" class:active={writeView === 'manuscripts'} onclick={() => (writeView = 'manuscripts')}>
+          Manuscripts <span class="pill-n">{manuscripts.length}</span>
+        </button>
+        <button type="button" class="research-pill" class:active={writeView === 'experiments'} onclick={() => (writeView = 'experiments')}>
+          Experiments <span class="pill-n">{experiments.length}</span>
+        </button>
+        <button type="button" class="research-pill" class:active={writeView === 'exports'} onclick={() => (writeView = 'exports')}>
+          Exports
+        </button>
+      </div>
+    </div>
 
-          {#if writeKind === 'matrix' || writeKind === 'table'}
-            <div class="field">
-              <label class="field-label" for="rw-fmt">Format</label>
-              <select id="rw-fmt" class="select" bind:value={writeFmt}>
-                <option value="markdown">Markdown</option>
-                <option value="latex">LaTeX</option>
-              </select>
-            </div>
-          {:else if writeKind === 'manuscript'}
-            <div class="field">
-              <label class="field-label" for="rw-tpl">Template</label>
-              <select id="rw-tpl" class="select" bind:value={writeTemplate}>
-                <option value="ieee">IEEE</option>
-                <option value="springer">Springer</option>
-                <option value="elsevier">Elsevier</option>
-              </select>
-            </div>
-          {/if}
-
-          <div class="field research-writer-submit">
-            <button type="submit" class="btn btn-sm btn-primary" disabled={writeBusy}>
-              {writeBusy ? 'Generating…' : writeKind === 'check' ? 'Validate' : 'Generate'}
-            </button>
-          </div>
+    {#if writeView === 'manuscripts'}
+      {#if manuscripts.length === 0}
+        <div class="empty-state">
+          <FileText size={24} strokeWidth={1.6} color="var(--text-muted)" aria-hidden="true" />
+          <span>No LaTeX manuscripts yet.</span>
+          <button type="button" class="btn btn-sm btn-primary" onclick={openNewManuscript}>New manuscript</button>
         </div>
-
-        {#if writeKind === 'manuscript'}
-          <div class="research-writer-grid two">
-            <div class="field">
-              <label class="field-label" for="rw-title">Title</label>
-              <input id="rw-title" class="input" type="text" bind:value={writeTitle} placeholder="Paper title" />
+      {:else}
+        <div class="machine-table research-list">
+          {#each manuscripts as m (m.id)}
+            <div class="research-row">
+              <button type="button" class="research-row-main" onclick={() => (activeManuscriptId = m.id)}>
+                <div class="research-row-top">
+                  <span class="m-name">{m.title}</span>
+                  <span class="badge mono">{m.template}</span>
+                  <span class="badge mono">{m.round}</span>
+                  <span class="badge">{MS_STATUS_LABELS[m.status] || m.status}</span>
+                  {#if m.open_reviews > 0}
+                    <span class="badge danger">{m.open_reviews} open review{m.open_reviews === 1 ? '' : 's'}</span>
+                  {/if}
+                  {#if selectedProject === 'all'}<span class="badge">{m.project_slug}</span>{/if}
+                </div>
+                <div class="research-row-sub">
+                  {#if m.venue}<span>{m.venue}</span>{/if}
+                  {#if m.deadline}<span class="mono">Due {m.deadline}</span>{/if}
+                  {#if m.repo_ref}<span class="mono">{m.repo_ref}</span>{/if}
+                </div>
+              </button>
+              <div class="research-row-actions">
+                <RowMenu
+                  label={`Actions for ${m.title}`}
+                  items={[
+                    { label: 'Open LaTeX Studio', icon: Pencil, onclick: () => (activeManuscriptId = m.id) },
+                    { label: 'Delete', icon: Trash2, danger: true, onclick: () => deleteManuscript(m) },
+                  ]}
+                />
+              </div>
             </div>
-            <div class="field">
-              <label class="field-label" for="rw-authors">Authors</label>
-              <input id="rw-authors" class="input" type="text" bind:value={writeAuthors} placeholder="First Author, Second Author" />
-            </div>
-          </div>
-        {:else if writeKind === 'check'}
-          <div class="field">
-            <label class="field-label" for="rw-tex">LaTeX source</label>
-            <textarea
-              id="rw-tex"
-              class="input mono research-textarea"
-              rows="7"
-              bind:value={writeTexInput}
-              placeholder="Paste LaTeX source to check environments, citations, and labels…"
-              required
-            ></textarea>
-          </div>
-        {/if}
-      </form>
-
-      {#if writeCheckResult}
-        {@const checkIssues = writeCheckResult.issues || writeCheckResult.errors || []}
-        <div class="research-output-box">
-          <div class="research-output-head">
-            <span class="badge {writeCheckResult.valid ? 'emerald' : 'danger'}">
-              {writeCheckResult.valid ? 'Valid LaTeX' : `${checkIssues.length} issue${checkIssues.length === 1 ? '' : 's'} found`}
-            </span>
-          </div>
-          <div class="research-check-body">
-            {#if checkIssues.length}
-              <p class="research-check-heading">Issues</p>
-              <ul>
-                {#each checkIssues as issue}<li>{issue}</li>{/each}
-              </ul>
-            {:else}
-              <p class="research-excerpt">No syntax or structure issues detected.</p>
-            {/if}
-          </div>
-        </div>
-      {:else if writeOutput}
-        <div class="research-output-box">
-          <div class="research-output-head">
-            <span class="mono">{writeKind} · {selectedProject}</span>
-            <div class="header-actions">
-              <IconButton label="Copy output" onclick={() => copyText(writeOutput, 'Output copied.')}>
-                <Copy size={14} aria-hidden="true" />
-              </IconButton>
-              <IconButton
-                label="Download output"
-                onclick={() => {
-                  const ext = writeKind === 'bibtex' ? 'bib' : (writeKind === 'manuscript' || writeFmt === 'latex') ? 'tex' : 'md';
-                  downloadText(writeOutput, `${selectedProject}-${writeKind}.${ext}`);
-                }}
-              >
-                <Download size={14} aria-hidden="true" />
-              </IconButton>
-            </div>
-          </div>
-          <pre class="research-code-pre">{writeOutput}</pre>
+          {/each}
         </div>
       {/if}
-    </div>
+    {:else if writeView === 'experiments'}
+      {#if experiments.length === 0}
+        <div class="empty-state">
+          <Sparkles size={24} strokeWidth={1.6} color="var(--text-muted)" aria-hidden="true" />
+          <span>No experiment results logged for LaTeX tables yet.</span>
+          <button type="button" class="btn btn-sm btn-primary" onclick={openAddExperiment}>Log experiment</button>
+        </div>
+      {:else}
+        <div class="machine-table research-list">
+          {#each experiments as exp (exp.id)}
+            <div class="research-row">
+              <div class="research-row-main static">
+                <div class="research-row-top">
+                  <span class="m-name">{exp.name}</span>
+                  <span class="badge mono">{exp.target_node}</span>
+                  {#if exp.dataset_slug}<span class="badge">{exp.dataset_slug}</span>{/if}
+                  {#if selectedProject === 'all'}<span class="badge">{exp.project_slug}</span>{/if}
+                </div>
+                <div class="research-row-sub mono">
+                  {#each Object.entries(exp.metrics || {}) as [k, v]}
+                    <span>{k}={v}</span>
+                  {/each}
+                </div>
+              </div>
+              <div class="research-row-actions">
+                <IconButton label={`Remove ${exp.name}`} variant="danger" onclick={() => deleteExperiment(exp)}>
+                  <Trash2 size={14} aria-hidden="true" />
+                </IconButton>
+              </div>
+            </div>
+          {/each}
+        </div>
+      {/if}
+    {:else}
+      <div class="card-body research-panel">
+        <form class="research-writer-controls" onsubmit={runWriter}>
+          <div class="research-writer-grid">
+            <div class="field">
+              <label class="field-label" for="rw-kind">Output</label>
+              <select id="rw-kind" class="select" bind:value={writeKind}>
+                <option value="matrix">Literature review matrix</option>
+                <option value="bibtex">BibTeX bibliography</option>
+                <option value="table">Experiment table</option>
+                <option value="manuscript">LaTeX manuscript</option>
+                <option value="check">LaTeX syntax check</option>
+              </select>
+            </div>
+
+            {#if writeKind === 'matrix' || writeKind === 'table'}
+              <div class="field">
+                <label class="field-label" for="rw-fmt">Format</label>
+                <select id="rw-fmt" class="select" bind:value={writeFmt}>
+                  <option value="markdown">Markdown</option>
+                  <option value="latex">LaTeX</option>
+                </select>
+              </div>
+            {:else if writeKind === 'manuscript'}
+              <div class="field">
+                <label class="field-label" for="rw-tpl">Template</label>
+                <select id="rw-tpl" class="select" bind:value={writeTemplate}>
+                  <option value="ieee">IEEE</option>
+                  <option value="springer">Springer</option>
+                  <option value="elsevier">Elsevier</option>
+                </select>
+              </div>
+            {/if}
+
+            <div class="field research-writer-submit">
+              <button type="submit" class="btn btn-sm btn-primary" disabled={writeBusy}>
+                {writeBusy ? 'Generating…' : writeKind === 'check' ? 'Validate' : 'Generate'}
+              </button>
+            </div>
+          </div>
+
+          {#if writeKind === 'manuscript'}
+            <div class="research-writer-grid two">
+              <div class="field">
+                <label class="field-label" for="rw-title">Title</label>
+                <input id="rw-title" class="input" type="text" bind:value={writeTitle} placeholder="Paper title" />
+              </div>
+              <div class="field">
+                <label class="field-label" for="rw-authors">Authors</label>
+                <input id="rw-authors" class="input" type="text" bind:value={writeAuthors} placeholder="First Author, Second Author" />
+              </div>
+            </div>
+          {:else if writeKind === 'check'}
+            <div class="field">
+              <label class="field-label" for="rw-tex">LaTeX source</label>
+              <textarea
+                id="rw-tex"
+                class="input mono research-textarea"
+                rows="7"
+                bind:value={writeTexInput}
+                placeholder="Paste LaTeX source to check environments, citations, and labels…"
+                required
+              ></textarea>
+            </div>
+          {/if}
+        </form>
+
+        {#if writeCheckResult}
+          {@const checkIssues = writeCheckResult.issues || writeCheckResult.errors || []}
+          <div class="research-output-box">
+            <div class="research-output-head">
+              <span class="badge {writeCheckResult.valid ? 'emerald' : 'danger'}">
+                {writeCheckResult.valid ? 'Valid LaTeX' : `${checkIssues.length} issue${checkIssues.length === 1 ? '' : 's'} found`}
+              </span>
+            </div>
+            <div class="research-check-body">
+              {#if checkIssues.length}
+                <p class="research-check-heading">Issues</p>
+                <ul>
+                  {#each checkIssues as issue}<li>{issue}</li>{/each}
+                </ul>
+              {:else}
+                <p class="research-excerpt">No syntax or structure issues detected.</p>
+              {/if}
+            </div>
+          </div>
+        {:else if writeOutput}
+          <div class="research-output-box">
+            <div class="research-output-head">
+              <span class="mono">{writeKind} · {selectedProject}</span>
+              <div class="header-actions">
+                <IconButton label="Copy output" onclick={() => copyText(writeOutput, 'Output copied.')}>
+                  <Copy size={14} aria-hidden="true" />
+                </IconButton>
+                <IconButton
+                  label="Download output"
+                  onclick={() => {
+                    const ext = writeKind === 'bibtex' ? 'bib' : (writeKind === 'manuscript' || writeFmt === 'latex') ? 'tex' : 'md';
+                    downloadText(writeOutput, `${selectedProject}-${writeKind}.${ext}`);
+                  }}
+                >
+                  <Download size={14} aria-hidden="true" />
+                </IconButton>
+              </div>
+            </div>
+            <pre class="research-code-pre">{writeOutput}</pre>
+          </div>
+        {/if}
+      </div>
+    {/if}
   {/if}
 </PageCard>
+{/if}
+
+<!-- New Manuscript Dialog -->
+<Dialog open={showAddManuscript} title="New LaTeX manuscript" maxWidth="540px" closeOnBackdrop={false} onClose={() => (showAddManuscript = false)}>
+  <form class="modal-form" onsubmit={submitManuscript}>
+    <div class="research-form-grid">
+      <div class="field">
+        <label class="field-label" for="nms-proj">Project</label>
+        <select id="nms-proj" class="select" bind:value={msForm.project}>
+          {#each projects as p (p.slug)}
+            <option value={p.slug}>{p.name}</option>
+          {/each}
+        </select>
+      </div>
+      <div class="field">
+        <label class="field-label" for="nms-tpl">Template</label>
+        <select id="nms-tpl" class="select" bind:value={msForm.template}>
+          <option value="ieee">IEEE</option>
+          <option value="springer">Springer LNCS</option>
+          <option value="elsevier">Elsevier</option>
+        </select>
+      </div>
+    </div>
+    <div class="field">
+      <label class="field-label" for="nms-title">Title</label>
+      <input id="nms-title" class="input" type="text" required bind:value={msForm.title} placeholder="Manuscript title" />
+    </div>
+    <div class="research-form-grid">
+      <div class="field">
+        <label class="field-label" for="nms-venue">Target venue</label>
+        <input id="nms-venue" class="input" type="text" bind:value={msForm.venue} placeholder="IEEE TNNLS, CVPR…" />
+      </div>
+      <div class="field">
+        <label class="field-label" for="nms-auth">Authors</label>
+        <input id="nms-auth" class="input" type="text" bind:value={msForm.authors} placeholder="First Author, Second Author" />
+      </div>
+    </div>
+    <div class="field">
+      <label class="field-label" for="nms-repo">Linked GitHub repo</label>
+      <input id="nms-repo" class="input mono" type="text" bind:value={msForm.repo_ref} placeholder="owner/repo (optional)" />
+    </div>
+    <div class="modal-actions">
+      <button type="button" class="btn btn-sm" onclick={() => (showAddManuscript = false)}>Cancel</button>
+      <button type="submit" class="btn btn-sm btn-primary" disabled={msBusy}>
+        {msBusy ? 'Creating…' : 'Create & open Studio'}
+      </button>
+    </div>
+  </form>
+</Dialog>
+
+<!-- Log Experiment Result Dialog -->
+<Dialog open={showAddExp} title="Log experiment result" maxWidth="520px" closeOnBackdrop={false} onClose={() => (showAddExp = false)}>
+  <form class="modal-form" onsubmit={submitExperiment}>
+    <div class="research-form-grid">
+      <div class="field">
+        <label class="field-label" for="exp-proj">Project</label>
+        <select id="exp-proj" class="select" bind:value={expForm.project}>
+          {#each projects as p (p.slug)}
+            <option value={p.slug}>{p.name}</option>
+          {/each}
+        </select>
+      </div>
+      <div class="field">
+        <label class="field-label" for="exp-node">Compute target</label>
+        <input id="exp-node" class="input mono" type="text" bind:value={expForm.target_node} placeholder="kaggle / desktop" />
+      </div>
+    </div>
+    <div class="research-form-grid">
+      <div class="field">
+        <label class="field-label" for="exp-name">Model / run name</label>
+        <input id="exp-name" class="input" type="text" required bind:value={expForm.name} placeholder="TimesNet + MHA (8 heads)" />
+      </div>
+      <div class="field">
+        <label class="field-label" for="exp-ds">Dataset</label>
+        <input id="exp-ds" class="input mono" type="text" bind:value={expForm.dataset_slug} placeholder="gazecom" />
+      </div>
+    </div>
+    <div class="field">
+      <label class="field-label" for="exp-met">Metrics JSON</label>
+      <textarea id="exp-met" class="input mono research-textarea" rows="3" bind:value={expForm.metrics_text} required></textarea>
+    </div>
+    <div class="field">
+      <label class="field-label" for="exp-art">Artifact or run URL</label>
+      <input id="exp-art" class="input mono" type="text" bind:value={expForm.artifact_url} placeholder="Optional link" />
+    </div>
+    <div class="modal-actions">
+      <button type="button" class="btn btn-sm" onclick={() => (showAddExp = false)}>Cancel</button>
+      <button type="submit" class="btn btn-sm btn-primary" disabled={expBusy}>
+        {expBusy ? 'Saving…' : 'Save experiment'}
+      </button>
+    </div>
+  </form>
+</Dialog>
 
 <!-- Paper Detail & Literature Review Matrix Dialog -->
 <Dialog open={Boolean(detailPaper)} title={detailPaper?.title || 'Paper'} maxWidth="640px" closeOnBackdrop={false} onClose={() => (detailPaper = null)}>

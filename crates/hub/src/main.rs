@@ -141,6 +141,7 @@ async fn main() -> anyhow::Result<()> {
         )
         .route("/api/extensions/delete", post(portal::delete_extension))
         .route("/api/research/status", get(research::status))
+        .route("/api/research/remind", post(research::remind))
         .route(
             "/api/research/*path",
             any(research::proxy).layer(DefaultBodyLimit::max(55 * 1024 * 1024)),

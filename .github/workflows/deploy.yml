@@ -192,7 +192,7 @@ jobs:
           $DOCKER compose -f compose.yml up -d --build
 
           cd ~/pluxa-research
-          echo "==> Building & starting Pluxa Research (v0.4.0)..."
+          echo "==> Building & starting Pluxa Research (v0.5.0 + LaTeX compiler)..."
           $DOCKER compose -f compose.pluxa.yml up -d --build
           $DOCKER image prune -f
 
