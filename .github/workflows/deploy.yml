@@ -10,6 +10,11 @@ on:
         required: false
         type: boolean
         default: false
+      rebuild_agents:
+        description: "Force rebuilding Windows, macOS, and Linux agent binaries"
+        required: false
+        type: boolean
+        default: false
       admin_email:
         description: "Optional PLUXA_SUPER_ADMIN_EMAIL for first-time .env generation"
         required: false
@@ -17,11 +22,40 @@ on:
         default: ""
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
-  # Job 1: Build Windows + macOS ARM64 + Linux Agent Binaries automatically
+  # Job 0: Only rebuild Windows/macOS/Linux agents when agent or protocol code changes (saves private repo minutes)
+  detect-changes:
+    runs-on: ubuntu-latest
+    outputs:
+      agent_changed: ${{ steps.filter.outputs.agent_changed }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+      - id: filter
+        shell: bash
+        run: |
+          if [ "${{ inputs.fresh_reset }}" = "true" ] || [ "${{ inputs.rebuild_agents }}" = "true" ]; then
+            echo "agent_changed=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if git rev-parse HEAD~1 >/dev/null 2>&1; then
+            CHANGED=$(git diff --name-only HEAD~1 HEAD || true)
+            if echo "$CHANGED" | grep -qE '^(crates/agent/|crates/proto/|Cargo\.toml|Cargo\.lock)'; then
+              echo "agent_changed=true" >> "$GITHUB_OUTPUT"
+            else
+              echo "agent_changed=false" >> "$GITHUB_OUTPUT"
+            fi
+          else
+            echo "agent_changed=true" >> "$GITHUB_OUTPUT"
+          fi
+
+  # Job 1: Build Windows + macOS ARM64 + Linux Agent Binaries when needed
   build-agents:
+    needs: detect-changes
+    if: needs.detect-changes.outputs.agent_changed == 'true'
     strategy:
       matrix:
         include:
@@ -48,17 +82,20 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
-  # Job 2: Auto-Deploy Pluxa Core + Pluxa Research to Oracle Production
+  # Job 2: Auto-Deploy Pluxa Core + Pluxa Research to Oracle Production (supports Private repos)
   deploy-oracle:
-    needs: build-agents
+    needs: [detect-changes, build-agents]
+    if: always() && needs.detect-changes.result == 'success' && (needs.build-agents.result == 'success' || needs.build-agents.result == 'skipped')
     runs-on: ubuntu-latest
     environment: production
     steps:
       - uses: actions/download-artifact@v4
+        if: needs.build-agents.result == 'success'
         with:
           name: pluxa-agent-windows-amd64
           path: release/win
       - uses: actions/download-artifact@v4
+        if: needs.build-agents.result == 'success'
         with:
           name: pluxa-agent-macos-arm64
           path: release/macos
@@ -67,6 +104,8 @@ jobs:
           ORACLE_HOST: ${{ secrets.ORACLE_HOST }}
           ORACLE_USER: ${{ secrets.ORACLE_USER }}
           ORACLE_SSH_KEY: ${{ secrets.ORACLE_SSH_KEY }}
+          PLUXA_GIT_TOKEN: ${{ secrets.GH_READ_TOKEN || github.token }}
+          RESEARCH_GIT_TOKEN: ${{ secrets.GH_READ_TOKEN || '' }}
           FRESH_RESET: ${{ inputs.fresh_reset == true && 'true' || 'false' }}
           ADMIN_EMAIL: ${{ inputs.admin_email || '' }}
         run: |
@@ -76,15 +115,49 @@ jobs:
           test -n "$ORACLE_SSH_KEY"
           umask 077
           credentials=$(mktemp -d)
-          trap 'rm -rf "$credentials"' EXIT
+          REMOTE_AUTH="/tmp/.pluxa-git-auth-${GITHUB_RUN_ID:-$$}"
+          cleanup() {
+            rm -rf "$credentials"
+            if [ -n "${SSH_OPTS:-}" ]; then
+              ssh $SSH_OPTS "$ORACLE_USER@$ORACLE_HOST" "rm -f '$REMOTE_AUTH'" >/dev/null 2>&1 || true
+            fi
+          }
+          trap cleanup EXIT
+
           printf '%s\n' "$ORACLE_SSH_KEY" > "$credentials/key"
           chmod 600 "$credentials/key"
           SSH_OPTS="-i $credentials/key -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=accept-new -o ConnectTimeout=15 -o ServerAliveInterval=30"
 
-          ssh $SSH_OPTS "$ORACLE_USER@$ORACLE_HOST" bash -s -- "$FRESH_RESET" "$ADMIN_EMAIL" <<'REMOTE_PREP'
+          # Stage ephemeral git auth tokens (0600, wiped immediately after pull) for private repos
+          {
+            printf 'PLUXA_GIT_TOKEN=%q\n' "$PLUXA_GIT_TOKEN"
+            printf 'RESEARCH_GIT_TOKEN=%q\n' "$RESEARCH_GIT_TOKEN"
+          } > "$credentials/git.env"
+          chmod 600 "$credentials/git.env"
+          scp $SSH_OPTS "$credentials/git.env" "$ORACLE_USER@$ORACLE_HOST:$REMOTE_AUTH"
+
+          ssh $SSH_OPTS "$ORACLE_USER@$ORACLE_HOST" bash -s -- "$FRESH_RESET" "$ADMIN_EMAIL" "$REMOTE_AUTH" <<'REMOTE_PREP'
           set -euo pipefail
           FRESH_RESET="${1:-false}"
           ADMIN_EMAIL="${2:-}"
+          REMOTE_AUTH="${3:-}"
+          PLUXA_GIT_TOKEN=""
+          if [ -n "$REMOTE_AUTH" ] && [ -f "$REMOTE_AUTH" ]; then
+            chmod 600 "$REMOTE_AUTH"
+            # shellcheck disable=SC1090
+            source "$REMOTE_AUTH"
+          fi
+
+          git_auth() {
+            local tok="$1"; shift
+            if [ -n "$tok" ]; then
+              local b64
+              b64=$(printf 'x-access-token:%s' "$tok" | base64 | tr -d '\n')
+              git -c "http.extraheader=AUTHORIZATION: basic ${b64}" "$@"
+            else
+              git "$@"
+            fi
+          }
 
           DOCKER="docker"
           if ! docker info >/dev/null 2>&1; then
@@ -100,12 +173,12 @@ jobs:
           fi
 
           if [ ! -d ~/pluxa/.git ]; then
-            git clone https://github.com/solaemanachmad/pluxa.git ~/pluxa
+            git_auth "$PLUXA_GIT_TOKEN" clone https://github.com/solaemanachmad/pluxa.git ~/pluxa
           fi
           cd ~/pluxa
-          git fetch origin main
+          git_auth "$PLUXA_GIT_TOKEN" fetch origin main
           git checkout main
-          git pull --ff-only origin main
+          git_auth "$PLUXA_GIT_TOKEN" pull --ff-only origin main
           mkdir -p ~/pluxa/bin
 
           if [ ! -f ~/pluxa/.env ]; then
@@ -127,17 +200,43 @@ jobs:
           fi
           REMOTE_PREP
 
-          scp $SSH_OPTS release/win/agent.exe "$ORACLE_USER@$ORACLE_HOST:~/pluxa/bin/agent.exe"
-          scp $SSH_OPTS release/macos/agent "$ORACLE_USER@$ORACLE_HOST:~/pluxa/bin/agent-macos-arm64"
+          if [ -f release/win/agent.exe ]; then
+            scp $SSH_OPTS release/win/agent.exe "$ORACLE_USER@$ORACLE_HOST:~/pluxa/bin/agent.exe"
+          fi
+          if [ -f release/macos/agent ]; then
+            scp $SSH_OPTS release/macos/agent "$ORACLE_USER@$ORACLE_HOST:~/pluxa/bin/agent-macos-arm64"
+          fi
 
-          ssh $SSH_OPTS "$ORACLE_USER@$ORACLE_HOST" bash -s <<'REMOTE_DEPLOY'
+          ssh $SSH_OPTS "$ORACLE_USER@$ORACLE_HOST" bash -s -- "$REMOTE_AUTH" <<'REMOTE_DEPLOY'
           set -euo pipefail
+          REMOTE_AUTH="${1:-}"
+          RESEARCH_GIT_TOKEN=""
+          trap 'rm -f "$REMOTE_AUTH"' EXIT
+          if [ -n "$REMOTE_AUTH" ] && [ -f "$REMOTE_AUTH" ]; then
+            chmod 600 "$REMOTE_AUTH"
+            # shellcheck disable=SC1090
+            source "$REMOTE_AUTH"
+          fi
+
+          git_auth() {
+            local tok="$1"; shift
+            if [ -n "$tok" ]; then
+              local b64
+              b64=$(printf 'x-access-token:%s' "$tok" | base64 | tr -d '\n')
+              git -c "http.extraheader=AUTHORIZATION: basic ${b64}" "$@"
+            else
+              git "$@"
+            fi
+          }
+
           DOCKER="docker"
           if ! docker info >/dev/null 2>&1; then
             DOCKER="sudo docker"
           fi
 
-          chmod +x ~/pluxa/bin/agent-macos-arm64
+          if [ -f ~/pluxa/bin/agent-macos-arm64 ]; then
+            chmod +x ~/pluxa/bin/agent-macos-arm64
+          fi
           cd ~/pluxa
           for svc in caddy nginx apache2 httpd traefik haproxy; do
             if systemctl is-active --quiet "$svc" 2>/dev/null; then
@@ -155,12 +254,13 @@ jobs:
             fi
           fi
           if [ ! -d ~/pluxa-research/.git ]; then
-            git clone https://github.com/solaemanachmad/pluxa-research.git ~/pluxa-research
+            git_auth "$RESEARCH_GIT_TOKEN" clone https://github.com/solaemanachmad/pluxa-research.git ~/pluxa-research
           fi
           cd ~/pluxa-research
-          git fetch origin main
+          git_auth "$RESEARCH_GIT_TOKEN" fetch origin main
           git checkout main
-          git pull --ff-only origin main
+          git_auth "$RESEARCH_GIT_TOKEN" pull --ff-only origin main
+          rm -f "$REMOTE_AUTH"
 
           if [ ! -f ~/pluxa-research/.env ]; then
             echo "==> Generating fresh ~/pluxa-research/.env (DB=research, USER=pluxa)..."
