@@ -1,4 +1,7 @@
 use crate::guard::Guard;
+use crate::modules::som::{
+    resolve_screen_coords_with_origin, CaptureTransform,
+};
 use crate::modules::Module;
 use anyhow::{anyhow, Result};
 use async_trait::async_trait;
@@ -36,12 +39,30 @@ impl Module for DesktopModule {
                 annotations: None,
             },
             ToolSpec {
-                name: "screen".to_string(),
-                description: "Capture a compressed JPEG screenshot of the primary display (requires full mode). Returns native width/height and scaled_width/scaled_height.".to_string(),
+                name: "ui".into(),
+                description: "Inspect the active (or specified) Windows app via Windows UI Automation and return a Set-of-Mark annotated screenshot plus numbered interactive elements (buttons, inputs, links, tabs, Save As controls). Follow up with click(element_id=N) or type(element_id=N, text='...') for exact, human-like control without pixel guessing.".into(),
                 input_schema: json!({
                     "type": "object",
                     "properties": {
                         "device": { "type": "string", "description": "Target machine name or ID" },
+                        "window_id": { "type": "string", "description": "Optional hex window_id from desktop_windows (default: active foreground window)" },
+                        "crop": { "type": "boolean", "description": "Crop screenshot tightly to the target window for crisp readability (default: true)" },
+                        "annotate": { "type": "boolean", "description": "Draw Set-of-Mark numbered boxes [1], [2], ... onto the screenshot (default: true)" },
+                        "width": { "type": "integer", "description": "Max scaled JPEG width in pixels (default 1280, max 2560)" },
+                        "max_elements": { "type": "integer", "minimum": 1, "maximum": 200, "description": "Max interactive elements to return (default 100)" },
+                        "filter": { "type": "string", "description": "Optional substring filter on element name, role, or value (e.g. 'Save', 'PDF', 'Button')" }
+                    }
+                }),
+                annotations: None,
+            },
+            ToolSpec {
+                name: "screen".to_string(),
+                description: "Capture a compressed JPEG screenshot of the primary display or a specific window (requires full mode). Returns native width/height, origin_x/origin_y, and scaled_width/scaled_height.".to_string(),
+                input_schema: json!({
+                    "type": "object",
+                    "properties": {
+                        "device": { "type": "string", "description": "Target machine name or ID" },
+                        "window_id": { "type": "string", "description": "Optional hex window_id to capture only that window" },
                         "width": { "type": "integer", "description": "Max scaled width in pixels (default 1280)" }
                     }
                 }),
@@ -49,31 +70,53 @@ impl Module for DesktopModule {
             },
             ToolSpec {
                 name: "click".to_string(),
-                description: "Move mouse to (x, y) and click (requires full mode). Set coord_space='image' when using coordinates measured from the scaled 'screen' JPEG image, or 'screen' (default) for native screen pixels.".to_string(),
+                description: "Click or hover on a UI element by element_id (from 'ui') or by (x, y) coordinates (requires full mode). Supports button='left'|'right'|'double'|'hover'. Set coord_space='image' when using coordinates measured from a scaled 'screen'/'ui' JPEG.".to_string(),
                 input_schema: json!({
                     "type": "object",
                     "properties": {
                         "device": { "type": "string", "description": "Target machine name or ID" },
-                        "x": { "type": "integer", "description": "Horizontal pixel coordinate" },
-                        "y": { "type": "integer", "description": "Vertical pixel coordinate" },
-                        "button": { "type": "string", "enum": ["left", "right", "double"], "description": "Mouse button action (default: left)" },
+                        "element_id": { "type": "integer", "minimum": 1, "description": "Element ID from the latest 'ui' call (preferred over raw x/y)" },
+                        "x": { "type": "integer", "description": "Horizontal pixel coordinate (used when element_id is omitted)" },
+                        "y": { "type": "integer", "description": "Vertical pixel coordinate (used when element_id is omitted)" },
+                        "button": { "type": "string", "enum": ["left", "right", "double", "hover"], "description": "Mouse action (default: left; use 'hover' to move without clicking)" },
                         "coord_space": { "type": "string", "enum": ["screen", "image"], "description": "Coordinate space: 'screen' (native pixels) or 'image' (auto-scales from latest screenshot)" },
                         "image_width": { "type": "integer", "description": "Optional source image width when scaling coordinates" },
                         "image_height": { "type": "integer", "description": "Optional source image height when scaling coordinates" }
-                    },
-                    "required": ["x", "y"]
+                    }
+                }),
+                annotations: None,
+            },
+            ToolSpec {
+                name: "drag".to_string(),
+                description: "Smoothly drag the mouse from a starting point/element to a target point/element (for drag-and-drop, scrollbars, sliders, or text selection; requires full mode).".to_string(),
+                input_schema: json!({
+                    "type": "object",
+                    "properties": {
+                        "device": { "type": "string", "description": "Target machine name or ID" },
+                        "from_element": { "type": "integer", "minimum": 1, "description": "Start element ID from latest 'ui' call" },
+                        "to_element": { "type": "integer", "minimum": 1, "description": "End element ID from latest 'ui' call" },
+                        "from_x": { "type": "integer", "description": "Start X coordinate" },
+                        "from_y": { "type": "integer", "description": "Start Y coordinate" },
+                        "to_x": { "type": "integer", "description": "End X coordinate" },
+                        "to_y": { "type": "integer", "description": "End Y coordinate" },
+                        "coord_space": { "type": "string", "enum": ["screen", "image"], "description": "Coordinate space for raw coordinates (default: screen)" },
+                        "duration_ms": { "type": "integer", "minimum": 50, "maximum": 2000, "description": "Drag duration in ms (default: 220)" }
+                    }
                 }),
                 annotations: None,
             },
             ToolSpec {
                 name: "type".to_string(),
-                description: "Type text and/or press any keyboard shortcut combo on the target machine (requires full mode). Supports combos like ctrl+c, ctrl+v, ctrl+t, ctrl+l, ctrl+shift+t, shift+tab, alt+tab, f5, space, enter.".to_string(),
+                description: "Type text and/or press any keyboard shortcut combo on the target machine (requires full mode). Optionally pass element_id (from 'ui') to focus an input first, clear=true to replace existing text, and repeat=N for repeated keys like pagedown.".to_string(),
                 input_schema: json!({
                     "type": "object",
                     "properties": {
                         "device": { "type": "string", "description": "Target machine name or ID" },
+                        "element_id": { "type": "integer", "minimum": 1, "description": "Optional element ID from latest 'ui' call to click and focus before typing" },
+                        "clear": { "type": "boolean", "description": "Select all (Ctrl+A) and clear existing field text before typing" },
                         "text": { "type": "string", "description": "Literal text to type into the focused window" },
-                        "key": { "type": "string", "description": "Key or combo (e.g. enter, tab, shift+tab, space, esc, backspace, ctrl+a, ctrl+c, ctrl+v, ctrl+l, ctrl+t, ctrl+r, ctrl+f, ctrl+shift+t, f5, alt+tab, alt+f4, win)" }
+                        "key": { "type": "string", "description": "Key or combo (e.g. enter, tab, shift+tab, space, esc, backspace, pagedown, ctrl+a, ctrl+c, ctrl+v, ctrl+s, ctrl+l, ctrl+t, ctrl+shift+s, f5, alt+tab, alt+f4, win)" },
+                        "repeat": { "type": "integer", "minimum": 1, "maximum": 20, "description": "Number of times to press 'key' (default: 1)" }
                     }
                 }),
                 annotations: None,
@@ -163,24 +206,25 @@ pub fn resolve_screen_coords(
     last_capture: Option<(i32, i32, i32, i32)>,
     native_fallback: (i32, i32),
 ) -> (i32, i32) {
-    if coord_space.eq_ignore_ascii_case("image") || explicit_img.is_some() {
-        let (native_w, native_h, img_w, img_h) = match (explicit_img, last_capture) {
-            (Some((iw, ih)), Some((nw, nh, _, _))) if iw > 0 && ih > 0 => (nw, nh, iw, ih),
-            (Some((iw, ih)), None) if iw > 0 && ih > 0 => (native_fallback.0, native_fallback.1, iw, ih),
-            (None, Some((nw, nh, sw, sh))) if sw > 0 && sh > 0 => (nw, nh, sw, sh),
-            _ => return (x, y),
-        };
-        let sx = ((x as f64) * (native_w as f64) / (img_w as f64)).round() as i32;
-        let sy = ((y as f64) * (native_h as f64) / (img_h as f64)).round() as i32;
-        return (sx.clamp(0, native_w.saturating_sub(1)), sy.clamp(0, native_h.saturating_sub(1)));
-    }
-    (x, y)
+    let cap = last_capture.map(|(nw, nh, sw, sh)| CaptureTransform {
+        origin_x: 0,
+        origin_y: 0,
+        native_w: nw,
+        native_h: nh,
+        scaled_w: sw,
+        scaled_h: sh,
+    });
+    resolve_screen_coords_with_origin(x, y, coord_space, explicit_img, cap, native_fallback)
 }
 
 #[cfg(windows)]
 mod win32 {
-    use super::resolve_screen_coords;
+    use crate::modules::som::{
+        annotate_som, encode_utf16le_base64, parse_uia_elements_json,
+        resolve_screen_coords_with_origin, CaptureTransform, UiElement,
+    };
     use anyhow::{anyhow, Result};
+    use std::os::windows::process::CommandExt;
     use data_encoding::BASE64;
     use image::codecs::jpeg::JpegEncoder;
     use image::imageops::FilterType;
@@ -222,14 +266,18 @@ mod win32 {
     };
 
     const CF_UNICODETEXT: u32 = 13;
-    static LAST_CAPTURE: Mutex<Option<(i32, i32, i32, i32)>> = Mutex::new(None);
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    static LAST_CAPTURE: Mutex<Option<CaptureTransform>> = Mutex::new(None);
+    static LAST_UI_ELEMENTS: Mutex<Vec<UiElement>> = Mutex::new(Vec::new());
 
     pub fn dispatch(tool: &str, args: &Value) -> Result<Value> {
         match tool {
             "desktop_windows" => list_windows(),
             "desktop_focus" => focus_window(args),
+            "ui" => inspect_ui(args),
             "screen" => capture_screen(args),
             "click" => mouse_click(args),
+            "drag" => mouse_drag(args),
             "type" => keyboard_type(args),
             "scroll" => mouse_scroll(args),
             "open" => open_target(args),
@@ -352,19 +400,72 @@ mod win32 {
         Ok(json!({ "focused": true, "window_id": window_id, "process_id": process_id }))
     }
 
-    fn capture_screen(args: &Value) -> Result<Value> {
-        let max_w = args
-            .get("width")
-            .and_then(|v| v.as_u64())
-            .unwrap_or(1280)
-            .clamp(320, 2560) as u32;
+    fn resolve_target_window(args: &Value) -> Result<(HWND, u32, String, RECT)> {
+        let handle = if let Some(wid) = args
+            .get("window_id")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            let h = usize::from_str_radix(wid, 16)
+                .map_err(|_| anyhow!("Invalid hex window_id '{}'", wid))?
+                as HWND;
+            anyhow::ensure!(
+                !h.is_null() && unsafe { IsWindowVisible(h) } != 0,
+                "Specified window '{}' is no longer visible",
+                wid
+            );
+            h
+        } else {
+            let fg = unsafe { GetForegroundWindow() };
+            anyhow::ensure!(!fg.is_null(), "No active foreground window found");
+            fg
+        };
 
+        let mut pid = 0u32;
+        let mut title_buf = [0u16; 512];
+        let mut rect = RECT {
+            left: 0,
+            top: 0,
+            right: 0,
+            bottom: 0,
+        };
+        let title_len = unsafe {
+            GetWindowThreadProcessId(handle, &mut pid);
+            GetWindowRect(handle, &mut rect);
+            GetWindowTextW(handle, title_buf.as_mut_ptr(), title_buf.len() as i32)
+        };
+        let title = if title_len > 0 {
+            String::from_utf16_lossy(&title_buf[..title_len as usize])
+        } else {
+            String::new()
+        };
+        Ok((handle, pid, title, rect))
+    }
+
+    fn capture_region_rgb(region: Option<RECT>, max_w: u32) -> Result<(RgbImage, CaptureTransform)> {
         unsafe {
-            let w = GetSystemMetrics(SM_CXSCREEN);
-            let h = GetSystemMetrics(SM_CYSCREEN);
-            if w <= 0 || h <= 0 {
+            let screen_w = GetSystemMetrics(SM_CXSCREEN);
+            let screen_h = GetSystemMetrics(SM_CYSCREEN);
+            if screen_w <= 0 || screen_h <= 0 {
                 return Err(anyhow!("Unable to query primary screen dimensions"));
             }
+
+            let (ox, oy, w, h) = if let Some(r) = region {
+                let left = r.left.clamp(0, screen_w.saturating_sub(1));
+                let top = r.top.clamp(0, screen_h.saturating_sub(1));
+                let right = r.right.clamp(left + 1, screen_w);
+                let bottom = r.bottom.clamp(top + 1, screen_h);
+                let rw = right - left;
+                let rh = bottom - top;
+                if rw >= 32 && rh >= 32 {
+                    (left, top, rw, rh)
+                } else {
+                    (0, 0, screen_w, screen_h)
+                }
+            } else {
+                (0, 0, screen_w, screen_h)
+            };
 
             let screen_dc = GetDC(ptr::null_mut());
             if screen_dc.is_null() {
@@ -374,7 +475,7 @@ mod win32 {
             let bmp = CreateCompatibleBitmap(screen_dc, w, h);
             let old = SelectObject(mem_dc, bmp);
 
-            let ok = BitBlt(mem_dc, 0, 0, w, h, screen_dc, 0, 0, SRCCOPY);
+            let ok = BitBlt(mem_dc, 0, 0, w, h, screen_dc, ox, oy, SRCCOPY);
             if ok == 0 {
                 SelectObject(mem_dc, old);
                 DeleteObject(bmp);
@@ -438,24 +539,213 @@ mod win32 {
                 (w as u32, h as u32, img)
             };
 
+            let cap = CaptureTransform {
+                origin_x: ox,
+                origin_y: oy,
+                native_w: w,
+                native_h: h,
+                scaled_w: sw as i32,
+                scaled_h: sh as i32,
+            };
             if let Ok(mut guard) = LAST_CAPTURE.lock() {
-                *guard = Some((w, h, sw as i32, sh as i32));
+                *guard = Some(cap);
             }
-
-            let mut jpeg = Vec::with_capacity(64 * 1024);
-            let mut enc = JpegEncoder::new_with_quality(&mut jpeg, 72);
-            enc.encode(&out_img, sw, sh, image::ExtendedColorType::Rgb8)
-                .map_err(|e| anyhow!("JPEG encode failed: {}", e))?;
-
-            Ok(json!({
-                "width": w,
-                "height": h,
-                "scaled_width": sw,
-                "scaled_height": sh,
-                "mime_type": "image/jpeg",
-                "image_base64": BASE64.encode(&jpeg)
-            }))
+            Ok((out_img, cap))
         }
+    }
+
+    fn encode_jpeg_base64(img: &RgbImage, quality: u8) -> Result<String> {
+        let mut jpeg = Vec::with_capacity(64 * 1024);
+        let mut enc = JpegEncoder::new_with_quality(&mut jpeg, quality);
+        enc.encode(img, img.width(), img.height(), image::ExtendedColorType::Rgb8)
+            .map_err(|e| anyhow!("JPEG encode failed: {}", e))?;
+        Ok(BASE64.encode(&jpeg))
+    }
+
+    fn capture_screen(args: &Value) -> Result<Value> {
+        let max_w = args
+            .get("width")
+            .and_then(|v| v.as_u64())
+            .unwrap_or(1280)
+            .clamp(320, 2560) as u32;
+
+        let region = if args
+            .get("window_id")
+            .and_then(Value::as_str)
+            .is_some_and(|s| !s.trim().is_empty())
+        {
+            let (_, _, _, rect) = resolve_target_window(args)?;
+            Some(rect)
+        } else {
+            None
+        };
+
+        let (out_img, cap) = capture_region_rgb(region, max_w)?;
+        let b64 = encode_jpeg_base64(&out_img, 74)?;
+
+        Ok(json!({
+            "origin_x": cap.origin_x,
+            "origin_y": cap.origin_y,
+            "width": cap.native_w,
+            "height": cap.native_h,
+            "scaled_width": cap.scaled_w,
+            "scaled_height": cap.scaled_h,
+            "mime_type": "image/jpeg",
+            "image_base64": b64
+        }))
+    }
+
+    fn query_uia_elements(hwnd: HWND, max_elements: usize, filter: Option<&str>) -> Result<Vec<UiElement>> {
+        let hwnd_num = hwnd as usize;
+        // Collect a bit more before optional Rust-side substring filtering so matches aren't cut off early.
+        let fetch_limit = if filter.is_some() {
+            (max_elements * 3).min(300)
+        } else {
+            max_elements
+        };
+        let ps_script = format!(
+            r#"$ErrorActionPreference = 'SilentlyContinue'
+[Console]::OutputEncoding = [System.Text.Encoding]::UTF8
+Add-Type -AssemblyName UIAutomationClient
+Add-Type -AssemblyName UIAutomationTypes
+$hwnd = [IntPtr]([Int64]{hwnd_num})
+$root = [System.Windows.Automation.AutomationElement]::FromHandle($hwnd)
+if ($null -eq $root) {{ '[]'; exit 0 }}
+$walker = [System.Windows.Automation.TreeWalker]::ControlViewWalker
+$wanted = @{{
+  'Button'=$true; 'Hyperlink'=$true; 'Edit'=$true; 'Document'=$true;
+  'MenuItem'=$true; 'TabItem'=$true; 'ListItem'=$true; 'TreeItem'=$true;
+  'DataItem'=$true; 'CheckBox'=$true; 'RadioButton'=$true; 'ComboBox'=$true;
+  'SplitButton'=$true; 'Slider'=$true; 'Spinner'=$true
+}}
+$results = New-Object System.Collections.ArrayList
+$queue = New-Object System.Collections.Queue
+$queue.Enqueue(@($root, 0))
+$sw = [System.Diagnostics.Stopwatch]::StartNew()
+$visited = 0
+while ($queue.Count -gt 0 -and $results.Count -lt {fetch_limit} -and $visited -lt 1600 -and $sw.ElapsedMilliseconds -lt 3500) {{
+  $item = $queue.Dequeue()
+  $el = $item[0]; $depth = $item[1]; $visited++
+  try {{
+    $ct = $el.Current.ControlType.ProgrammaticName -replace '^ControlType\.', ''
+    $off = $el.Current.IsOffscreen
+    $enabled = $el.Current.IsEnabled
+    $rect = $el.Current.BoundingRectangle
+    $validRect = (-not [double]::IsInfinity($rect.Left)) -and (-not [double]::IsNaN($rect.Left)) -and ($rect.Width -ge 6) -and ($rect.Height -ge 6)
+    if ($depth -gt 0 -and (-not $off) -and $enabled -and $validRect) {{
+      $name = [string]$el.Current.Name
+      $keep = $wanted.ContainsKey($ct) -or ($ct -eq 'Text' -and $name.Length -gt 0 -and $name.Length -le 120 -and $el.Current.IsKeyboardFocusable)
+      if ($keep) {{
+        $val = ''
+        try {{
+          $vp = $null
+          if ($el.TryGetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern, [ref]$vp)) {{
+            $val = [string]$vp.Current.Value
+          }}
+        }} catch {{}}
+        if ($name.Length -gt 0 -or $val.Length -gt 0 -or $ct -in @('Edit','ComboBox','CheckBox','RadioButton','Button')) {{
+          [void]$results.Add(@{{
+            role = $ct
+            name = $name
+            value = $val
+            rect = @([int][Math]::Round($rect.Left), [int][Math]::Round($rect.Top), [int][Math]::Round($rect.Right), [int][Math]::Round($rect.Bottom))
+          }})
+        }}
+      }}
+    }}
+    if ($depth -lt 12) {{
+      $child = $walker.GetFirstChild($el)
+      $sibs = 0
+      while ($null -ne $child -and $sibs -lt 80) {{
+        $queue.Enqueue(@($child, ($depth + 1)))
+        $child = $walker.GetNextSibling($child)
+        $sibs++
+      }}
+    }}
+  }} catch {{}}
+}}
+if ($results.Count -eq 0) {{ '[]' }} else {{ ConvertTo-Json -InputObject $results -Compress -Depth 4 }}"#
+        );
+
+        let encoded = encode_utf16le_base64(&ps_script);
+        let output = std::process::Command::new("powershell.exe")
+            .args(["-NoProfile", "-NonInteractive", "-STA", "-EncodedCommand", &encoded])
+            .creation_flags(CREATE_NO_WINDOW)
+            .output()
+            .map_err(|e| anyhow!("Failed to run Windows UI Automation helper: {}", e))?;
+
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        parse_uia_elements_json(&stdout, max_elements, filter)
+    }
+
+    fn inspect_ui(args: &Value) -> Result<Value> {
+        let (handle, pid, title, rect) = resolve_target_window(args)?;
+        let max_w = args
+            .get("width")
+            .and_then(Value::as_u64)
+            .unwrap_or(1280)
+            .clamp(320, 2560) as u32;
+        let max_elements = args
+            .get("max_elements")
+            .and_then(Value::as_u64)
+            .unwrap_or(100)
+            .clamp(1, 200) as usize;
+        let crop = args.get("crop").and_then(Value::as_bool).unwrap_or(true);
+        let annotate = args.get("annotate").and_then(Value::as_bool).unwrap_or(true);
+        let filter = args.get("filter").and_then(Value::as_str);
+
+        let elements = query_uia_elements(handle, max_elements, filter).unwrap_or_default();
+        if let Ok(mut cache) = LAST_UI_ELEMENTS.lock() {
+            *cache = elements.clone();
+        }
+
+        let region = if crop { Some(rect) } else { None };
+        let (mut img, cap) = capture_region_rgb(region, max_w)?;
+        if annotate && !elements.is_empty() {
+            annotate_som(&mut img, &elements, cap);
+        }
+        let b64 = encode_jpeg_base64(&img, 76)?;
+
+        Ok(json!({
+            "window": {
+                "window_id": format!("{:x}", handle as usize),
+                "process_id": pid,
+                "title": title,
+                "bounds": {
+                    "left": rect.left,
+                    "top": rect.top,
+                    "right": rect.right,
+                    "bottom": rect.bottom
+                }
+            },
+            "annotated": annotate,
+            "element_count": elements.len(),
+            "elements": elements,
+            "origin_x": cap.origin_x,
+            "origin_y": cap.origin_y,
+            "width": cap.native_w,
+            "height": cap.native_h,
+            "scaled_width": cap.scaled_w,
+            "scaled_height": cap.scaled_h,
+            "mime_type": "image/jpeg",
+            "image_base64": b64
+        }))
+    }
+
+    fn lookup_element(id: usize) -> Result<UiElement> {
+        let guard = LAST_UI_ELEMENTS
+            .lock()
+            .map_err(|_| anyhow!("UI element cache unavailable"))?;
+        guard
+            .iter()
+            .find(|el| el.id == id)
+            .cloned()
+            .ok_or_else(|| {
+                anyhow!(
+                    "Element ID {} not found in latest 'ui' snapshot. Call 'ui' first to refresh interactive element IDs.",
+                    id
+                )
+            })
     }
 
     fn resolve_coords_from_args(args: &Value, raw_x: i32, raw_y: i32) -> (i32, i32) {
@@ -472,46 +762,145 @@ mod win32 {
         };
         let last = LAST_CAPTURE.lock().ok().and_then(|g| *g);
         let native = unsafe { (GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN)) };
-        resolve_screen_coords(raw_x, raw_y, coord_space, explicit_img, last, native)
+        resolve_screen_coords_with_origin(raw_x, raw_y, coord_space, explicit_img, last, native)
+    }
+
+    fn click_point(x: i32, y: i32, button: &str) {
+        unsafe {
+            SetCursorPos(x, y);
+            thread::sleep(Duration::from_millis(25));
+            match button {
+                "hover" => {}
+                "right" => {
+                    mouse_event(MOUSEEVENTF_RIGHTDOWN, 0, 0, 0, 0);
+                    thread::sleep(Duration::from_millis(15));
+                    mouse_event(MOUSEEVENTF_RIGHTUP, 0, 0, 0, 0);
+                }
+                "double" => {
+                    mouse_event(MOUSEEVENTF_LEFTDOWN, 0, 0, 0, 0);
+                    thread::sleep(Duration::from_millis(15));
+                    mouse_event(MOUSEEVENTF_LEFTUP, 0, 0, 0, 0);
+                    thread::sleep(Duration::from_millis(55));
+                    mouse_event(MOUSEEVENTF_LEFTDOWN, 0, 0, 0, 0);
+                    thread::sleep(Duration::from_millis(15));
+                    mouse_event(MOUSEEVENTF_LEFTUP, 0, 0, 0, 0);
+                }
+                _ => {
+                    mouse_event(MOUSEEVENTF_LEFTDOWN, 0, 0, 0, 0);
+                    thread::sleep(Duration::from_millis(15));
+                    mouse_event(MOUSEEVENTF_LEFTUP, 0, 0, 0, 0);
+                }
+            }
+        }
     }
 
     fn mouse_click(args: &Value) -> Result<Value> {
-        let raw_x = args
-            .get("x")
-            .and_then(|v| v.as_i64())
-            .ok_or_else(|| anyhow!("Missing 'x' coordinate"))? as i32;
-        let raw_y = args
-            .get("y")
-            .and_then(|v| v.as_i64())
-            .ok_or_else(|| anyhow!("Missing 'y' coordinate"))? as i32;
-        let (x, y) = resolve_coords_from_args(args, raw_x, raw_y);
         let button = args
             .get("button")
             .and_then(|v| v.as_str())
             .unwrap_or("left");
 
-        unsafe {
-            SetCursorPos(x, y);
-            thread::sleep(Duration::from_millis(25));
-            match button {
-                "right" => {
-                    mouse_event(MOUSEEVENTF_RIGHTDOWN, 0, 0, 0, 0);
-                    mouse_event(MOUSEEVENTF_RIGHTUP, 0, 0, 0, 0);
-                }
-                "double" => {
-                    mouse_event(MOUSEEVENTF_LEFTDOWN, 0, 0, 0, 0);
-                    mouse_event(MOUSEEVENTF_LEFTUP, 0, 0, 0, 0);
-                    thread::sleep(Duration::from_millis(55));
-                    mouse_event(MOUSEEVENTF_LEFTDOWN, 0, 0, 0, 0);
-                    mouse_event(MOUSEEVENTF_LEFTUP, 0, 0, 0, 0);
-                }
-                _ => {
-                    mouse_event(MOUSEEVENTF_LEFTDOWN, 0, 0, 0, 0);
-                    mouse_event(MOUSEEVENTF_LEFTUP, 0, 0, 0, 0);
-                }
-            }
+        if let Some(el_id) = args.get("element_id").and_then(Value::as_u64) {
+            let el = lookup_element(el_id as usize)?;
+            click_point(el.x, el.y, button);
+            return Ok(json!({
+                "ok": true,
+                "action": if button == "hover" { "hover" } else { "click" },
+                "element_id": el.id,
+                "element_name": el.name,
+                "element_role": el.role,
+                "x": el.x,
+                "y": el.y,
+                "button": button
+            }));
         }
-        Ok(json!({ "ok": true, "action": "click", "x": x, "y": y, "button": button }))
+
+        let raw_x = args
+            .get("x")
+            .and_then(|v| v.as_i64())
+            .ok_or_else(|| anyhow!("Provide either 'element_id' (from 'ui') or 'x' and 'y' coordinates"))?
+            as i32;
+        let raw_y = args
+            .get("y")
+            .and_then(|v| v.as_i64())
+            .ok_or_else(|| anyhow!("Provide either 'element_id' (from 'ui') or 'x' and 'y' coordinates"))?
+            as i32;
+        let (x, y) = resolve_coords_from_args(args, raw_x, raw_y);
+        click_point(x, y, button);
+        Ok(json!({
+            "ok": true,
+            "action": if button == "hover" { "hover" } else { "click" },
+            "x": x,
+            "y": y,
+            "button": button
+        }))
+    }
+
+    fn mouse_drag(args: &Value) -> Result<Value> {
+        let (x0, y0) = if let Some(id) = args.get("from_element").and_then(Value::as_u64) {
+            let el = lookup_element(id as usize)?;
+            (el.x, el.y)
+        } else {
+            let fx = args
+                .get("from_x")
+                .and_then(Value::as_i64)
+                .ok_or_else(|| anyhow!("Provide 'from_element' or 'from_x'/'from_y'"))?
+                as i32;
+            let fy = args
+                .get("from_y")
+                .and_then(Value::as_i64)
+                .ok_or_else(|| anyhow!("Provide 'from_element' or 'from_x'/'from_y'"))?
+                as i32;
+            resolve_coords_from_args(args, fx, fy)
+        };
+
+        let (x1, y1) = if let Some(id) = args.get("to_element").and_then(Value::as_u64) {
+            let el = lookup_element(id as usize)?;
+            (el.x, el.y)
+        } else {
+            let tx = args
+                .get("to_x")
+                .and_then(Value::as_i64)
+                .ok_or_else(|| anyhow!("Provide 'to_element' or 'to_x'/'to_y'"))?
+                as i32;
+            let ty = args
+                .get("to_y")
+                .and_then(Value::as_i64)
+                .ok_or_else(|| anyhow!("Provide 'to_element' or 'to_x'/'to_y'"))?
+                as i32;
+            resolve_coords_from_args(args, tx, ty)
+        };
+
+        let duration_ms = args
+            .get("duration_ms")
+            .and_then(Value::as_u64)
+            .unwrap_or(220)
+            .clamp(50, 2000);
+        let steps = 12usize;
+        let step_delay = Duration::from_millis((duration_ms / steps as u64).max(4));
+
+        unsafe {
+            SetCursorPos(x0, y0);
+            thread::sleep(Duration::from_millis(25));
+            mouse_event(MOUSEEVENTF_LEFTDOWN, 0, 0, 0, 0);
+            thread::sleep(Duration::from_millis(25));
+            for i in 1..=steps {
+                let t = i as f64 / steps as f64;
+                let cx = (x0 as f64 + (x1 - x0) as f64 * t).round() as i32;
+                let cy = (y0 as f64 + (y1 - y0) as f64 * t).round() as i32;
+                SetCursorPos(cx, cy);
+                thread::sleep(step_delay);
+            }
+            mouse_event(MOUSEEVENTF_LEFTUP, 0, 0, 0, 0);
+        }
+
+        Ok(json!({
+            "ok": true,
+            "action": "drag",
+            "from": [x0, y0],
+            "to": [x1, y1],
+            "duration_ms": duration_ms
+        }))
     }
 
     fn mouse_scroll(args: &Value) -> Result<Value> {
@@ -554,7 +943,26 @@ mod win32 {
 
     fn tap_vk(vk: u16) {
         send_vk(vk, false);
+        thread::sleep(Duration::from_millis(15));
         send_vk(vk, true);
+    }
+
+    fn send_vk_combo(vks: &[u16]) {
+        let mods = &vks[..vks.len().saturating_sub(1)];
+        for vk in mods {
+            send_vk(*vk, false);
+            thread::sleep(Duration::from_millis(15));
+        }
+        if let Some(last) = vks.last() {
+            tap_vk(*last);
+        }
+        if !mods.is_empty() {
+            thread::sleep(Duration::from_millis(15));
+            for vk in mods.iter().rev() {
+                send_vk(*vk, true);
+                thread::sleep(Duration::from_millis(10));
+            }
+        }
     }
 
     fn parse_vk_combo(combo: &str) -> Result<Vec<u16>> {
@@ -653,32 +1061,59 @@ mod win32 {
     fn keyboard_type(args: &Value) -> Result<Value> {
         let text = args.get("text").and_then(|v| v.as_str()).unwrap_or("");
         let key = args.get("key").and_then(|v| v.as_str()).unwrap_or("");
+        let clear = args.get("clear").and_then(Value::as_bool).unwrap_or(false);
+        let repeat = args
+            .get("repeat")
+            .and_then(Value::as_u64)
+            .unwrap_or(1)
+            .clamp(1, 20) as usize;
 
-        if text.is_empty() && key.is_empty() {
-            return Err(anyhow!("Provide either 'text' or 'key'"));
+        if text.is_empty() && key.is_empty() && !clear {
+            return Err(anyhow!("Provide 'text', 'key', or 'clear=true'"));
+        }
+
+        let focused_element = if let Some(el_id) = args.get("element_id").and_then(Value::as_u64) {
+            let el = lookup_element(el_id as usize)?;
+            click_point(el.x, el.y, "left");
+            thread::sleep(Duration::from_millis(70));
+            Some(el.id)
+        } else {
+            None
+        };
+
+        if clear {
+            send_vk_combo(&[VK_CONTROL, b'A' as u16]);
+            thread::sleep(Duration::from_millis(25));
+            tap_vk(VK_BACK);
+            thread::sleep(Duration::from_millis(25));
         }
 
         if !text.is_empty() {
             type_unicode(text);
             if !key.is_empty() {
-                thread::sleep(Duration::from_millis(40));
+                thread::sleep(Duration::from_millis(45));
             }
         }
 
         if !key.is_empty() {
             let vks = parse_vk_combo(key)?;
-            for vk in &vks[..vks.len().saturating_sub(1)] {
-                send_vk(*vk, false);
-            }
-            if let Some(last) = vks.last() {
-                tap_vk(*last);
-            }
-            for vk in vks[..vks.len().saturating_sub(1)].iter().rev() {
-                send_vk(*vk, true);
+            for i in 0..repeat {
+                send_vk_combo(&vks);
+                if i + 1 < repeat {
+                    thread::sleep(Duration::from_millis(60));
+                }
             }
         }
 
-        Ok(json!({ "ok": true, "action": "type", "typed_len": text.len(), "key": key }))
+        Ok(json!({
+            "ok": true,
+            "action": "type",
+            "element_id": focused_element,
+            "cleared": clear,
+            "typed_len": text.len(),
+            "key": key,
+            "repeat": repeat
+        }))
     }
 
     fn to_wide(s: &str) -> Vec<u16> {
