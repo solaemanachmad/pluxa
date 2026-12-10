@@ -19,6 +19,14 @@
       default_role: 'chat',
     },
     {
+      id: 'groq',
+      name: 'Groq',
+      base_url: 'https://api.groq.com/openai/v1',
+      default_model: 'openai/gpt-oss-120b',
+      embed_model: '',
+      default_role: 'chat',
+    },
+    {
       id: 'gemini',
       name: 'Google Gemini',
       base_url: 'https://generativelanguage.googleapis.com/v1beta/openai',
