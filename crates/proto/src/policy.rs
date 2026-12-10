@@ -26,8 +26,8 @@ impl AccessMode {
         match tool {
             "run" | "shell_exec" | "pty_session" => self.allows_shell(),
             "write" | "fs_write" | "rename" | "mkdir" | "delete" | "download" => self.allows_write(),
-            "screen" | "click" | "type" | "scroll" | "open" | "clip" | "desktop_windows"
-            | "desktop_focus" | "wait" => *self == Self::Full,
+            "screen" | "ui" | "click" | "drag" | "type" | "scroll" | "open" | "clip"
+            | "desktop_windows" | "desktop_focus" | "wait" | "browser" => *self == Self::Full,
             _ => true,
         }
     }
@@ -66,6 +66,11 @@ mod tests {
         assert!(!AccessMode::Readonly.allows_tool("mkdir"));
         assert!(!AccessMode::Readonly.allows_tool("delete"));
         assert!(!AccessMode::Readonly.allows_tool("rename"));
+        assert!(!AccessMode::Readonly.allows_tool("ui"));
+        assert!(!AccessMode::Readonly.allows_tool("browser"));
+        assert!(!AccessMode::Workspace.allows_tool("ui"));
+        assert!(!AccessMode::Workspace.allows_tool("drag"));
+        assert!(!AccessMode::Workspace.allows_tool("browser"));
         assert!(AccessMode::Workspace.allows_tool("mkdir"));
         assert!(AccessMode::Workspace.allows_tool("delete"));
     }
@@ -73,5 +78,8 @@ mod tests {
     fn full_mode_preserves_owner_capabilities() {
         assert!(AccessMode::Full.allows_write());
         assert!(AccessMode::Full.allows_shell());
+        assert!(AccessMode::Full.allows_tool("ui"));
+        assert!(AccessMode::Full.allows_tool("drag"));
+        assert!(AccessMode::Full.allows_tool("browser"));
     }
 }

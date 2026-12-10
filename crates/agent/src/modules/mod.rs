@@ -1,4 +1,5 @@
 pub mod bridge;
+pub mod browser;
 pub mod clip;
 #[cfg(windows)]
 pub mod desktop;
@@ -15,6 +16,7 @@ pub(crate) mod pty_linux;
 #[cfg(windows)]
 pub(crate) mod pty_windows;
 pub mod shell;
+pub mod som;
 
 use crate::guard::Guard;
 use anyhow::{anyhow, Result};
@@ -50,6 +52,7 @@ impl ModuleHost {
             Arc::new(shell::ShellModule),
             #[cfg(any(windows, target_os = "macos"))]
             Arc::new(desktop::DesktopModule),
+            Arc::new(browser::BrowserModule),
             Arc::new(bridge::BridgeModule),
         ];
         if let Some(clipboard) = clip::ClipboardModule::from_env() {

@@ -21,6 +21,7 @@ fn default_annotations(name: &str) -> Value {
         | "files"
         | "read"
         | "screen"
+        | "ui"
         | "desktop_windows"
         | "jobs_status"
         | "artifacts_list"
@@ -734,7 +735,7 @@ async fn dispatch_tool(
             };
 
             let timeout_secs = match tool_name {
-                "run" | "shell_exec" | "download" => 310,
+                "run" | "shell_exec" | "download" | "browser" => 310,
                 _ => 60,
             };
 
@@ -761,12 +762,15 @@ async fn dispatch_tool(
                         data.get("image_base64").and_then(|v| v.as_str()),
                         data.get("mime_type").and_then(|v| v.as_str()),
                     ) {
-                        let meta = json!({
-                            "width": data.get("width"),
-                            "height": data.get("height"),
-                            "scaled_width": data.get("scaled_width"),
-                            "scaled_height": data.get("scaled_height"),
-                        });
+                        let meta = match data.as_object() {
+                            Some(obj) => {
+                                let mut m = obj.clone();
+                                m.remove("image_base64");
+                                m.remove("mime_type");
+                                Value::Object(m)
+                            }
+                            None => json!({}),
+                        };
                         ToolResult::image(
                             mime,
                             b64,
