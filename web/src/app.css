@@ -4117,6 +4117,121 @@ select.select.provider-picker-select {
   }
 }
 
+/* Oracle Server Health Monitor inside Machines */
+.host-server-section {
+  border-bottom: 1px solid var(--border);
+}
+.server-health-head {
+  flex-wrap: wrap;
+  gap: 10px 12px;
+}
+.server-health-title {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  flex: 1 1 240px;
+}
+.server-health-ident {
+  min-width: 0;
+}
+.server-health-body {
+  display: grid;
+  gap: 18px;
+}
+.health-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px;
+}
+.health-card {
+  display: grid;
+  gap: 10px;
+  padding: 14px 16px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--surface);
+}
+.health-card-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.health-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--text-secondary);
+}
+.health-pct {
+  font-size: 18px;
+  font-weight: 650;
+  color: var(--text);
+}
+.health-bar {
+  height: 7px;
+  border-radius: 999px;
+  background: var(--surface-raised);
+  overflow: hidden;
+}
+.health-fill {
+  height: 100%;
+  border-radius: 999px;
+  transition: width 0.25s ease;
+}
+.health-fill.ok {
+  background: var(--emerald, #10b981);
+}
+.health-fill.warn {
+  background: var(--amber, #f59e0b);
+}
+.health-fill.danger {
+  background: var(--red, #ef4444);
+}
+.health-meta {
+  display: grid;
+  gap: 3px;
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+.health-services {
+  display: grid;
+  gap: 8px;
+}
+.health-section-title {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--text-secondary);
+}
+.health-svc-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 11px 14px;
+  border-bottom: 1px solid var(--border);
+}
+.health-svc-row:last-child {
+  border-bottom: 0;
+}
+.health-svc-left,
+.health-svc-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+  color: var(--text-secondary);
+}
+@media (max-width: 820px) {
+  .health-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+
 
 
 

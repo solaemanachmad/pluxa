@@ -43,6 +43,7 @@
     Plus,
     Plug,
     RefreshCw,
+    Server,
     KeyRound,
     Trash2,
     X,
@@ -50,11 +51,13 @@
 
   let computeModPromise;
   let researchModPromise;
+  let serverHealthModPromise;
   let terminalModPromise;
   let jobsModPromise;
   let skillsModPromise;
   const loadComputeWorkspace = () => (computeModPromise ??= import('./ComputeWorkspace.svelte'));
   const loadResearchWorkspace = () => (researchModPromise ??= import('./ResearchWorkspace.svelte'));
+  const loadServerHealth = () => (serverHealthModPromise ??= import('./ServerHealth.svelte'));
   const loadInteractiveTerminal = () => (terminalModPromise ??= import('./InteractiveTerminal.svelte'));
   const loadJobs = () => (jobsModPromise ??= import('./Jobs.svelte'));
   const loadSkillsManager = () => (skillsModPromise ??= import('./SkillsManager.svelte'));
@@ -77,6 +80,8 @@
   let integrationsTab = $state('accounts');
   let sidebarCollapsed = $state(false);
   let showConnectModal = $state(false);
+  let showServerHealth = $state(false);
+  let serverHealth = $state(null);
   let openStatusId = $state('');
   let revokeTarget = $state(null);
   let revokeBusy = $state(false);
@@ -578,9 +583,30 @@
     }
   }
 
+  async function fetchServerHealth() {
+    if (!sessionToken || !canManageExtensions) return;
+    try {
+      const r = await fetch('/api/server/health', {
+        headers: { Authorization: `Bearer ${sessionToken}` },
+        cache: 'no-store',
+      });
+      if (r.ok) {
+        const j = await r.json();
+        if (j.ok) serverHealth = j;
+      }
+    } catch {}
+  }
+
+  function formatGiB(bytes) {
+    const n = Number(bytes);
+    if (!Number.isFinite(n) || n <= 0) return '0 GB';
+    return `${(n / (1024 ** 3)).toFixed(1)} GB`;
+  }
+
   function switchTab(tab, push = true) {
     activeTab = tab;
     selectedDeviceId = null;
+    showServerHealth = false;
     pendingUrlDeviceId = '';
     screenAuto = false;
     openStatusId = '';
@@ -666,6 +692,7 @@
     window.addEventListener('popstate', onPopState);
     fetchAuditLogs();
     fetchExtensions();
+    fetchServerHealth();
     const pairParam = new URLSearchParams(window.location.hash.slice(1)).get('pair') ??
       new URLSearchParams(window.location.search).get('pair');
     if (pairParam) {
@@ -2074,9 +2101,22 @@
 
     <main class="console-body" class:machine-workspace={activeTab === 'fleet' && selectedDevice}>
       <!-- 1. UNIFIED MACHINES TABLE -->
-      {#if activeTab === 'fleet' && !selectedDevice}
+      {#if activeTab === 'fleet' && showServerHealth && canManageExtensions}
+        {#await loadServerHealth()}
+          <PageCard label="Server Health"><div class="empty-state"><strong>Loading server health…</strong></div></PageCard>
+        {:then { default: ServerHealth }}
+          <ServerHealth
+            token={sessionToken}
+            initialData={serverHealth}
+            onBack={() => {
+              showServerHealth = false;
+              fetchServerHealth();
+            }}
+          />
+        {/await}
+      {:else if activeTab === 'fleet' && !selectedDevice}
         <PageCard label="Machines" className="fleet-card">
-          {#if allMachines.length > 0}
+          {#if allMachines.length > 0 || canManageExtensions}
             <div class="fleet-toolbar">
               <label class="fleet-search-field">
                 <Search size={16} aria-hidden="true" />
@@ -2084,12 +2124,39 @@
                        oninput={() => syncConsoleUrl(false)}
                        aria-label="Search machines" placeholder="Search machines" />
               </label>
-              <IconButton label="Refresh machines" className="fleet-refresh" onclick={() => refreshStatus()}>
+              <IconButton label="Refresh machines" className="fleet-refresh" onclick={() => { refreshStatus(); fetchServerHealth(); }}>
                 <RefreshCw size={16} aria-hidden="true" />
               </IconButton>
               <IconButton label="Add machine" variant="primary" className="fleet-enroll" onclick={() => switchTab('enroll')}>
                 <Plus size={16} aria-hidden="true" />
               </IconButton>
+            </div>
+          {/if}
+          {#if canManageExtensions && (!machineQuery.trim() || 'oracle server host'.includes(machineQuery.trim().toLowerCase()))}
+            <div class="machine-table host-server-section">
+              <div class="machine-item host-server-item">
+                <div class="m-col-id">
+                  <span class="os-chip" title="Host Server">
+                    <Server size={15} aria-hidden="true" />
+                  </span>
+                  <div class="m-identity">
+                    <button type="button" class="m-name machine-open" onclick={() => (showServerHealth = true)}>
+                      {serverHealth?.host?.name || 'Oracle Server'}
+                    </button>
+                    <div class="m-host mono">
+                      {#if serverHealth}
+                        CPU {serverHealth.cpu?.used_percent ?? 0}% · RAM {formatGiB(serverHealth.memory?.used_bytes)} / {formatGiB(serverHealth.memory?.total_bytes)} · Disk {formatGiB(serverHealth.disk?.used_bytes)} / {formatGiB(serverHealth.disk?.total_bytes)}
+                      {:else}
+                        Host telemetry · Click to inspect CPU, RAM & Disk
+                      {/if}
+                    </div>
+                  </div>
+                </div>
+                <div class="m-col-meta">
+                  <span class="badge mono">Host</span>
+                  <span class="status-dot status-online" title="Online"></span>
+                </div>
+              </div>
             </div>
           {/if}
           {#if allMachines.length === 0}

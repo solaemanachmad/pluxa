@@ -4,6 +4,7 @@ mod config;
 mod db;
 mod ext;
 mod github_conn;
+mod host;
 mod jobs;
 mod kaggle;
 mod mail;
@@ -140,6 +141,7 @@ async fn main() -> anyhow::Result<()> {
             post(portal::update_extension_token),
         )
         .route("/api/extensions/delete", post(portal::delete_extension))
+        .route("/api/server/health", get(host::health))
         .route("/api/research/status", get(research::status))
         .route("/api/research/remind", post(research::remind))
         .route(
