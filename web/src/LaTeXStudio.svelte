@@ -88,6 +88,12 @@
   // Email reminder
   let remindBusy = $state(false);
 
+  // Citation picker
+  let showCitePicker = $state(false);
+  let citeLoading = $state(false);
+  let citePapers = $state([]);
+  let citeFilter = $state('');
+
   // Discard guard
   let showDiscard = $state(false);
 
@@ -96,6 +102,13 @@
   const filteredReviews = $derived(
     reviewStatusFilter ? reviews.filter((r) => r.status === reviewStatusFilter) : reviews
   );
+  const filteredCitePapers = $derived.by(() => {
+    const q = citeFilter.trim().toLowerCase();
+    if (!q) return citePapers;
+    return citePapers.filter((p) =>
+      `${p.title || ''} ${p.authors || ''} ${p.year || ''} ${p.cite_key || ''}`.toLowerCase().includes(q)
+    );
+  });
 
   const STATUS_LABELS = {
     drafting: 'Drafting',
@@ -293,6 +306,37 @@
     } catch (err) {
       notify(err.message, 'error');
     }
+  }
+
+  async function openCitePicker() {
+    if (!manuscript) return;
+    citeFilter = '';
+    showCitePicker = true;
+    citeLoading = true;
+    try {
+      const slug = manuscript.project_slug || 'general';
+      const data = await apiJson(`papers?project=${encodeURIComponent(slug)}`);
+      citePapers = data.papers || [];
+    } catch (err) {
+      notify(err.message, 'error');
+      citePapers = [];
+    } finally {
+      citeLoading = false;
+    }
+  }
+
+  function insertCitation(citeKey) {
+    const cmd = `\\cite{${citeKey}}`;
+    const endTag = '\\end{document}';
+    const idx = texSource.lastIndexOf(endTag);
+    if (idx !== -1) {
+      const before = texSource.slice(0, idx).trimEnd();
+      texSource = `${before} ${cmd}\n\n${texSource.slice(idx)}`;
+    } else {
+      texSource = `${texSource.trimEnd()} ${cmd}\n`;
+    }
+    showCitePicker = false;
+    notify(`Inserted ${cmd}`);
   }
 
   async function runSyntaxCheck() {
@@ -560,6 +604,7 @@
   {:else if studioTab === 'studio'}
     <div class="latex-subbar">
       <div class="latex-insert-bar">
+        <button type="button" class="btn btn-sm" onclick={openCitePicker}>+ Cite</button>
         <button type="button" class="btn btn-sm" onclick={() => insertGenerated('matrix')}>+ Lit matrix</button>
         <button type="button" class="btn btn-sm" onclick={() => insertGenerated('table')}>+ Exp table</button>
         <button type="button" class="btn btn-sm" onclick={runSyntaxCheck}>Check syntax</button>
@@ -928,5 +973,52 @@
       <button type="button" class="btn btn-sm btn-danger" onclick={() => { showDiscard = false; onBack?.(); }}>Discard</button>
       <button type="button" class="btn btn-sm btn-primary" onclick={async () => { await saveTex(true); showDiscard = false; onBack?.(); }}>Save & close</button>
     </div>
+  </div>
+</Dialog>
+
+<!-- Paper Citation Picker -->
+<Dialog open={showCitePicker} title="Insert citation" maxWidth="560px" onClose={() => (showCitePicker = false)}>
+  <div class="modal-form">
+    <div class="field" style="margin-bottom:4px">
+      <input
+        class="input"
+        type="search"
+        bind:value={citeFilter}
+        placeholder="Filter project papers by title, author, year, or cite key…"
+        aria-label="Filter papers to cite"
+      />
+    </div>
+    {#if citeLoading}
+      <div class="empty-state compact"><strong>Loading project papers…</strong></div>
+    {:else if filteredCitePapers.length === 0}
+      <div class="empty-state compact">
+        <BookOpen size={20} strokeWidth={1.6} color="var(--text-muted)" aria-hidden="true" />
+        <span>{citePapers.length === 0 ? 'No papers saved in this project yet.' : 'No matching papers.'}</span>
+      </div>
+    {:else}
+      <div class="list" style="max-height:360px;overflow-y:auto;border:1px solid var(--border);border-radius:var(--radius-sm)">
+        {#each filteredCitePapers as paper (paper.id)}
+          {@const key = paper.cite_key || `paper${paper.id}`}
+          <div class="list-row" style="gap:10px">
+            <div style="min-width:0;flex:1">
+              <div class="research-row-top">
+                <span class="m-name" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">{paper.title}</span>
+              </div>
+              <div class="research-row-meta" style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin-top:3px">
+                <span class="badge mono">{`\\cite{${key}}`}</span>
+                {#if paper.year}<span class="badge mono">{paper.year}</span>{/if}
+                {#if paper.authors}<span class="m-sub" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:240px">{paper.authors}</span>{/if}
+              </div>
+            </div>
+            <div class="header-actions" style="flex-shrink:0">
+              <IconButton label="Copy citation command" onclick={() => copyText(`\\cite{${key}}`, `Copied \\cite{${key}}`)}>
+                <Copy size={14} aria-hidden="true" />
+              </IconButton>
+              <button type="button" class="btn btn-sm btn-primary" onclick={() => insertCitation(key)}>Insert</button>
+            </div>
+          </div>
+        {/each}
+      </div>
+    {/if}
   </div>
 </Dialog>

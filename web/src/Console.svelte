@@ -316,12 +316,15 @@
     return qs ? `curl -fsSL "${url}" | sh` : `curl -fsSL ${url} | sh`;
   });
 
+  let mcpClientFormat = $state('antigravity');
   let mcpConfigSnippet = $derived(
     JSON.stringify(
       {
         mcpServers: {
           pluxa: {
-            url: mcpEndpoint,
+            ...(mcpClientFormat === 'antigravity'
+              ? { serverUrl: mcpEndpoint }
+              : { url: mcpEndpoint }),
             headers: {
               Authorization: `Bearer ${sessionToken || '<YOUR_TOKEN>'}`
             }
@@ -3582,15 +3585,29 @@
       </div>
     </div>
     <div class="field" style="margin-bottom:0">
-      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px">
-        <span class="field-label" style="margin:0">mcp.json</span>
-        <button type="button" class="icon-btn" onclick={() => copyText(mcpConfigSnippet, 'm-json')} aria-label="Copy JSON" title="Copy JSON">
-          {#if copiedKey === 'm-json'}
-            <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="var(--emerald)" stroke-width="2.5"><polyline points="20 6 9 17 4 12"/></svg>
-          {:else}
-            <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
-          {/if}
-        </button>
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:8px;flex-wrap:wrap">
+        <SegmentedTabs
+          ariaLabel="MCP config format"
+          maxWidth="240px"
+          value={mcpClientFormat}
+          onChange={(next) => (mcpClientFormat = next)}
+          items={[
+            { id: 'antigravity', label: 'Antigravity' },
+            { id: 'standard', label: 'Standard' },
+          ]}
+        />
+        <div style="display:flex;align-items:center;gap:6px">
+          <span class="field-label mono" style="margin:0">
+            {mcpClientFormat === 'antigravity' ? 'mcp_config.json' : 'mcp.json'}
+          </span>
+          <button type="button" class="icon-btn" onclick={() => copyText(mcpConfigSnippet, 'm-json')} aria-label="Copy JSON" title="Copy JSON">
+            {#if copiedKey === 'm-json'}
+              <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="var(--emerald)" stroke-width="2.5"><polyline points="20 6 9 17 4 12"/></svg>
+            {:else}
+              <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
+            {/if}
+          </button>
+        </div>
       </div>
       <pre class="terminal-box" style="min-height:140px">{mcpConfigSnippet}</pre>
       <button type="button" class="btn btn-sm" onclick={() => {

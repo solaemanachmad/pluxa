@@ -232,13 +232,26 @@ async fn notify_cancel(ext: &ExtensionRow, request_id: &str, reason: &str) {
     let _ = post_mcp(&client(2), ext, &body).send().await;
 }
 
+fn tool_timeout(tool_suffix: &str) -> Duration {
+    let norm = tool_suffix.trim().to_ascii_lowercase().replace('_', "-");
+    let heavy = matches!(norm.as_str(), "ingest" | "draft" | "find" | "compile")
+        || norm
+            .split('-')
+            .any(|part| matches!(part, "ingest" | "draft" | "find" | "compile"));
+    if heavy {
+        Duration::from_secs(90)
+    } else {
+        Duration::from_secs(30)
+    }
+}
+
 /// Forwards a `tools/call` invocation to a registered external MCP extension with timeout cancellation.
 pub async fn call_remote_tool(
     ext: &ExtensionRow,
     tool_suffix: &str,
     args: Value,
 ) -> Result<ToolResult> {
-    call_with_timeout(ext, tool_suffix, args, Duration::from_secs(30)).await
+    call_with_timeout(ext, tool_suffix, args, tool_timeout(tool_suffix)).await
 }
 
 pub async fn call_with_timeout(
@@ -318,6 +331,16 @@ mod naming_tests {
         assert_eq!(split_tool_name("research-lab__run_status"), Some(("research-lab", "run_status")));
         assert_eq!(split_tool_name("research-lab-status"), Some(("research", "lab-status")));
         assert_eq!(split_tool_name("research__"), None);
+    }
+
+    #[test]
+    fn timeout_scales_for_heavy_extension_tools() {
+        for heavy in ["ingest", "draft", "find", "compile", "ingest-pdf", "latex_compile"] {
+            assert_eq!(tool_timeout(heavy), Duration::from_secs(90), "expected 90s for {heavy}");
+        }
+        for fast in ["notes", "reviews", "backup", "status", "refs"] {
+            assert_eq!(tool_timeout(fast), Duration::from_secs(30), "expected 30s for {fast}");
+        }
     }
 }
 
