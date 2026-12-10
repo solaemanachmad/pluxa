@@ -3193,6 +3193,20 @@
                 type="button"
                 class="btn btn-sm"
                 onclick={() => {
+                  newExtName = 'Playwright Browser';
+                  newExtSlug = 'pw';
+                  newExtEndpoint = 'http://pluxa-browser:8931/mcp';
+                  newExtHealth = 'http://pluxa-browser:8931/mcp';
+                  newExtToken = '';
+                  newExtAdminOnly = true;
+                }}
+              >
+                Playwright
+              </button>
+              <button
+                type="button"
+                class="btn btn-sm"
+                onclick={() => {
                   newExtName = '';
                   newExtSlug = '';
                   newExtEndpoint = '';

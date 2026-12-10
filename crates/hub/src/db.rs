@@ -358,6 +358,9 @@ impl Db {
             r#"INSERT INTO extensions (id, slug, name, endpoint, health_url, enabled)
                VALUES ('ext_research', 'research', 'Research', 'http://pluxa-research:8000/mcp', 'http://pluxa-research:8000/health', FALSE)
                ON CONFLICT (slug) DO NOTHING"#,
+            r#"INSERT INTO extensions (id, slug, name, endpoint, health_url, enabled, admin_only)
+               VALUES ('ext_browser', 'pw', 'Playwright Browser', 'http://pluxa-browser:8931/mcp', 'http://pluxa-browser:8931/mcp', TRUE, TRUE)
+               ON CONFLICT (slug) DO NOTHING"#,
             r#"UPDATE extensions
                SET endpoint = 'http://pluxa-research:8000/mcp', health_url = 'http://pluxa-research:8000/health'
                WHERE slug = 'research' AND endpoint = 'http://hub:8000/mcp'"#,
