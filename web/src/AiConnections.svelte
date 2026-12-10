@@ -390,9 +390,10 @@
 >
   <form class="ai-form modal-form" onsubmit={save}>
     <div class="ai-form-grid">
-      <label>
-        Provider
+      <div class="field">
+        <label class="field-label" for="ai-provider">Provider</label>
         <select
+          id="ai-provider"
           class="select"
           value={formProvider}
           onchange={(e) => {
@@ -407,46 +408,49 @@
             <option value={p.id}>{p.name}</option>
           {/each}
         </select>
-      </label>
+      </div>
 
-      <label>
-        {editingId ? 'Account label' : 'Account label (optional)'}
+      <div class="field">
+        <label class="field-label" for="ai-label">Account label</label>
         <input
+          id="ai-label"
           class="input"
           bind:value={formLabel}
           placeholder={editingId ? 'OpenRouter 1' : 'Auto from provider'}
           maxlength="64"
           required={Boolean(editingId)}
         />
-      </label>
+      </div>
     </div>
 
-    <label>
-      {editingId ? 'API key (optional)' : 'API key'}
+    <div class="field">
+      <label class="field-label" for="ai-key">API key</label>
       <input
+        id="ai-key"
         class="input mono"
         type="password"
         bind:value={formApiKey}
-        placeholder={editingId ? 'Leave blank to keep saved key' : 'sk-or-v1-... / AIza...'}
+        placeholder={editingId ? 'Leave blank to keep saved key' : 'sk-or-v1-... / gsk_... / AIza...'}
         maxlength="1024"
         autocomplete="off"
         required={!editingId}
       />
-    </label>
+    </div>
 
     <div class="ai-form-grid">
-      <label>
-        Role
-        <select class="select" bind:value={formRole}>
+      <div class="field">
+        <label class="field-label" for="ai-role">Role</label>
+        <select id="ai-role" class="select" bind:value={formRole}>
           <option value="chat">Chat only</option>
           <option value="embed">Embedding only</option>
           <option value="both">Chat + Embedding</option>
         </select>
-      </label>
+      </div>
 
-      <label>
-        Failover priority
+      <div class="field">
+        <label class="field-label" for="ai-priority">Failover priority</label>
         <input
+          id="ai-priority"
           class="input mono"
           type="number"
           min="1"
@@ -454,47 +458,50 @@
           bind:value={formPriority}
           required
         />
-      </label>
+      </div>
     </div>
 
     {#if formRole !== 'embed'}
-      <label>
-        Default chat model
+      <div class="field">
+        <label class="field-label" for="ai-chat-model">Default chat model</label>
         <input
+          id="ai-chat-model"
           class="input mono"
           bind:value={formDefaultModel}
           placeholder="openai/gpt-oss-120b"
           required={formRole === 'chat'}
         />
-      </label>
+      </div>
     {/if}
 
     {#if formRole !== 'chat'}
-      <label>
-        Embedding model
+      <div class="field">
+        <label class="field-label" for="ai-embed-model">Embedding model</label>
         <input
+          id="ai-embed-model"
           class="input mono"
           bind:value={formEmbedModel}
           placeholder="gemini-embedding-001"
           required={formRole === 'embed'}
         />
-      </label>
+      </div>
     {/if}
 
     {#if formProvider === 'custom' || showAdvancedUrl}
-      <label>
-        OpenAI-compatible Base URL
+      <div class="field">
+        <label class="field-label" for="ai-base-url">OpenAI-compatible Base URL</label>
         <input
+          id="ai-base-url"
           class="input mono"
           type="url"
           bind:value={formBaseUrl}
-          placeholder="https://router.pluxa.tech/v1"
+          placeholder="https://api.groq.com/openai/v1"
           required
         />
-      </label>
+      </div>
     {:else}
       <div class="ai-url-toggle">
-        <span class="conn-muted mono">{formBaseUrl}</span>
+        <span class="ai-url-preview mono" title={formBaseUrl}>{formBaseUrl}</span>
         <button type="button" class="btn btn-sm" onclick={() => (showAdvancedUrl = true)}>Edit URL</button>
       </div>
     {/if}
@@ -522,11 +529,11 @@
     align-items: center;
     justify-content: space-between;
     gap: 10px;
-    padding: 8px 10px;
-    margin-bottom: 10px;
+    padding: 9px 12px;
+    margin-bottom: 12px;
     border: 1px solid var(--border);
-    border-radius: var(--radius-sm);
-    background: var(--surface-subtle, var(--surface));
+    border-radius: 10px;
+    background: var(--surface-raised);
   }
   .ai-gateway-meta {
     display: flex;
@@ -561,7 +568,7 @@
     justify-content: space-between;
     align-items: center;
     gap: 12px;
-    padding: 10px 0;
+    padding: 11px 0;
     border-bottom: 1px solid var(--border);
   }
   .conn-row:first-child { padding-top: 2px; }
@@ -582,22 +589,33 @@
     flex-wrap: wrap;
     gap: 8px;
   }
-  .ai-status-warn { color: var(--amber, #d97706); }
+  .ai-status-warn { color: var(--amber); }
   .conn-muted { margin: 0; color: var(--text-secondary); font-size: 13px; }
-  .ai-form { display: grid; gap: 12px; }
-  .ai-form label { display: grid; width: 100%; gap: 5px; font-size: 13px; }
   .ai-form-grid {
     display: grid;
-    grid-template-columns: 1fr 1fr;
-    gap: 10px;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 12px;
     width: 100%;
   }
   .ai-url-toggle {
     display: flex;
     align-items: center;
     justify-content: space-between;
-    gap: 8px;
+    gap: 10px;
+    padding: 8px 10px;
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    background: var(--surface-raised);
+    min-width: 0;
+  }
+  .ai-url-preview {
+    min-width: 0;
+    flex: 1;
     font-size: 12px;
+    color: var(--text-secondary);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
   @media (max-width: 520px) {
     .ai-form-grid { grid-template-columns: 1fr; }

@@ -160,15 +160,16 @@
 {/if}
 
 <Dialog open={adding} title={editingId ? 'Edit GitHub account' : 'Add GitHub account'} maxWidth="440px" closeOnBackdrop={false} onClose={() => { if (!busy) { adding = false; editingId = ''; pat = ''; } }}>
-  <form class="gh-form modal-form" onsubmit={save}>
-    <label>
-      {editingId ? 'Connection name' : 'Connection name (optional)'}
-      <input class="input" bind:value={label} placeholder={editingId ? 'Personal / Work' : 'Auto from GitHub username'} maxlength="64" required={Boolean(editingId)} />
-    </label>
-    <label>
-      {editingId ? 'Personal Access Token (optional)' : 'Personal Access Token'}
+  <form class="modal-form" onsubmit={save}>
+    <div class="field">
+      <label class="field-label" for="gh-label">Connection name</label>
+      <input id="gh-label" class="input" bind:value={label} placeholder={editingId ? 'Personal / Work' : 'Auto from GitHub username'} maxlength="64" required={Boolean(editingId)} />
+    </div>
+    <div class="field">
+      <label class="field-label" for="gh-pat">Personal Access Token</label>
       <input
-        class="input"
+        id="gh-pat"
+        class="input mono"
         type="password"
         bind:value={pat}
         placeholder={editingId ? 'Leave blank to keep saved token' : 'github_pat_... or ghp_...'}
@@ -176,7 +177,7 @@
         autocomplete="off"
         required={!editingId}
       />
-    </label>
+    </div>
     <div class="dialog-actions">
       <button type="button" class="btn btn-sm" disabled={busy} onclick={() => { adding = false; editingId = ''; pat = ''; }}>Cancel</button>
       <button type="submit" class="btn btn-sm btn-primary" disabled={busy}>
@@ -201,7 +202,7 @@
     justify-content: space-between;
     align-items: center;
     gap: 12px;
-    padding: 10px 0;
+    padding: 11px 0;
     border-bottom: 1px solid var(--border);
   }
   .conn-row:first-child { padding-top: 2px; }
@@ -217,6 +218,4 @@
   .conn-handle { font-weight: 400; font-size: 12.5px; color: var(--emerald); }
   .conn-meta { font-size: 12.5px; color: var(--text-secondary); }
   .conn-muted { margin: 0; color: var(--text-secondary); font-size: 13px; }
-  .gh-form { display: grid; justify-items: start; gap: 12px; }
-  .gh-form label { display: grid; width: 100%; gap: 5px; font-size: 13px; }
 </style>

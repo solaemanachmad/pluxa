@@ -421,8 +421,10 @@
   .skill-form label {
     display: grid;
     width: 100%;
-    gap: 5px;
-    font-size: 13px;
+    gap: 6px;
+    font-size: 12px;
+    font-weight: 500;
+    color: var(--text-secondary);
   }
   .skill-textarea {
     min-height: 210px;

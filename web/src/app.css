@@ -1850,8 +1850,8 @@ html, body {
 .modal-backdrop {
   position: fixed;
   inset: 0;
-  background: rgba(0, 0, 0, 0.52);
-  backdrop-filter: blur(3px);
+  background: rgba(0, 0, 0, 0.56);
+  backdrop-filter: blur(4px);
   z-index: 90;
   display: flex;
   align-items: center;
@@ -1860,20 +1860,33 @@ html, body {
 }
 
 .modal-card {
-  width: min(520px, 100%);
+  width: 100%;
   background: var(--surface);
   border: 1px solid var(--border-strong);
   border-radius: 14px;
   box-shadow: var(--shadow);
   display: flex;
   flex-direction: column;
-  max-height: calc(100dvh - 32px);
+  max-height: calc(100dvh - 40px);
   overflow: hidden;
 }
 
 .modal-card > .card-head {
   flex-shrink: 0;
   padding: 14px 20px;
+  gap: 12px;
+  min-height: 52px;
+}
+
+.modal-card > .card-head h2 {
+  margin: 0;
+  min-width: 0;
+  font-size: 14.5px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 /* Pluggable Extensions Row & Toggle Switch */
@@ -2805,17 +2818,53 @@ html, body {
   border: 0;
   background: transparent;
 }
+.dialog-body > .modal-form {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  margin: 0;
+}
+.dialog-body > .modal-form .field,
+.dialog-body > .modal-form .field-grid,
+.dialog-body > .modal-form .field-grid-2,
+.dialog-body > .modal-form .research-form-grid {
+  margin-bottom: 0;
+}
 .dialog-copy {
   margin: 0 0 18px;
   font-size: 13.5px;
   line-height: 1.55;
   color: var(--text-secondary);
 }
-.dialog-actions {
+.dialog-actions,
+.modal-actions {
   display: flex;
+  align-items: center;
   justify-content: flex-end;
   gap: 8px;
   flex-wrap: wrap;
+  width: 100%;
+  margin-top: 4px;
+  padding-top: 14px;
+  border-top: 1px solid var(--border);
+}
+@media (max-width: 600px) {
+  .modal-backdrop {
+    padding: 12px;
+  }
+  .modal-card {
+    max-height: calc(100dvh - 24px);
+    border-radius: 12px;
+  }
+  .modal-card > .card-head {
+    padding: 12px 16px;
+  }
+  .dialog-body {
+    padding: 16px;
+  }
+  .field-grid-2 {
+    grid-template-columns: 1fr;
+  }
 }
 .btn-danger {
   background: var(--rose);
@@ -3480,13 +3529,6 @@ textarea.textarea {
   padding: 16px 20px 20px;
   margin-bottom: 0;
   max-width: 100%;
-}
-.modal-form .dialog-actions {
-  display: flex;
-  justify-content: flex-end;
-  gap: 8px;
-  width: 100%;
-  margin-top: 4px;
 }
 .integrations-accounts-body {
   display: grid;
