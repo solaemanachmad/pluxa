@@ -151,6 +151,7 @@
       use:portal
     >
       {#each items as item (item.label)}
+        {@const Icon = item.icon}
         <button
           type="button"
           role="menuitem"
@@ -162,7 +163,10 @@
             item.onclick?.(e);
           }}
         >
-          {item.label}
+          {#if Icon}
+            <Icon size={14} aria-hidden="true" style="flex-shrink:0;opacity:0.82" />
+          {/if}
+          <span>{item.label}</span>
         </button>
       {/each}
     </div>
