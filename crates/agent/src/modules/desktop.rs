@@ -23,7 +23,7 @@ impl Module for DesktopModule {
             },
             ToolSpec {
                 name: "desktop_focus".into(),
-                description: "Bring a visible window to the foreground, subject to Windows focus rules.".into(),
+                description: "Restore if minimized and bring a visible window to the foreground on Windows.".into(),
                 input_schema: json!({
                     "type": "object",
                     "properties": {
@@ -37,7 +37,7 @@ impl Module for DesktopModule {
             },
             ToolSpec {
                 name: "screen".to_string(),
-                description: "Capture a compressed JPEG screenshot of the primary display (requires full mode).".to_string(),
+                description: "Capture a compressed JPEG screenshot of the primary display (requires full mode). Returns native width/height and scaled_width/scaled_height.".to_string(),
                 input_schema: json!({
                     "type": "object",
                     "properties": {
@@ -49,14 +49,17 @@ impl Module for DesktopModule {
             },
             ToolSpec {
                 name: "click".to_string(),
-                description: "Move mouse to (x, y) and click (requires full mode). Coordinates match the screen dimensions returned by 'screen'.".to_string(),
+                description: "Move mouse to (x, y) and click (requires full mode). Set coord_space='image' when using coordinates measured from the scaled 'screen' JPEG image, or 'screen' (default) for native screen pixels.".to_string(),
                 input_schema: json!({
                     "type": "object",
                     "properties": {
                         "device": { "type": "string", "description": "Target machine name or ID" },
                         "x": { "type": "integer", "description": "Horizontal pixel coordinate" },
                         "y": { "type": "integer", "description": "Vertical pixel coordinate" },
-                        "button": { "type": "string", "enum": ["left", "right", "double"], "description": "Mouse button action (default: left)" }
+                        "button": { "type": "string", "enum": ["left", "right", "double"], "description": "Mouse button action (default: left)" },
+                        "coord_space": { "type": "string", "enum": ["screen", "image"], "description": "Coordinate space: 'screen' (native pixels) or 'image' (auto-scales from latest screenshot)" },
+                        "image_width": { "type": "integer", "description": "Optional source image width when scaling coordinates" },
+                        "image_height": { "type": "integer", "description": "Optional source image height when scaling coordinates" }
                     },
                     "required": ["x", "y"]
                 }),
@@ -64,13 +67,13 @@ impl Module for DesktopModule {
             },
             ToolSpec {
                 name: "type".to_string(),
-                description: "Type text or press a keyboard shortcut on the target machine (requires full mode).".to_string(),
+                description: "Type text and/or press any keyboard shortcut combo on the target machine (requires full mode). Supports combos like ctrl+c, ctrl+v, ctrl+t, ctrl+l, ctrl+shift+t, shift+tab, alt+tab, f5, space, enter.".to_string(),
                 input_schema: json!({
                     "type": "object",
                     "properties": {
                         "device": { "type": "string", "description": "Target machine name or ID" },
                         "text": { "type": "string", "description": "Literal text to type into the focused window" },
-                        "key": { "type": "string", "description": "Optional key or combo: enter, tab, esc, backspace, ctrl+c, ctrl+v, ctrl+a, ctrl+s, alt+tab, alt+f4, win" }
+                        "key": { "type": "string", "description": "Key or combo (e.g. enter, tab, shift+tab, space, esc, backspace, ctrl+a, ctrl+c, ctrl+v, ctrl+l, ctrl+t, ctrl+r, ctrl+f, ctrl+shift+t, f5, alt+tab, alt+f4, win)" }
                     }
                 }),
                 annotations: None,
@@ -84,7 +87,8 @@ impl Module for DesktopModule {
                         "device": { "type": "string", "description": "Target machine name or ID" },
                         "delta": { "type": "integer", "description": "Wheel notches (positive=up, negative=down, e.g. -3 or 3)" },
                         "x": { "type": "integer", "description": "Optional X coordinate before scrolling" },
-                        "y": { "type": "integer", "description": "Optional Y coordinate before scrolling" }
+                        "y": { "type": "integer", "description": "Optional Y coordinate before scrolling" },
+                        "coord_space": { "type": "string", "enum": ["screen", "image"] }
                     },
                     "required": ["delta"]
                 }),
@@ -103,11 +107,33 @@ impl Module for DesktopModule {
                 }),
                 annotations: None,
             },
+            ToolSpec {
+                name: "wait".to_string(),
+                description: "Pause briefly (50-15000 ms) to let an application, page, or dialog finish loading before the next action.".to_string(),
+                input_schema: json!({
+                    "type": "object",
+                    "properties": {
+                        "device": { "type": "string", "description": "Target machine name or ID" },
+                        "ms": { "type": "integer", "minimum": 50, "maximum": 15000, "description": "Milliseconds to wait (default 1000)" }
+                    }
+                }),
+                annotations: None,
+            },
         ]
     }
 
     async fn execute(&self, tool: &str, args: Value, guard: &Guard) -> Result<Value> {
         guard.ensure_full_allowed()?;
+
+        if tool == "wait" {
+            let ms = args
+                .get("ms")
+                .and_then(Value::as_u64)
+                .unwrap_or(1000)
+                .clamp(50, 15_000);
+            tokio::time::sleep(std::time::Duration::from_millis(ms)).await;
+            return Ok(json!({ "ok": true, "waited_ms": ms }));
+        }
 
         #[cfg(not(windows))]
         {
@@ -128,8 +154,32 @@ impl Module for DesktopModule {
     }
 }
 
+/// Scales (x, y) from screenshot image coordinates into native screen coordinates when requested.
+pub fn resolve_screen_coords(
+    x: i32,
+    y: i32,
+    coord_space: &str,
+    explicit_img: Option<(i32, i32)>,
+    last_capture: Option<(i32, i32, i32, i32)>,
+    native_fallback: (i32, i32),
+) -> (i32, i32) {
+    if coord_space.eq_ignore_ascii_case("image") || explicit_img.is_some() {
+        let (native_w, native_h, img_w, img_h) = match (explicit_img, last_capture) {
+            (Some((iw, ih)), Some((nw, nh, _, _))) if iw > 0 && ih > 0 => (nw, nh, iw, ih),
+            (Some((iw, ih)), None) if iw > 0 && ih > 0 => (native_fallback.0, native_fallback.1, iw, ih),
+            (None, Some((nw, nh, sw, sh))) if sw > 0 && sh > 0 => (nw, nh, sw, sh),
+            _ => return (x, y),
+        };
+        let sx = ((x as f64) * (native_w as f64) / (img_w as f64)).round() as i32;
+        let sy = ((y as f64) * (native_h as f64) / (img_h as f64)).round() as i32;
+        return (sx.clamp(0, native_w.saturating_sub(1)), sy.clamp(0, native_h.saturating_sub(1)));
+    }
+    (x, y)
+}
+
 #[cfg(windows)]
 mod win32 {
+    use super::resolve_screen_coords;
     use anyhow::{anyhow, Result};
     use data_encoding::BASE64;
     use image::codecs::jpeg::JpegEncoder;
@@ -139,6 +189,7 @@ mod win32 {
     use std::ffi::OsStr;
     use std::os::windows::ffi::OsStrExt;
     use std::ptr;
+    use std::sync::Mutex;
     use std::thread;
     use std::time::Duration;
     use windows_sys::Win32::Foundation::{BOOL, GlobalFree, HWND, LPARAM, RECT};
@@ -153,20 +204,25 @@ mod win32 {
     use windows_sys::Win32::System::Memory::{
         GlobalAlloc, GlobalLock, GlobalSize, GlobalUnlock, GMEM_MOVEABLE,
     };
+    use windows_sys::Win32::System::Threading::{AttachThreadInput, GetCurrentThreadId};
     use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
         mouse_event, SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_KEYUP,
         KEYEVENTF_UNICODE, MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP, MOUSEEVENTF_RIGHTDOWN,
-        MOUSEEVENTF_RIGHTUP, MOUSEEVENTF_WHEEL, VK_BACK, VK_CONTROL, VK_DELETE, VK_DOWN, VK_ESCAPE,
-        VK_F4, VK_LEFT, VK_LWIN, VK_MENU, VK_RETURN, VK_RIGHT, VK_TAB, VK_UP,
+        MOUSEEVENTF_RIGHTUP, MOUSEEVENTF_WHEEL, VK_BACK, VK_CONTROL, VK_DELETE, VK_DOWN, VK_END,
+        VK_ESCAPE, VK_F1, VK_F10, VK_F11, VK_F12, VK_F2, VK_F3, VK_F4, VK_F5, VK_F6, VK_F7, VK_F8,
+        VK_F9, VK_HOME, VK_INSERT, VK_LEFT, VK_LWIN, VK_MENU, VK_NEXT, VK_PRIOR, VK_RETURN,
+        VK_RIGHT, VK_SHIFT, VK_SPACE, VK_TAB, VK_UP,
     };
     use windows_sys::Win32::UI::Shell::ShellExecuteW;
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        CreateWindowExW, DestroyWindow, EnumWindows, GetSystemMetrics, GetWindowRect, GetWindowTextW, GetWindowThreadProcessId,
-        IsWindowVisible, SetCursorPos, SetForegroundWindow, SM_CXSCREEN, SM_CYSCREEN,
-        HWND_MESSAGE, SW_SHOWNORMAL,
+        BringWindowToTop, CreateWindowExW, DestroyWindow, EnumWindows, GetForegroundWindow,
+        GetSystemMetrics, GetWindowRect, GetWindowTextW, GetWindowThreadProcessId, IsIconic,
+        IsWindowVisible, SetCursorPos, SetForegroundWindow, ShowWindow, HWND_MESSAGE, SM_CXSCREEN,
+        SM_CYSCREEN, SW_RESTORE, SW_SHOWNORMAL,
     };
 
     const CF_UNICODETEXT: u32 = 13;
+    static LAST_CAPTURE: Mutex<Option<(i32, i32, i32, i32)>> = Mutex::new(None);
 
     pub fn dispatch(tool: &str, args: &Value) -> Result<Value> {
         match tool {
@@ -186,7 +242,6 @@ mod win32 {
     fn list_windows() -> Result<Value> {
         let mut handles = Vec::<usize>::new();
         unsafe extern "system" fn collect(handle: HWND, context: LPARAM) -> BOOL {
-            // EnumWindows invokes this callback synchronously with our live vector.
             let windows = unsafe { &mut *(context as *mut Vec<usize>) };
             if windows.len() == MAX_WINDOWS {
                 return 0;
@@ -225,6 +280,7 @@ mod win32 {
                     "window_id": format!("{id:x}"),
                     "process_id": process_id,
                     "title": String::from_utf16_lossy(&title[..len as usize]),
+                    "minimized": unsafe { IsIconic(handle) } != 0,
                     "bounds": { "left": bounds.left, "top": bounds.top,
                                 "right": bounds.right, "bottom": bounds.bottom }
                 }))
@@ -246,15 +302,53 @@ mod win32 {
             .ok_or_else(|| anyhow!("Valid process ID is required"))?;
         let handle = usize::from_str_radix(window_id, 16)? as HWND;
         let mut actual_process = 0;
-        unsafe { GetWindowThreadProcessId(handle, &mut actual_process) };
+        let target_thread = unsafe { GetWindowThreadProcessId(handle, &mut actual_process) };
         anyhow::ensure!(
             actual_process == process_id && unsafe { IsWindowVisible(handle) } != 0,
             "Window is no longer visible or its identity changed"
         );
-        anyhow::ensure!(
-            unsafe { SetForegroundWindow(handle) } != 0,
-            "Windows did not allow this window to acquire focus"
-        );
+
+        unsafe {
+            if IsIconic(handle) != 0 {
+                ShowWindow(handle, SW_RESTORE);
+            }
+            let fg = GetForegroundWindow();
+            let fg_thread = if !fg.is_null() {
+                GetWindowThreadProcessId(fg, ptr::null_mut())
+            } else {
+                0
+            };
+            let current_thread = GetCurrentThreadId();
+            let attached_fg = fg_thread != 0
+                && fg_thread != current_thread
+                && AttachThreadInput(current_thread, fg_thread, 1) != 0;
+            let attached_target = target_thread != 0
+                && target_thread != current_thread
+                && target_thread != fg_thread
+                && AttachThreadInput(current_thread, target_thread, 1) != 0;
+
+            let _ = BringWindowToTop(handle);
+            let mut ok = SetForegroundWindow(handle) != 0;
+            if !ok {
+                // Fallback: synthetic Alt tap satisfies Windows foreground lock rules
+                tap_vk(VK_MENU);
+                let _ = BringWindowToTop(handle);
+                ok = SetForegroundWindow(handle) != 0;
+            }
+
+            if attached_target {
+                let _ = AttachThreadInput(current_thread, target_thread, 0);
+            }
+            if attached_fg {
+                let _ = AttachThreadInput(current_thread, fg_thread, 0);
+            }
+
+            anyhow::ensure!(
+                ok || GetForegroundWindow() == handle,
+                "Windows did not allow this window to acquire focus"
+            );
+        }
+
         Ok(json!({ "focused": true, "window_id": window_id, "process_id": process_id }))
     }
 
@@ -293,7 +387,7 @@ mod win32 {
                 bmiHeader: BITMAPINFOHEADER {
                     biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
                     biWidth: w,
-                    biHeight: -h, // top-down DIB
+                    biHeight: -h,
                     biPlanes: 1,
                     biBitCount: 32,
                     biCompression: BI_RGB,
@@ -328,9 +422,9 @@ mod win32 {
 
             let mut rgb = Vec::with_capacity((w as usize) * (h as usize) * 3);
             for px in bgra.chunks_exact(4) {
-                rgb.push(px[2]); // R
-                rgb.push(px[1]); // G
-                rgb.push(px[0]); // B
+                rgb.push(px[2]);
+                rgb.push(px[1]);
+                rgb.push(px[0]);
             }
 
             let img = RgbImage::from_raw(w as u32, h as u32, rgb)
@@ -343,6 +437,10 @@ mod win32 {
             } else {
                 (w as u32, h as u32, img)
             };
+
+            if let Ok(mut guard) = LAST_CAPTURE.lock() {
+                *guard = Some((w, h, sw as i32, sh as i32));
+            }
 
             let mut jpeg = Vec::with_capacity(64 * 1024);
             let mut enc = JpegEncoder::new_with_quality(&mut jpeg, 72);
@@ -360,15 +458,33 @@ mod win32 {
         }
     }
 
+    fn resolve_coords_from_args(args: &Value, raw_x: i32, raw_y: i32) -> (i32, i32) {
+        let coord_space = args
+            .get("coord_space")
+            .and_then(Value::as_str)
+            .unwrap_or("screen");
+        let explicit_img = match (
+            args.get("image_width").and_then(Value::as_i64),
+            args.get("image_height").and_then(Value::as_i64),
+        ) {
+            (Some(iw), Some(ih)) if iw > 0 && ih > 0 => Some((iw as i32, ih as i32)),
+            _ => None,
+        };
+        let last = LAST_CAPTURE.lock().ok().and_then(|g| *g);
+        let native = unsafe { (GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN)) };
+        resolve_screen_coords(raw_x, raw_y, coord_space, explicit_img, last, native)
+    }
+
     fn mouse_click(args: &Value) -> Result<Value> {
-        let x = args
+        let raw_x = args
             .get("x")
             .and_then(|v| v.as_i64())
             .ok_or_else(|| anyhow!("Missing 'x' coordinate"))? as i32;
-        let y = args
+        let raw_y = args
             .get("y")
             .and_then(|v| v.as_i64())
             .ok_or_else(|| anyhow!("Missing 'y' coordinate"))? as i32;
+        let (x, y) = resolve_coords_from_args(args, raw_x, raw_y);
         let button = args
             .get("button")
             .and_then(|v| v.as_str())
@@ -376,7 +492,7 @@ mod win32 {
 
         unsafe {
             SetCursorPos(x, y);
-            thread::sleep(Duration::from_millis(20));
+            thread::sleep(Duration::from_millis(25));
             match button {
                 "right" => {
                     mouse_event(MOUSEEVENTF_RIGHTDOWN, 0, 0, 0, 0);
@@ -406,11 +522,12 @@ mod win32 {
         let wheel_units = (delta.clamp(-50, 50) * 120) as i32;
 
         unsafe {
-            if let (Some(x), Some(y)) = (
+            if let (Some(raw_x), Some(raw_y)) = (
                 args.get("x").and_then(|v| v.as_i64()),
                 args.get("y").and_then(|v| v.as_i64()),
             ) {
-                SetCursorPos(x as i32, y as i32);
+                let (x, y) = resolve_coords_from_args(args, raw_x as i32, raw_y as i32);
+                SetCursorPos(x, y);
             }
             mouse_event(MOUSEEVENTF_WHEEL, 0, 0, wheel_units, 0);
         }
@@ -440,11 +557,58 @@ mod win32 {
         send_vk(vk, true);
     }
 
-    fn tap_combo(mod_vk: u16, key_vk: u16) {
-        send_vk(mod_vk, false);
-        send_vk(key_vk, false);
-        send_vk(key_vk, true);
-        send_vk(mod_vk, true);
+    fn parse_vk_combo(combo: &str) -> Result<Vec<u16>> {
+        let mut keys = Vec::new();
+        for part in combo.split('+') {
+            let token = part.trim().to_ascii_lowercase();
+            let vk = match token.as_str() {
+                "ctrl" | "control" => VK_CONTROL,
+                "alt" | "option" => VK_MENU,
+                "shift" => VK_SHIFT,
+                "win" | "cmd" | "super" | "meta" => VK_LWIN,
+                "enter" | "return" => VK_RETURN,
+                "tab" => VK_TAB,
+                "esc" | "escape" => VK_ESCAPE,
+                "backspace" => VK_BACK,
+                "delete" | "del" => VK_DELETE,
+                "space" => VK_SPACE,
+                "up" => VK_UP,
+                "down" => VK_DOWN,
+                "left" => VK_LEFT,
+                "right" => VK_RIGHT,
+                "home" => VK_HOME,
+                "end" => VK_END,
+                "pageup" | "pgup" => VK_PRIOR,
+                "pagedown" | "pgdn" => VK_NEXT,
+                "insert" | "ins" => VK_INSERT,
+                "f1" => VK_F1,
+                "f2" => VK_F2,
+                "f3" => VK_F3,
+                "f4" => VK_F4,
+                "f5" => VK_F5,
+                "f6" => VK_F6,
+                "f7" => VK_F7,
+                "f8" => VK_F8,
+                "f9" => VK_F9,
+                "f10" => VK_F10,
+                "f11" => VK_F11,
+                "f12" => VK_F12,
+                s if s.len() == 1 => {
+                    let b = s.as_bytes()[0];
+                    if b.is_ascii_alphabetic() {
+                        b.to_ascii_uppercase() as u16
+                    } else if b.is_ascii_digit() {
+                        b as u16
+                    } else {
+                        return Err(anyhow!("Unsupported key token: '{}'", token));
+                    }
+                }
+                other => return Err(anyhow!("Unsupported key shortcut: '{}'", other)),
+            };
+            keys.push(vk);
+        }
+        anyhow::ensure!(!keys.is_empty(), "Key shortcut cannot be empty");
+        Ok(keys)
     }
 
     fn type_unicode(text: &str) {
@@ -496,30 +660,21 @@ mod win32 {
 
         if !text.is_empty() {
             type_unicode(text);
+            if !key.is_empty() {
+                thread::sleep(Duration::from_millis(40));
+            }
         }
 
         if !key.is_empty() {
-            match key.trim().to_lowercase().as_str() {
-                "enter" | "return" => tap_vk(VK_RETURN),
-                "tab" => tap_vk(VK_TAB),
-                "esc" | "escape" => tap_vk(VK_ESCAPE),
-                "backspace" => tap_vk(VK_BACK),
-                "delete" | "del" => tap_vk(VK_DELETE),
-                "up" => tap_vk(VK_UP),
-                "down" => tap_vk(VK_DOWN),
-                "left" => tap_vk(VK_LEFT),
-                "right" => tap_vk(VK_RIGHT),
-                "ctrl+c" => tap_combo(VK_CONTROL, b'C' as u16),
-                "ctrl+v" => tap_combo(VK_CONTROL, b'V' as u16),
-                "ctrl+a" => tap_combo(VK_CONTROL, b'A' as u16),
-                "ctrl+s" => tap_combo(VK_CONTROL, b'S' as u16),
-                "ctrl+z" => tap_combo(VK_CONTROL, b'Z' as u16),
-                "ctrl+w" => tap_combo(VK_CONTROL, b'W' as u16),
-                "ctrl+l" => tap_combo(VK_CONTROL, b'L' as u16),
-                "alt+tab" => tap_combo(VK_MENU, VK_TAB),
-                "alt+f4" => tap_combo(VK_MENU, VK_F4),
-                "win" => tap_vk(VK_LWIN),
-                other => return Err(anyhow!("Unsupported key shortcut: '{}'", other)),
+            let vks = parse_vk_combo(key)?;
+            for vk in &vks[..vks.len().saturating_sub(1)] {
+                send_vk(*vk, false);
+            }
+            if let Some(last) = vks.last() {
+                tap_vk(*last);
+            }
+            for vk in vks[..vks.len().saturating_sub(1)].iter().rev() {
+                send_vk(*vk, true);
             }
         }
 
@@ -634,5 +789,33 @@ mod win32 {
             }
         };
         Ok(json!({ "ok": true, "action": "clip_read", "text": text }))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::resolve_screen_coords;
+
+    #[test]
+    fn scales_image_coordinates_to_native_screen() {
+        let (x, y) = resolve_screen_coords(
+            640,
+            360,
+            "image",
+            None,
+            Some((1920, 1080, 1280, 720)),
+            (1920, 1080),
+        );
+        assert_eq!((x, y), (960, 540));
+
+        let (sx, sy) = resolve_screen_coords(
+            640,
+            360,
+            "screen",
+            None,
+            Some((1920, 1080, 1280, 720)),
+            (1920, 1080),
+        );
+        assert_eq!((sx, sy), (640, 360));
     }
 }

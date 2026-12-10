@@ -110,6 +110,37 @@ services:
     networks:
       - pluxa-net
 
+  # 6. Official Microsoft Playwright MCP (Headless Chromium on internal pluxa-net only)
+  browser:
+    image: mcr.microsoft.com/playwright/mcp:latest
+    container_name: pluxa-browser
+    restart: unless-stopped
+    init: true
+    shm_size: 512mb
+    mem_limit: 1g
+    command:
+      - "--headless"
+      - "--browser"
+      - "chromium"
+      - "--no-sandbox"
+      - "--host"
+      - "0.0.0.0"
+      - "--port"
+      - "8931"
+      - "--allowed-hosts"
+      - "*"
+      - "--user-data-dir"
+      - "/data/profile"
+      - "--output-dir"
+      - "/data/downloads"
+    expose:
+      - "8931"
+    volumes:
+      - browser-profile:/data/profile
+      - ./sandbox/downloads:/data/downloads
+    networks:
+      - pluxa-net
+
 networks:
   pluxa-net:
     name: pluxa-net
@@ -119,3 +150,4 @@ volumes:
   caddy-config:
   pluxa-db-data:
   router-data:
+  browser-profile:

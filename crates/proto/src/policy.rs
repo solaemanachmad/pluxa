@@ -25,9 +25,9 @@ impl AccessMode {
     pub fn allows_tool(&self, tool: &str) -> bool {
         match tool {
             "run" | "shell_exec" | "pty_session" => self.allows_shell(),
-            "write" | "fs_write" | "rename" | "mkdir" | "delete" => self.allows_write(),
+            "write" | "fs_write" | "rename" | "mkdir" | "delete" | "download" => self.allows_write(),
             "screen" | "click" | "type" | "scroll" | "open" | "clip" | "desktop_windows"
-            | "desktop_focus" => *self == Self::Full,
+            | "desktop_focus" | "wait" => *self == Self::Full,
             _ => true,
         }
     }

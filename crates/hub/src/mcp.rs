@@ -704,14 +704,38 @@ async fn dispatch_tool(
                         .registry
                         .list_devices_for(&principal.user_id, principal.is_admin())
                         .await;
-                    if list.len() == 1 {
+                    let capable: Vec<_> = list
+                        .iter()
+                        .filter(|d| {
+                            d.allows_tool(tool_name)
+                                && d.tools.iter().any(|t| {
+                                    t.name == tool_name
+                                        || matches!(
+                                            (tool_name, t.name.as_str()),
+                                            ("files", "fs_list")
+                                                | ("read", "fs_read")
+                                                | ("write", "fs_write")
+                                                | ("run", "shell_exec")
+                                                | ("info", "sys_info")
+                                        )
+                                })
+                        })
+                        .collect();
+                    if capable.len() == 1 {
+                        capable[0].device_id.clone()
+                    } else if list.len() == 1 {
                         list[0].device_id.clone()
                     } else {
                         return ToolResult::error(
-                            "Multiple or zero machines connected. Specify the 'device' parameter (call 'list_devices' first).",
+                            "Multiple or zero machines support this tool. Specify the 'device' parameter (call 'devices' first).",
                         );
                     }
                 }
+            };
+
+            let timeout_secs = match tool_name {
+                "run" | "shell_exec" | "download" => 310,
+                _ => 60,
             };
 
             let result = state
@@ -722,7 +746,7 @@ async fn dispatch_tool(
                     &device_id,
                     tool_name,
                     args,
-                    60,
+                    timeout_secs,
                 )
                 .await;
 

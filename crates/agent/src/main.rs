@@ -24,10 +24,22 @@ fn is_running_in_container() -> bool {
         || std::env::var("KUBERNETES_SERVICE_HOST").is_ok()
 }
 
+#[cfg(windows)]
+fn enable_windows_dpi_awareness() {
+    #[link(name = "user32")]
+    extern "system" {
+        fn SetProcessDPIAware() -> i32;
+    }
+    unsafe {
+        let _ = SetProcessDPIAware();
+    }
+}
+
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
     #[cfg(windows)]
     {
+        enable_windows_dpi_awareness();
         let arguments: Vec<_> = std::env::args_os().collect();
         if arguments
             .get(1)
