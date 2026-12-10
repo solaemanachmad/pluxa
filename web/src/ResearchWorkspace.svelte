@@ -360,7 +360,7 @@
         ? { doi: q }
         : { query: q, source: discoverSource, limit: 10 };
       const data = await apiJson('papers/search', { method: 'POST', body: JSON.stringify(body) });
-      discoverResults = data.results || [];
+      discoverResults = data.results || data.papers || [];
       if (discoverResults.length === 0) notify('No matching papers found.');
     } catch (err) {
       notify(err.message, 'error');
@@ -409,7 +409,7 @@
         method: 'POST',
         body: JSON.stringify({ query: q, project: selectedProject, top_k: 10 }),
       });
-      kbResults = data.matches || data.results || [];
+      kbResults = data.hits || data.matches || data.results || [];
       if (kbResults.length === 0) notify('No matching excerpts in the knowledge base.');
     } catch (err) {
       notify(err.message, 'error');
@@ -1002,7 +1002,7 @@
           <select class="select research-source-select" aria-label="Search source" bind:value={discoverSource}>
             <option value="all">All sources</option>
             <option value="openalex">OpenAlex</option>
-            <option value="semantic">Semantic Scholar</option>
+            <option value="semantic_scholar">Semantic Scholar</option>
             <option value="arxiv">arXiv</option>
             <option value="doi">DOI lookup</option>
           </select>
@@ -1087,17 +1087,17 @@
           </div>
         {:else}
           <div class="machine-table research-list boxed">
-            {#each kbResults as hit, idx (`${hit.paper_id}-${hit.chunk_index}-${idx}`)}
+            {#each kbResults as hit, idx (`${hit.paper_id}-${idx}`)}
               <div class="research-kb-item">
                 <div class="research-row-top">
-                  <span class="m-name">{hit.paper_title || `Paper #${hit.paper_id}`}</span>
+                  <span class="m-name">{hit.title || hit.paper_title || `Paper #${hit.paper_id}`}</span>
                   {#if hit.year}<span class="badge mono">{hit.year}</span>{/if}
-                  <span class="badge">{hit.project_slug}</span>
+                  <span class="badge">{hit.project || hit.project_slug}</span>
                   {#if typeof hit.score === 'number'}
                     <span class="badge emerald mono">{(hit.score * 100).toFixed(0)}%</span>
                   {/if}
                 </div>
-                <p class="research-kb-text">{hit.content}</p>
+                <p class="research-kb-text">{hit.excerpt || hit.content}</p>
               </div>
             {/each}
           </div>
@@ -1344,26 +1344,20 @@
       </form>
 
       {#if writeCheckResult}
+        {@const checkIssues = writeCheckResult.issues || writeCheckResult.errors || []}
         <div class="research-output-box">
           <div class="research-output-head">
             <span class="badge {writeCheckResult.valid ? 'emerald' : 'danger'}">
-              {writeCheckResult.valid ? 'Valid LaTeX' : 'Issues found'}
+              {writeCheckResult.valid ? 'Valid LaTeX' : `${checkIssues.length} issue${checkIssues.length === 1 ? '' : 's'} found`}
             </span>
           </div>
           <div class="research-check-body">
-            {#if writeCheckResult.errors?.length}
-              <p class="research-check-heading">Errors</p>
+            {#if checkIssues.length}
+              <p class="research-check-heading">Issues</p>
               <ul>
-                {#each writeCheckResult.errors as e}<li>{e}</li>{/each}
+                {#each checkIssues as issue}<li>{issue}</li>{/each}
               </ul>
-            {/if}
-            {#if writeCheckResult.warnings?.length}
-              <p class="research-check-heading">Warnings</p>
-              <ul>
-                {#each writeCheckResult.warnings as w}<li>{w}</li>{/each}
-              </ul>
-            {/if}
-            {#if !writeCheckResult.errors?.length && !writeCheckResult.warnings?.length}
+            {:else}
               <p class="research-excerpt">No syntax or structure issues detected.</p>
             {/if}
           </div>
