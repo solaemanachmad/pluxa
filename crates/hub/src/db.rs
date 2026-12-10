@@ -1339,4 +1339,9 @@ impl Db {
         .await?;
         Ok(())
     }
+
+    pub async fn ping(&self) -> Result<()> {
+        query("SELECT 1").execute(&self.pool).await?;
+        Ok(())
+    }
 }
