@@ -1,3 +1,4 @@
+mod ai_gateway;
 mod artifacts;
 mod auth;
 mod config;
@@ -209,6 +210,24 @@ async fn main() -> anyhow::Result<()> {
             "/api/github/connections/:id/notebooks",
             get(github_conn::notebooks),
         )
+        .route(
+            "/api/ai/connections",
+            get(ai_gateway::list).post(ai_gateway::create),
+        )
+        .route(
+            "/api/ai/connections/:id",
+            patch(ai_gateway::update).delete(ai_gateway::disconnect),
+        )
+        .route(
+            "/api/ai/connections/:id/test",
+            post(ai_gateway::test_connection),
+        )
+        .route("/api/ai/v1/models", get(ai_gateway::v1_models))
+        .route(
+            "/api/ai/v1/chat/completions",
+            post(ai_gateway::v1_chat_completions),
+        )
+        .route("/api/ai/v1/embeddings", post(ai_gateway::v1_embeddings))
         .route("/api/jobs", get(jobs::list).post(jobs::submit))
         .route("/api/jobs/:id/cancel", post(jobs::cancel))
         .route("/api/runs", get(runs::list).post(runs::submit))

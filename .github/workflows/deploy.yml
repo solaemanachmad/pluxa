@@ -187,6 +187,18 @@ jobs:
             chmod 600 ~/pluxa/.env
           fi
 
+          PLUXA_CORE_TOKEN=$(grep -E '^PLUXA_TOKEN=' ~/pluxa/.env | head -n1 | cut -d= -f2- | tr -d '\r')
+          if [ -n "$PLUXA_CORE_TOKEN" ]; then
+            grep -vE '^(PLUXA_AI_URL|PLUXA_AI_TOKEN)=' ~/pluxa-research/.env > ~/pluxa-research/.env.tmp || true
+            {
+              cat ~/pluxa-research/.env.tmp
+              echo "PLUXA_AI_URL=http://pluxa-hub:8080/api/ai/v1"
+              echo "PLUXA_AI_TOKEN=${PLUXA_CORE_TOKEN}"
+            } > ~/pluxa-research/.env
+            rm -f ~/pluxa-research/.env.tmp
+            chmod 600 ~/pluxa-research/.env
+          fi
+
           cd ~/pluxa
           echo "==> Building & starting Pluxa Core..."
           $DOCKER compose -f compose.yml up -d --build

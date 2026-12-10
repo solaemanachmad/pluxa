@@ -412,6 +412,25 @@ impl Db {
                 UNIQUE (user_id, slug)
             )"#,
             r#"CREATE INDEX IF NOT EXISTS idx_agent_skills_user ON agent_skills (user_id, slug ASC)"#,
+            r#"CREATE TABLE IF NOT EXISTS ai_connections (
+                id TEXT PRIMARY KEY,
+                user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                label TEXT NOT NULL,
+                provider TEXT NOT NULL,
+                base_url TEXT NOT NULL,
+                sealed_key BYTEA NOT NULL,
+                default_model TEXT NOT NULL DEFAULT '',
+                embed_model TEXT NOT NULL DEFAULT '',
+                role TEXT NOT NULL DEFAULT 'both',
+                priority INTEGER NOT NULL DEFAULT 100,
+                enabled BOOLEAN NOT NULL DEFAULT TRUE,
+                last_status TEXT NOT NULL DEFAULT '',
+                checked_at TIMESTAMPTZ,
+                created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+                updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+                UNIQUE (user_id, label)
+            )"#,
+            r#"CREATE INDEX IF NOT EXISTS idx_ai_connections_user ON ai_connections (user_id, priority ASC, created_at ASC)"#,
         ];
 
         let mut transaction = self.pool.begin().await?;
