@@ -160,6 +160,7 @@ pub async fn proxy(
     let timeout_secs = if clean_path.contains("ingest")
         || clean_path.contains("upload")
         || clean_path.contains("search")
+        || clean_path.contains("compile")
     {
         90
     } else {
@@ -221,6 +222,107 @@ pub async fn proxy(
         .header(header::CACHE_CONTROL, "no-store")
         .body(axum::body::Body::from(payload))
         .unwrap_or_else(|_| json_error(StatusCode::INTERNAL_SERVER_ERROR, "Response build error"))
+}
+
+#[derive(Debug, serde::Deserialize)]
+pub struct RemindReq {
+    pub title: String,
+    #[serde(default)]
+    pub venue: String,
+    #[serde(default)]
+    pub round: String,
+    #[serde(default)]
+    pub deadline: String,
+    #[serde(default)]
+    pub open_reviews: usize,
+    #[serde(default)]
+    pub total_reviews: usize,
+}
+
+fn escape_html(raw: &str) -> String {
+    raw.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+}
+
+/// Sends a manuscript revision reminder email to the signed-in user (`POST /api/research/remind`).
+pub async fn remind(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(req): Json<RemindReq>,
+) -> impl IntoResponse {
+    let Some(principal) =
+        auth::resolve_principal(&headers, &state.db, &state.config.master_token).await
+    else {
+        return json_error(StatusCode::UNAUTHORIZED, "Unauthorized");
+    };
+
+    if state.config.resend_api_key.trim().is_empty() {
+        return json_error(
+            StatusCode::BAD_REQUEST,
+            "Email delivery is not configured on this server (RESEND_API_KEY is empty).",
+        );
+    }
+
+    let to_email = principal.email.trim();
+    if !to_email.contains('@') {
+        return json_error(
+            StatusCode::BAD_REQUEST,
+            "No valid email address found on your Pluxa account.",
+        );
+    }
+
+    let title = escape_html(req.title.trim());
+    let venue = if req.venue.trim().is_empty() {
+        "Not set".to_string()
+    } else {
+        escape_html(req.venue.trim())
+    };
+    let round = if req.round.trim().is_empty() {
+        "R1".to_string()
+    } else {
+        escape_html(req.round.trim())
+    };
+    let deadline = if req.deadline.trim().is_empty() {
+        "No deadline set".to_string()
+    } else {
+        escape_html(req.deadline.trim())
+    };
+
+    let subject = format!("[Pluxa Research] Revision reminder: {}", req.title.trim());
+    let body_html = format!(
+        r#"<p style="margin:0 0 12px">Manuscript: <strong>{title}</strong></p>
+<p style="margin:0 0 6px">Venue: {venue}</p>
+<p style="margin:0 0 6px">Round: <code>{round}</code></p>
+<p style="margin:0 0 6px">Deadline: <strong>{deadline}</strong></p>
+<p style="margin:0 0 16px">Reviewer comments remaining: <strong>{}</strong> of {}</p>
+<a href="{}/console?tab=research" style="display:inline-block;padding:10px 16px;background:#f4f4f5;color:#09090b;text-decoration:none;border-radius:8px;font-weight:600;font-size:13px">Open Research Studio</a>"#,
+        req.open_reviews,
+        req.total_reviews,
+        state.config.public_url.trim_end_matches('/'),
+    );
+
+    match crate::mail::send_notice(
+        &state.config.resend_api_key,
+        &state.config.mail_from,
+        to_email,
+        &subject,
+        "Manuscript Revision Reminder",
+        &body_html,
+    )
+    .await
+    {
+        Ok(_) => (
+            StatusCode::OK,
+            Json(json!({ "ok": true, "sent_to": to_email })),
+        )
+            .into_response(),
+        Err(err) => json_error(
+            StatusCode::BAD_GATEWAY,
+            format!("Failed sending reminder email: {err}"),
+        ),
+    }
 }
 
 #[cfg(test)]

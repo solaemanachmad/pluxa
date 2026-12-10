@@ -20,6 +20,7 @@
   } from '@codemirror/commands';
   import {
     HighlightStyle,
+    StreamLanguage,
     bracketMatching,
     foldGutter,
     foldKeymap,
@@ -33,9 +34,40 @@
   import { json } from '@codemirror/lang-json';
   import { tags as t } from '@lezer/highlight';
 
+  const latexLanguage = StreamLanguage.define({
+    startState: () => ({ inMath: false }),
+    token(stream, state) {
+      if (stream.match(/^%.*/)) return 'comment';
+      if (stream.match(/^\$\$/)) {
+        state.inMath = !state.inMath;
+        return 'keyword';
+      }
+      if (stream.peek() === '$') {
+        stream.next();
+        state.inMath = !state.inMath;
+        return 'keyword';
+      }
+      if (stream.match(/^\\(?:begin|end|section|subsection|subsubsection|documentclass|usepackage|title|author|cite|ref|label|bibliography|bibliographystyle|caption|includegraphics)\b/)) {
+        return 'keyword';
+      }
+      if (stream.match(/^\\[a-zA-Z@]+\*?/) || stream.match(/^\\[^a-zA-Z\s]/)) {
+        return 'function';
+      }
+      if (stream.match(/^[{}[\]]/)) return 'bracket';
+      if (state.inMath) {
+        if (stream.match(/^[0-9]+(?:\.[0-9]+)?/)) return 'number';
+        stream.next();
+        return 'string';
+      }
+      if (stream.match(/^[&^_~]/)) return 'operator';
+      stream.next();
+      return null;
+    },
+  });
+
   let {
     value = '',
-    language = 'python', // 'python' | 'markdown' | 'json'
+    language = 'python', // 'python' | 'markdown' | 'json' | 'latex'
     placeholder = '',
     lineNumbers = true,
     minHeight = '76px',
@@ -167,6 +199,7 @@
   function languageExtension(lang) {
     if (lang === 'markdown') return markdown();
     if (lang === 'json') return json();
+    if (lang === 'latex') return latexLanguage;
     return python();
   }
 
