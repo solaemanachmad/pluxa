@@ -215,13 +215,30 @@
 {/if}
 
 <Dialog open={adding} title={editingId ? 'Edit Kaggle account' : 'Add Kaggle account'} maxWidth="460px" closeOnBackdrop={false} onClose={() => { if (!busy) { adding = false; credential = ''; } }}>
-  <form class="connection-form modal-form" onsubmit={save}>
-    <label>{editingId ? 'Connection name' : 'Connection name (optional)'} <input class="input" bind:value={label} placeholder={editingId ? 'Main / Research' : 'Auto from Kaggle username'} maxlength="64" required={Boolean(editingId)} /></label>
-    <label>Default notebook (optional) <input class="input" bind:value={notebook} placeholder="Kaggle notebook URL or owner/slug" maxlength="512" /></label>
-    <label>{editingId ? 'API token (optional)' : 'API token'} <input class="input" type="password" bind:value={credential}
-                            placeholder={editingId ? 'Leave blank to keep saved token' : 'KGAT_...'}
-                            maxlength="512" autocomplete="off" aria-describedby="kaggle-token-help" required={!editingId} /></label>
-    <p id="kaggle-token-help" class="conn-help">{editingId ? 'Leave blank to keep the saved token. New tokens are verified automatically.' : 'Paste a Kaggle API token (KGAT_...) — verified automatically on save.'}</p>
+  <form class="modal-form" onsubmit={save}>
+    <div class="field">
+      <label class="field-label" for="kg-label">Connection name</label>
+      <input id="kg-label" class="input" bind:value={label} placeholder={editingId ? 'Main / Research' : 'Auto from Kaggle username'} maxlength="64" required={Boolean(editingId)} />
+    </div>
+    <div class="field">
+      <label class="field-label" for="kg-nb">Default notebook</label>
+      <input id="kg-nb" class="input" bind:value={notebook} placeholder="Optional Kaggle notebook URL or owner/slug" maxlength="512" />
+    </div>
+    <div class="field">
+      <label class="field-label" for="kg-tok">API token</label>
+      <input
+        id="kg-tok"
+        class="input mono"
+        type="password"
+        bind:value={credential}
+        placeholder={editingId ? 'Leave blank to keep saved token' : 'KGAT_...'}
+        maxlength="512"
+        autocomplete="off"
+        aria-describedby="kaggle-token-help"
+        required={!editingId}
+      />
+    </div>
+    <p id="kaggle-token-help" class="conn-help">{editingId ? 'Leave blank to keep the saved token. New tokens are verified automatically.' : 'Paste a Kaggle API token — verified automatically on save.'}</p>
     <a class="conn-link" href="https://www.kaggle.com/settings/api" target="_blank" rel="noreferrer">Open Kaggle API settings</a>
     <div class="dialog-actions">
       <button type="button" class="btn btn-sm" disabled={busy} onclick={() => { adding = false; credential = ''; }}>Cancel</button>
@@ -273,6 +290,4 @@
   .conn-meta a { color: var(--text-secondary); }
   .conn-muted, .conn-help { margin: 0; color: var(--text-secondary); font-size: 13px; }
   .conn-link { color: var(--text-secondary); font-size: 12.5px; }
-  .connection-form { display: grid; justify-items: start; gap: 12px; }
-  .connection-form label { display: grid; width: 100%; gap: 5px; font-size: 13px; }
 </style>

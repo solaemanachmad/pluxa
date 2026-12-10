@@ -3581,10 +3581,10 @@
 </div>
 
 <!-- CONNECT AI MODAL (OAuth URL + mcp.json) -->
-<Dialog open={showConnectModal} title="Connect AI Client" onClose={() => (showConnectModal = false)}>
-  <div class="card-body">
+<Dialog open={showConnectModal} title="Connect AI Client" maxWidth="520px" onClose={() => (showConnectModal = false)}>
+  <div class="modal-form">
     <div class="field">
-      <span class="field-label">Remote MCP URL (OAuth 2.0)</span>
+      <span class="field-label">Remote MCP URL</span>
       <div class="code-line">
         <span>{mcpEndpoint}</span>
         <button type="button" class="icon-btn" onclick={() => copyText(mcpEndpoint, 'm-url')} aria-label="Copy URL" title="Copy URL">
@@ -3596,7 +3596,7 @@
         </button>
       </div>
     </div>
-    <div class="field" style="margin-bottom:0">
+    <div class="field">
       <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:8px;flex-wrap:wrap">
         <SegmentedTabs
           ariaLabel="MCP config format"
@@ -3621,11 +3621,14 @@
           </button>
         </div>
       </div>
-      <pre class="terminal-box" style="min-height:140px">{mcpConfigSnippet}</pre>
+      <pre class="terminal-box" style="min-height:140px;margin:0">{mcpConfigSnippet}</pre>
+    </div>
+    <div class="dialog-actions" style="justify-content:space-between">
       <button type="button" class="btn btn-sm" onclick={() => {
         showConnectModal = false;
         openQrModal('Mobile Console', `${baseUrl}/console`);
       }}>Open on phone</button>
+      <button type="button" class="btn btn-sm btn-primary" onclick={() => (showConnectModal = false)}>Done</button>
     </div>
   </div>
 </Dialog>

@@ -979,7 +979,7 @@
 <!-- Paper Citation Picker -->
 <Dialog open={showCitePicker} title="Insert citation" maxWidth="560px" onClose={() => (showCitePicker = false)}>
   <div class="modal-form">
-    <div class="field" style="margin-bottom:4px">
+    <div class="field">
       <input
         class="input"
         type="search"
@@ -996,7 +996,7 @@
         <span>{citePapers.length === 0 ? 'No papers saved in this project yet.' : 'No matching papers.'}</span>
       </div>
     {:else}
-      <div class="list" style="max-height:360px;overflow-y:auto;border:1px solid var(--border);border-radius:var(--radius-sm)">
+      <div class="list" style="max-height:360px;overflow-y:auto;border:1px solid var(--border);border-radius:10px">
         {#each filteredCitePapers as paper (paper.id)}
           {@const key = paper.cite_key || `paper${paper.id}`}
           <div class="list-row" style="gap:10px">
@@ -1020,5 +1020,8 @@
         {/each}
       </div>
     {/if}
+    <div class="modal-actions">
+      <button type="button" class="btn btn-sm" onclick={() => (showCitePicker = false)}>Close</button>
+    </div>
   </div>
 </Dialog>
