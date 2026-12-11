@@ -1,14 +1,14 @@
 use crate::guard::Guard;
+use crate::modules::browser::stream_response_to_path_atomic;
 use crate::modules::Module;
 use anyhow::{anyhow, ensure, Result};
 use async_trait::async_trait;
 use proto::ToolSpec;
 use serde_json::{json, Value};
-use sha2::{Digest, Sha256};
 use std::path::PathBuf;
 use std::process::Stdio;
 use std::time::Duration;
-use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
+use tokio::io::{AsyncRead, AsyncReadExt};
 use tokio::process::Command;
 
 pub struct ShellModule;
@@ -40,13 +40,14 @@ impl Module for ShellModule {
             },
             ToolSpec {
                 name: "download".to_string(),
-                description: "Download a file directly over HTTP/HTTPS to the target machine using native Rust TLS (reliable on Windows, supports redirects and large files up to 250 MB).".to_string(),
+                description: "Download a file directly over HTTP/HTTPS to the target machine using native Rust TLS (reliable on Windows, atomic publish, supports redirects and large files up to 250 MB).".to_string(),
                 input_schema: json!({
                     "type": "object",
                     "properties": {
                         "device": { "type": "string", "description": "Target machine name or ID" },
                         "url": { "type": "string", "description": "HTTP or HTTPS URL to download" },
                         "path": { "type": "string", "description": "Optional destination path (relative to workspace, or absolute in full mode). Defaults to filename in workspace." },
+                        "overwrite": { "type": "boolean", "description": "Allow replacing an existing file at destination path (default: false)" },
                         "headers": { "type": "object", "description": "Optional HTTP headers (e.g. Authorization, Cookie)" },
                         "timeout": { "type": "integer", "minimum": 5, "maximum": 300, "description": "Optional timeout in seconds (default 120, max 300)" }
                     },
@@ -213,7 +214,11 @@ async fn download_file(args: &Value, guard: &Guard) -> Result<Value> {
         }
     }
 
-    let mut resp = req.send().await?;
+    let overwrite = args
+        .get("overwrite")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let resp = req.send().await?;
     let status = resp.status();
     ensure!(
         status.is_success(),
@@ -229,26 +234,9 @@ async fn download_file(args: &Value, guard: &Guard) -> Result<Value> {
         .unwrap_or("")
         .to_string();
 
-    let mut file = tokio::fs::File::create(&dest).await?;
-    let mut total: u64 = 0;
-    let mut hasher = Sha256::new();
+    let (total, sha256) =
+        stream_response_to_path_atomic(resp, &dest, MAX_DOWNLOAD_BYTES, overwrite).await?;
 
-    while let Some(bytes) = resp.chunk().await? {
-        total += bytes.len() as u64;
-        if total > MAX_DOWNLOAD_BYTES {
-            drop(file);
-            let _ = tokio::fs::remove_file(&dest).await;
-            return Err(anyhow!(
-                "Download exceeded {} MB limit",
-                MAX_DOWNLOAD_BYTES / (1024 * 1024)
-            ));
-        }
-        hasher.update(&bytes);
-        file.write_all(&bytes).await?;
-    }
-    file.flush().await?;
-
-    let sha256 = format!("{:x}", hasher.finalize());
     Ok(json!({
         "ok": true,
         "url": raw_url,

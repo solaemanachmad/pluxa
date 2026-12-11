@@ -112,31 +112,37 @@ services:
 
   # 6. Official Microsoft Playwright MCP (Headless Chromium on internal pluxa-net only)
   browser:
-    image: mcr.microsoft.com/playwright/mcp:latest
+    image: mcr.microsoft.com/playwright/mcp@sha256:34a09f5634672531a7955a6a9ae5a4934aa014ec7afc91606c91a8c060d30c14
     container_name: pluxa-browser
     restart: unless-stopped
     init: true
     shm_size: 512mb
     mem_limit: 1g
+    pids_limit: 256
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
     command:
       - "--headless"
       - "--browser"
       - "chromium"
+      # --no-sandbox is required when cap_drop: ALL runs on hosts blocking unprivileged userns;
+      # keep this container strictly isolated on internal pluxa-net with --isolated ephemeral contexts.
       - "--no-sandbox"
+      - "--isolated"
+      - "--block-service-workers"
       - "--host"
       - "0.0.0.0"
       - "--port"
       - "8931"
       - "--allowed-hosts"
-      - "*"
-      - "--user-data-dir"
-      - "/data/profile"
+      - "pluxa-browser:8931,browser:8931,localhost:8931,127.0.0.1:8931"
       - "--output-dir"
       - "/data/downloads"
     expose:
       - "8931"
     volumes:
-      - browser-profile:/data/profile
       - ./sandbox/downloads:/data/downloads
     networks:
       - pluxa-net
@@ -150,4 +156,3 @@ volumes:
   caddy-config:
   pluxa-db-data:
   router-data:
-  browser-profile:

@@ -76,6 +76,11 @@ impl ModuleHost {
         Self { modules }
     }
 
+    #[cfg(test)]
+    pub fn from_modules(modules: Vec<Arc<dyn Module>>) -> Self {
+        Self { modules }
+    }
+
     pub fn module_names(&self) -> Vec<String> {
         self.modules.iter().map(|m| m.name().to_string()).collect()
     }
