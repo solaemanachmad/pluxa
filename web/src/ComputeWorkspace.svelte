@@ -12,6 +12,7 @@
     RefreshCw,
     Settings,
     Trash2,
+    X,
   } from '@lucide/svelte';
   import DatasetWorkspace from './DatasetWorkspace.svelte';
   import PageCard from './ui/PageCard.svelte';
@@ -56,6 +57,30 @@
   let nextKey = 2;
   let submitBusy = $state(false);
   let notebooksByConn = $state({});
+
+  // Input datasets attached to the run ('keep' leaves the notebook's own datasets untouched)
+  let runDsMode = $state('keep'); // 'keep' | 'set'
+  let runDatasets = $state([]);
+  let runDsInput = $state('');
+
+  function addRunDataset() {
+    const ref = normalizeDatasetRef(runDsInput);
+    if (!ref) return;
+    if (!/^[a-z0-9_-]+\/[a-z0-9_-]+$/.test(ref)) {
+      notify('Use owner/dataset-slug or a kaggle.com/datasets link.', 'error');
+      return;
+    }
+    if (runDatasets.length >= 20) {
+      notify('You can attach up to 20 datasets.', 'error');
+      return;
+    }
+    if (!runDatasets.includes(ref)) runDatasets = [...runDatasets, ref];
+    runDsInput = '';
+  }
+
+  function removeRunDataset(ref) {
+    runDatasets = runDatasets.filter((d) => d !== ref);
+  }
 
   // Notebook Discovery
   let browseConnId = $state('');
@@ -482,6 +507,7 @@
         source_path: sourcePath.trim(),
         revision: resolvedRev,
         accelerator: t.accelerator,
+        ...(runDsMode === 'set' ? { dataset_sources: runDatasets } : {}),
       }));
       const batchKey = `kg-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
 
@@ -976,6 +1002,52 @@
             </div>
           </div>
 
+          <div class="compute-datasets">
+            <div class="compute-inline-field">
+              <select class="select" bind:value={runDsMode} aria-label="Input datasets mode">
+                <option value="keep">Datasets: keep notebook's</option>
+                <option value="set">Datasets: set for this run</option>
+              </select>
+              {#if runDsMode === 'set'}
+                <input
+                  class="input mono"
+                  type="text"
+                  list="run-dataset-options"
+                  bind:value={runDsInput}
+                  placeholder="owner/dataset-slug"
+                  aria-label="Add input dataset"
+                  onkeydown={(e) => {
+                    if (e.key === 'Enter') {
+                      e.preventDefault();
+                      addRunDataset();
+                    }
+                  }}
+                />
+                <datalist id="run-dataset-options">
+                  {#each datasets as ds (ds.reference)}
+                    <option value={ds.reference}></option>
+                  {/each}
+                </datalist>
+                <button type="button" class="btn btn-sm" onclick={addRunDataset}>Add</button>
+              {/if}
+            </div>
+            {#if runDsMode === 'set'}
+              <div class="compute-ds-list">
+                {#each runDatasets as ref (ref)}
+                  <span class="compute-ds-chip mono">
+                    {ref}
+                    <button type="button" aria-label={`Remove ${ref}`} onclick={() => removeRunDataset(ref)}>
+                      <X size={12} aria-hidden="true" />
+                    </button>
+                  </span>
+                {:else}
+                  <span class="compute-hint">No datasets: the run detaches all inputs.</span>
+                {/each}
+              </div>
+              <span class="compute-hint">Every dataset must be shared with, or owned by, each selected Kaggle account.</span>
+            {/if}
+          </div>
+
           <div class="compute-submit-bar">
             <span class="compute-hint">
               {targets.length > 1
@@ -1351,6 +1423,34 @@
     grid-template-columns: minmax(120px, 1fr) 118px minmax(160px, 1.4fr) 84px auto;
     gap: 8px;
     align-items: center;
+  }
+  .compute-datasets {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    margin-top: 12px;
+  }
+  .compute-ds-list {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+  .compute-ds-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 2px 8px;
+    border: 1px solid var(--border, rgba(127, 127, 127, 0.3));
+    border-radius: var(--radius-sm, 6px);
+    font-size: 12px;
+  }
+  .compute-ds-chip button {
+    display: inline-flex;
+    background: none;
+    border: 0;
+    padding: 0;
+    color: inherit;
+    cursor: pointer;
   }
   .compute-submit-bar {
     display: flex;

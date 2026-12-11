@@ -49,6 +49,7 @@ pub struct Run {
     pub wandb_url: Option<String>,
     pub wandb_status: Option<String>,
     pub output_files: Option<Value>,
+    pub dataset_sources: Option<Value>,
 }
 
 impl Run {
@@ -79,6 +80,7 @@ impl Run {
             wandb_url: row.try_get("wandb_url").ok().flatten(),
             wandb_status: row.try_get("wandb_status").ok().flatten(),
             output_files: row.try_get("output_files").ok().flatten(),
+            dataset_sources: row.try_get("dataset_sources").ok().flatten(),
         }
     }
 }
