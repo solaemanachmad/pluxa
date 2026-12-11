@@ -3241,6 +3241,152 @@ pub async fn mcp_submit_run(
     Ok(json!({ "run": run }))
 }
 
+#[derive(Deserialize)]
+pub struct McpRunBatchArgs {
+    pub idempotency_key: String,
+    pub items: Vec<SubmitBatchItem>,
+    #[serde(default)]
+    pub confirm: bool,
+    #[serde(default)]
+    pub approval_ids: Vec<String>,
+}
+
+fn validate_mcp_batch(batch: &McpRunBatchArgs) -> Result<()> {
+    ensure!(
+        !batch.items.is_empty() && batch.items.len() <= 8,
+        "Provide between 1 and 8 parallel run targets."
+    );
+    ensure!(
+        !batch.idempotency_key.trim().is_empty() && batch.idempotency_key.len() <= 96,
+        "Invalid batch idempotency_key."
+    );
+    Ok(())
+}
+
+async fn batch_approval_request(
+    state: &AppState,
+    user_id: &str,
+    item: &SubmitBatchItem,
+) -> Result<ApprovalRequest> {
+    let requested = item.revision.trim();
+    let revision = if !item.source_repo.trim().is_empty() && requested.len() < 40 {
+        crate::github_conn::resolve_ref_for_user(state, user_id, item.source_repo.trim(), requested)
+            .await
+            .map_err(|err| {
+                anyhow!(
+                    "Could not resolve revision '{requested}' for {}: {err}",
+                    item.source_repo
+                )
+            })?
+    } else {
+        requested.to_string()
+    };
+    Ok(ApprovalRequest {
+        connection_id: item.connection_id.clone(),
+        action: item.action.clone(),
+        target: item.target.clone(),
+        source_repo: item.source_repo.clone(),
+        source_path: item.source_path.clone(),
+        revision,
+        accelerator: item.accelerator.clone(),
+        dataset_sources: item.dataset_sources.clone(),
+    })
+}
+
+/// Two-phase MCP batch runner.
+///
+/// Phase 1 (`confirm=false`) validates every target, resolves each Git ref to
+/// an immutable SHA, issues single-use approvals, and returns the plan plus
+/// approval IDs. Phase 2 (`confirm=true`) consumes those approvals and queues
+/// all runs in parallel. This keeps the human confirmation while reducing a
+/// six-account launch to two tool calls.
+pub async fn mcp_run_batch(
+    state: &AppState,
+    principal: &AuthPrincipal,
+    args: &Value,
+) -> Result<Value> {
+    let batch: McpRunBatchArgs = serde_json::from_value(args.clone())
+        .map_err(|_| anyhow!("Provide idempotency_key and items (1-8 run targets)."))?;
+    validate_mcp_batch(&batch)?;
+
+    let mut requests = Vec::with_capacity(batch.items.len());
+    for item in &batch.items {
+        requests.push(batch_approval_request(state, &principal.user_id, item).await?);
+    }
+
+    if !batch.confirm {
+        let mut approval_ids = Vec::with_capacity(requests.len());
+        let mut plan = Vec::with_capacity(requests.len());
+        for req in &requests {
+            let approval = issue_approval_core(state, &principal.user_id, req)
+                .await
+                .map_err(|(_, msg)| anyhow!(msg))?;
+            plan.push(json!({
+                "connection_id": req.connection_id,
+                "target": req.target,
+                "action": req.action,
+                "source_repo": req.source_repo,
+                "source_path": req.source_path,
+                "revision": req.revision,
+                "accelerator": req.accelerator,
+                "dataset_sources": req.dataset_sources,
+                "approval_id": approval.id.clone(),
+            }));
+            approval_ids.push(approval.id);
+        }
+        return Ok(json!({
+            "requires_confirmation": true,
+            "approval_ids": approval_ids,
+            "expires_in_seconds": 300,
+            "plan": plan,
+            "instruction": "Review the plan, then call kaggle_run_batch again with confirm=true and the same approval_ids."
+        }));
+    }
+
+    ensure!(
+        batch.approval_ids.len() == requests.len(),
+        "Provide one approval_id per item."
+    );
+    let mut results = Vec::with_capacity(requests.len());
+    for (idx, (req, approval_id)) in requests.iter().zip(batch.approval_ids.iter()).enumerate() {
+        let run_req = SubmitKaggleRun {
+            connection_id: req.connection_id.clone(),
+            action: req.action.clone(),
+            target: req.target.clone(),
+            source_repo: req.source_repo.clone(),
+            source_path: req.source_path.clone(),
+            revision: req.revision.clone(),
+            accelerator: req.accelerator.clone(),
+            dataset_sources: req.dataset_sources.clone(),
+            idempotency_key: format!("{}:{}", batch.idempotency_key.trim(), idx),
+            approval_id: Some(approval_id.clone()),
+        };
+        match submit_run_core(state, &principal.user_id, &run_req, true).await {
+            Ok(run) => results.push(json!({
+                "index": idx,
+                "target": req.target,
+                "run": run,
+            })),
+            Err((code, msg)) => results.push(json!({
+                "index": idx,
+                "target": req.target,
+                "error": msg,
+                "http_status": code.as_u16(),
+            })),
+        }
+    }
+    let submitted = results
+        .iter()
+        .filter(|item| item.get("run").is_some())
+        .count();
+    Ok(json!({
+        "requires_confirmation": false,
+        "submitted": submitted,
+        "failed": results.len() - submitted,
+        "results": results,
+    }))
+}
+
 pub async fn mcp_get_run(
     state: &AppState,
     principal: &AuthPrincipal,
@@ -3274,6 +3420,51 @@ mod tests {
             Ok(Some(vec!["alice/x".to_string(), "bob/data".to_string()]))
         );
         assert!(normalize_datasets(Some(&["nope".to_string()])).is_err());
+    }
+
+    #[test]
+    fn mcp_batch_validates_bounds_and_key() {
+        let item = || SubmitBatchItem {
+            connection_id: "c1".into(),
+            action: "create".into(),
+            target: "alice/nb".into(),
+            source_repo: "org/repo".into(),
+            source_path: "nb.ipynb".into(),
+            revision: "a".repeat(40),
+            accelerator: "gpu".into(),
+            dataset_sources: None,
+        };
+        let valid = McpRunBatchArgs {
+            idempotency_key: "batch-1".into(),
+            items: vec![item()],
+            confirm: false,
+            approval_ids: vec![],
+        };
+        assert!(validate_mcp_batch(&valid).is_ok());
+
+        let empty = McpRunBatchArgs {
+            idempotency_key: "batch-1".into(),
+            items: vec![],
+            confirm: false,
+            approval_ids: vec![],
+        };
+        assert!(validate_mcp_batch(&empty).is_err());
+
+        let too_many = McpRunBatchArgs {
+            idempotency_key: "batch-1".into(),
+            items: (0..9).map(|_| item()).collect(),
+            confirm: false,
+            approval_ids: vec![],
+        };
+        assert!(validate_mcp_batch(&too_many).is_err());
+
+        let bad_key = McpRunBatchArgs {
+            idempotency_key: " ".into(),
+            items: vec![item()],
+            confirm: false,
+            approval_ids: vec![],
+        };
+        assert!(validate_mcp_batch(&bad_key).is_err());
     }
 
     use super::*;

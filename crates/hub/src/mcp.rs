@@ -102,7 +102,7 @@ pub async fn mcp_handler(
                     "description": "Self-hosted multi-device MCP control plane for files, terminal, desktop automation, and pluggable extensions.",
                     "websiteUrl": state.config.public_url
                 },
-                "instructions": "Call 'skills_list' / 'skill_read' (or MCP prompts) for workflow SOPs before complex operations. Use 'devices' for connected machines. For cloud ML: use 'github_list_repos' / 'github_get_repo_ref' for GitHub sources, 'kaggle_list_connections' / 'kaggle_list_notebooks' / 'kaggle_prepare_run' (only target is required; defaults to push + cpu and auto-resolves GitHub SHA) / 'kaggle_submit_run' / 'kaggle_get_run' for Kaggle, and 'research_*' tools for research notes."
+                "instructions": "Call 'skills_list' / 'skill_read' (or MCP prompts) for workflow SOPs before complex operations. Use 'devices' for connected machines. For cloud ML: use 'github_list_repos' / 'github_get_repo_ref' for GitHub sources, 'kaggle_list_connections' / 'kaggle_list_notebooks' / 'kaggle_prepare_run' (only target is required; defaults to push + cpu and auto-resolves GitHub SHA) / 'kaggle_submit_run' / 'kaggle_get_run' for Kaggle. For 2-8 accounts in parallel, use 'kaggle_run_batch' twice: first with confirm=false to get approval_ids, then the same arguments with confirm=true and those IDs after user confirmation. 'jobs_status' includes cloud runs. Use 'research_*' tools for research notes."
             });
             (StatusCode::OK, Json(JsonRpcResponse::ok(id, result))).into_response()
         }
@@ -161,7 +161,7 @@ pub async fn mcp_handler(
                 },
                 ToolSpec {
                     name: "jobs_status".into(),
-                    description: "List recent read-only device inspection jobs belonging to the authenticated account.".into(),
+                    description: "List recent device inspection jobs and cloud runs (including Kaggle) belonging to the authenticated account.".into(),
                     input_schema: json!({ "type": "object", "properties": {} }),
                     annotations: Some(default_annotations("jobs_status")),
                 },
@@ -226,6 +226,39 @@ pub async fn mcp_handler(
                     annotations: Some(default_annotations("kaggle_submit_run")),
                 },
                 ToolSpec {
+                    name: "kaggle_run_batch".into(),
+                    description: "Plan and submit one notebook to 2-8 Kaggle accounts in parallel. Call first with confirm=false to validate targets, pin SHAs, and receive single-use approval_ids; call again with confirm=true and those approval_ids after user confirmation.".into(),
+                    input_schema: json!({
+                        "type": "object",
+                        "properties": {
+                            "idempotency_key": { "type": "string", "description": "Stable batch key; per-item keys are derived with an index suffix." },
+                            "items": {
+                                "type": "array",
+                                "minItems": 1,
+                                "maxItems": 8,
+                                "items": {
+                                    "type": "object",
+                                    "properties": {
+                                        "connection_id": { "type": "string" },
+                                        "action": { "type": "string", "enum": ["create", "push"] },
+                                        "target": { "type": "string", "description": "owner/slug, must match the connected Kaggle account" },
+                                        "source_repo": { "type": "string" },
+                                        "source_path": { "type": "string", "description": "GitHub path ending in .ipynb" },
+                                        "revision": { "type": "string", "description": "40-character SHA or a branch/tag to resolve" },
+                                        "accelerator": { "type": "string", "enum": ["cpu", "gpu", "tpu"] },
+                                        "dataset_sources": { "type": "array", "items": { "type": "string" }, "description": "owner/slug datasets; each must be readable by that account" }
+                                    },
+                                    "required": ["connection_id", "action", "target", "source_repo", "source_path", "revision", "accelerator"]
+                                }
+                            },
+                            "confirm": { "type": "boolean", "description": "false returns a plan + approval_ids; true submits the batch" },
+                            "approval_ids": { "type": "array", "items": { "type": "string" }, "description": "Required when confirm=true, one per item in the same order" }
+                        },
+                        "required": ["idempotency_key", "items"]
+                    }),
+                    annotations: Some(default_annotations("kaggle_run_batch")),
+                },
+                ToolSpec {
                     name: "kaggle_get_run".into(),
                     description: "Get status, output metadata, and W&B artifact references for a Kaggle run owned by the caller.".into(),
                     input_schema: json!({
@@ -277,6 +310,7 @@ pub async fn mcp_handler(
             seen.insert("kaggle_list_notebooks".to_string());
             seen.insert("kaggle_prepare_run".to_string());
             seen.insert("kaggle_submit_run".to_string());
+            seen.insert("kaggle_run_batch".to_string());
             seen.insert("kaggle_get_run".to_string());
             seen.insert("github_list_repos".to_string());
             seen.insert("github_get_repo_ref".to_string());
@@ -512,13 +546,23 @@ async fn dispatch_tool(
                 ToolResult::error("Could not read artifact metadata.")
             }
         },
-        "jobs_status" => match state.db.list_device_jobs(&principal.user_id).await {
-            Ok(jobs) => ToolResult::text(json!({ "jobs": jobs }).to_string()),
-            Err(err) => {
-                tracing::error!(%err, "Could not read device jobs for MCP");
-                ToolResult::error("Could not read device jobs.")
+        "jobs_status" => {
+            let jobs = state.db.list_device_jobs(&principal.user_id).await;
+            let runs = crate::runs::list_recent_runs_for_user(state, &principal.user_id).await;
+            match (jobs, runs) {
+                (Ok(jobs), Ok(runs)) => {
+                    ToolResult::text(json!({ "jobs": jobs, "runs": runs }).to_string())
+                }
+                (Err(err), _) => {
+                    tracing::error!(%err, "Could not read device jobs for MCP");
+                    ToolResult::error("Could not read device jobs.")
+                }
+                (_, Err(err)) => {
+                    tracing::error!(%err, "Could not read cloud runs for MCP");
+                    ToolResult::error("Could not read cloud runs.")
+                }
             }
-        },
+        }
         "kaggle_list_connections" => match crate::kaggle::mcp_list_connections(state, principal).await {
             Ok(val) => ToolResult::text(val.to_string()),
             Err(err) => ToolResult::error(err.to_string()),
@@ -532,6 +576,10 @@ async fn dispatch_tool(
             Err(err) => ToolResult::error(err.to_string()),
         },
         "kaggle_submit_run" => match crate::kaggle::mcp_submit_run(state, principal, &args).await {
+            Ok(val) => ToolResult::text(val.to_string()),
+            Err(err) => ToolResult::error(err.to_string()),
+        },
+        "kaggle_run_batch" => match crate::kaggle::mcp_run_batch(state, principal, &args).await {
             Ok(val) => ToolResult::text(val.to_string()),
             Err(err) => ToolResult::error(err.to_string()),
         },
