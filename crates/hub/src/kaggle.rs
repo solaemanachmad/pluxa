@@ -1125,7 +1125,10 @@ impl KaggleClient {
             )
             .await;
         match (action, existing) {
-            ("create", Err(McpError::NotFound)) => {
+            // Kaggle sometimes reports Unauthorized instead of NotFound for a slug
+            // that does not exist yet. For create, `save_notebook` is the real
+            // permission gate, so both responses mean "no existing notebook".
+            ("create", Err(McpError::NotFound | McpError::Unauthorized)) => {
                 request["newTitle"] = json!(slug);
             }
             ("push", Ok(body)) => {
@@ -1257,7 +1260,9 @@ impl KaggleClient {
             )
             .await;
         match (action, existing) {
-            ("create", Err(McpError::NotFound)) => {
+            // See push_notebook: Kaggle may answer Unauthorized for an absent
+            // slug. Treat it as absent here too and let save_notebook decide.
+            ("create", Err(McpError::NotFound | McpError::Unauthorized)) => {
                 let clean_title = title.trim();
                 request["newTitle"] = json!(if clean_title.is_empty() { slug } else { clean_title });
             }
