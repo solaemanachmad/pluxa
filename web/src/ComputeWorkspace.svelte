@@ -62,6 +62,48 @@
   let runDsMode = $state('keep'); // 'keep' | 'set'
   let runDatasets = $state([]);
   let runDsInput = $state('');
+  let runDsCustom = $state(false);
+  let runDsOptions = $state({ my: [], shared: [] });
+  let runDsLoading = $state(false);
+  let runDsConn = '';
+
+  async function loadRunDatasetOptions() {
+    const connId = targets[0]?.connection_id;
+    if (!connId || runDsConn === connId || runDsLoading) return;
+    runDsLoading = true;
+    try {
+      const fetchGroup = async (group) => {
+        const res = await fetch(
+          `/api/kaggle/connections/${encodeURIComponent(connId)}/datasets?group=${group}`,
+          { headers: { Authorization: 'Bearer ' + token } }
+        );
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.error || 'Could not load datasets.');
+        return (data.datasets || []).map((d) => ({ reference: d.reference, title: d.title || '' }));
+      };
+      const [my, shared] = await Promise.all([fetchGroup('my'), fetchGroup('shared')]);
+      const mine = new Set(my.map((d) => d.reference));
+      runDsOptions = { my, shared: shared.filter((d) => !mine.has(d.reference)) };
+      runDsConn = connId;
+    } catch (e) {
+      notify(e.message, 'error');
+    } finally {
+      runDsLoading = false;
+    }
+  }
+
+  function pickRunDataset(value) {
+    if (value === '__custom__') {
+      runDsCustom = true;
+      return;
+    }
+    if (!value) return;
+    if (runDatasets.length >= 20) {
+      notify('You can attach up to 20 datasets.', 'error');
+      return;
+    }
+    if (!runDatasets.includes(value)) runDatasets = [...runDatasets, value];
+  }
 
   function addRunDataset() {
     const ref = normalizeDatasetRef(runDsInput);
@@ -1004,31 +1046,54 @@
 
           <div class="compute-datasets">
             <div class="compute-inline-field">
-              <select class="select" bind:value={runDsMode} aria-label="Input datasets mode">
+              <select class="select" bind:value={runDsMode} aria-label="Input datasets mode" onchange={() => runDsMode === 'set' && loadRunDatasetOptions()}>
                 <option value="keep">Datasets: keep notebook's</option>
                 <option value="set">Datasets: set for this run</option>
               </select>
               {#if runDsMode === 'set'}
-                <input
-                  class="input mono"
-                  type="text"
-                  list="run-dataset-options"
-                  bind:value={runDsInput}
-                  placeholder="owner/dataset-slug"
+                <select
+                  class="select mono"
+                  value=""
                   aria-label="Add input dataset"
-                  onkeydown={(e) => {
-                    if (e.key === 'Enter') {
-                      e.preventDefault();
-                      addRunDataset();
-                    }
+                  disabled={runDsLoading}
+                  onchange={(e) => {
+                    pickRunDataset(e.currentTarget.value);
+                    e.currentTarget.value = '';
                   }}
-                />
-                <datalist id="run-dataset-options">
-                  {#each datasets as ds (ds.reference)}
-                    <option value={ds.reference}></option>
-                  {/each}
-                </datalist>
-                <button type="button" class="btn btn-sm" onclick={addRunDataset}>Add</button>
+                >
+                  <option value="">{runDsLoading ? 'Loading datasets…' : 'Add dataset…'}</option>
+                  {#if runDsOptions.my.length}
+                    <optgroup label="Mine">
+                      {#each runDsOptions.my as ds (ds.reference)}
+                        <option value={ds.reference} disabled={runDatasets.includes(ds.reference)}>{ds.title ? `${ds.title} (${ds.reference})` : ds.reference}</option>
+                      {/each}
+                    </optgroup>
+                  {/if}
+                  {#if runDsOptions.shared.length}
+                    <optgroup label="Shared with me">
+                      {#each runDsOptions.shared as ds (ds.reference)}
+                        <option value={ds.reference} disabled={runDatasets.includes(ds.reference)}>{ds.title ? `${ds.title} (${ds.reference})` : ds.reference}</option>
+                      {/each}
+                    </optgroup>
+                  {/if}
+                  <option value="__custom__">Custom owner/slug…</option>
+                </select>
+                {#if runDsCustom}
+                  <input
+                    class="input mono"
+                    type="text"
+                    bind:value={runDsInput}
+                    placeholder="owner/dataset-slug"
+                    aria-label="Custom input dataset"
+                    onkeydown={(e) => {
+                      if (e.key === 'Enter') {
+                        e.preventDefault();
+                        addRunDataset();
+                      }
+                    }}
+                  />
+                  <button type="button" class="btn btn-sm" onclick={addRunDataset}>Add</button>
+                {/if}
               {/if}
             </div>
             {#if runDsMode === 'set'}
