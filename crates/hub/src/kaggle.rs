@@ -27,6 +27,7 @@ type Response = (StatusCode, Json<Value>);
 const ALLOWED_ACCELERATORS: &[&str] = &["cpu", "gpu", "tpu"];
 const MAX_OUTPUT_FILES: usize = 50;
 const KAGGLE_MCP_URL: &str = "https://www.kaggle.com/mcp";
+const KAGGLE_API_URL: &str = "https://www.kaggle.com/api/v1/";
 const MAX_PROVIDER_BYTES: usize = 8 * 1024 * 1024;
 
 #[derive(Clone)]
@@ -577,6 +578,7 @@ pub enum KaggleSubmitOutcome {
 
 pub struct KaggleClient {
     endpoint: Url,
+    api_endpoint: Url,
     http: reqwest::Client,
 }
 
@@ -629,6 +631,14 @@ impl KaggleClient {
                     && url.fragment().is_none()),
             "Invalid Kaggle MCP endpoint."
         );
+        let mut api_endpoint = url.clone();
+        if endpoint == KAGGLE_MCP_URL {
+            api_endpoint = Url::parse(KAGGLE_API_URL)?;
+        } else {
+            api_endpoint.set_path("/api/v1/");
+            api_endpoint.set_query(None);
+            api_endpoint.set_fragment(None);
+        }
         let http = reqwest::Client::builder()
             .timeout(Duration::from_secs(15))
             .redirect(reqwest::redirect::Policy::none())
@@ -637,6 +647,7 @@ impl KaggleClient {
             .build()?;
         Ok(Self {
             endpoint: url,
+            api_endpoint,
             http,
         })
     }
@@ -678,6 +689,92 @@ impl KaggleClient {
             tracing::warn!(tool = name, error = %err, "Kaggle MCP tool call failed");
         }
         decoded
+    }
+
+    async fn save_kernel_rest(
+        &self,
+        creds: &KaggleCredentials,
+        request: &Value,
+        execution_type: &str,
+    ) -> Result<Value, McpError> {
+        if !creds.key.starts_with("KGAT_") {
+            return Err(McpError::LegacyCredential);
+        }
+        let url = self
+            .api_endpoint
+            .join("kernels/push")
+            .map_err(|_| McpError::Transport)?;
+        let mut body = request.clone();
+        body["kernelExecutionType"] = json!(execution_type);
+        let response = self
+            .http
+            .post(url)
+            .bearer_auth(&creds.key)
+            .header("accept", "application/json")
+            .json(&body)
+            .send()
+            .await
+            .map_err(|_| McpError::Transport)?;
+        let status = response.status();
+        let bytes = read_limited(response)
+            .await
+            .map_err(|_| McpError::Transport)?;
+        let parsed = serde_json::from_slice::<Value>(&bytes).ok();
+        match status {
+            ReqStatus::UNAUTHORIZED | ReqStatus::FORBIDDEN => Err(McpError::Unauthorized),
+            ReqStatus::TOO_MANY_REQUESTS => Err(McpError::Throttled),
+            status if !status.is_success() => {
+                if status.is_server_error() {
+                    return Err(McpError::Transport);
+                }
+                let detail = parsed
+                    .as_ref()
+                    .and_then(|body| {
+                        invalid_sources_message(body).or_else(|| {
+                            body.get("error")
+                                .or_else(|| body.get("message"))
+                                .or_else(|| body.get("detail"))
+                                .and_then(Value::as_str)
+                                .map(str::trim)
+                                .filter(|msg| !msg.is_empty())
+                                .map(|msg| msg.chars().take(300).collect::<String>())
+                        })
+                    })
+                    .unwrap_or_else(|| format!("Kaggle REST returned HTTP {status}"));
+                Err(McpError::Rejected(detail))
+            }
+            _ => parsed.ok_or(McpError::Transport),
+        }
+    }
+
+    async fn save_kernel_with_datasets(
+        &self,
+        creds: &KaggleCredentials,
+        target: &str,
+        request: &Value,
+        datasets: Option<&[String]>,
+    ) -> KaggleSubmitOutcome {
+        let mut request = request.clone();
+        if datasets.map_or(false, |list| !list.is_empty()) {
+            match self.save_kernel_rest(creds, &request, "QUICK_SAVE").await {
+                Ok(body) => {
+                    if let Some(msg) = save_kernel_error(&body) {
+                        return KaggleSubmitOutcome::Rejected(msg);
+                    }
+                    if let Some(id) = save_kernel_id(&body) {
+                        request["id"] = json!(id);
+                    }
+                }
+                Err(err) => return save_kernel_error_outcome(err, target),
+            }
+        }
+        match self
+            .save_kernel_rest(creds, &request, "SAVE_AND_RUN_ALL")
+            .await
+        {
+            Ok(body) => save_kernel_outcome(body, target),
+            Err(err) => save_kernel_error_outcome(err, target),
+        }
     }
 
     pub async fn verify_identity(&self, creds: &KaggleCredentials) -> Result<String> {
@@ -1195,36 +1292,8 @@ impl KaggleClient {
         if let Some(list) = datasets {
             request["datasetDataSources"] = json!(list);
         }
-        match self.call(creds, "save_notebook", request).await {
-            Err(McpError::Unauthorized) => KaggleSubmitOutcome::Rejected(format!(
-                "Kaggle denied saving notebook {target} (save_notebook). Likely causes: an attached dataset is not shared with this account, the token lacks access, or the account needs phone verification for GPU/internet."
-            )),
-            Ok(body)
-                if body
-                    .get("error")
-                    .and_then(Value::as_str)
-                    .is_some_and(|message| !message.is_empty()) =>
-            {
-                let msg = body["error"]
-                    .as_str()
-                    .unwrap_or("Kaggle rejected the notebook submission.");
-                KaggleSubmitOutcome::Rejected(msg.to_string())
-            }
-            Ok(body) => match body
-                .get("version_number")
-                .and_then(Value::as_u64)
-                .filter(|v| *v > 0)
-            {
-                Some(version) => KaggleSubmitOutcome::Accepted {
-                    external_id: format!("v{version}"),
-                    url: format!("https://www.kaggle.com/code/{target}?scriptVersionId={version}"),
-                },
-                None => KaggleSubmitOutcome::Ambiguous,
-            },
-            Err(McpError::Throttled) => KaggleSubmitOutcome::Throttled,
-            Err(McpError::Transport | McpError::Rejected(_)) => KaggleSubmitOutcome::Ambiguous,
-            Err(err) => KaggleSubmitOutcome::Rejected(err.to_string()),
-        }
+        self.save_kernel_with_datasets(creds, target, &request, datasets)
+            .await
     }
 
     async fn save_notebook_source(
@@ -1338,31 +1407,95 @@ impl KaggleClient {
         if let Some(datasets) = dataset_data_sources {
             request["datasetDataSources"] = json!(datasets);
         }
-        match self.call(creds, "save_notebook", request).await {
-            Ok(body)
-                if body
-                    .get("error")
-                    .and_then(Value::as_str)
-                    .is_some_and(|message| !message.is_empty()) =>
-            {
-                let msg = body["error"].as_str().unwrap_or("Kaggle rejected the notebook submission.");
-                KaggleSubmitOutcome::Rejected(msg.to_string())
+        self.save_kernel_with_datasets(creds, target, &request, dataset_data_sources)
+            .await
+    }
+}
+
+fn invalid_sources_message(body: &Value) -> Option<String> {
+    let mut messages = Vec::new();
+    for (field, label) in [
+        ("invalidDatasetSources", "dataset"),
+        ("invalid_dataset_sources", "dataset"),
+        ("invalidCompetitionSources", "competition"),
+        ("invalid_competition_sources", "competition"),
+        ("invalidKernelSources", "kernel"),
+        ("invalid_kernel_sources", "kernel"),
+        ("invalidModelSources", "model"),
+        ("invalid_model_sources", "model"),
+    ] {
+        if let Some(values) = body.get(field).and_then(Value::as_array) {
+            if !values.is_empty() {
+                let joined = values
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                let listed = if joined.is_empty() {
+                    "invalid".to_string()
+                } else {
+                    joined
+                };
+                messages.push(format!("{label}: {listed}"));
             }
-            Ok(body) => match body
-                .get("version_number")
-                .and_then(Value::as_u64)
-                .filter(|v| *v > 0)
-            {
-                Some(version) => KaggleSubmitOutcome::Accepted {
-                    external_id: format!("v{version}"),
-                    url: format!("https://www.kaggle.com/code/{target}?scriptVersionId={version}"),
-                },
-                None => KaggleSubmitOutcome::Ambiguous,
-            },
-            Err(McpError::Throttled) => KaggleSubmitOutcome::Throttled,
-            Err(McpError::Transport) => KaggleSubmitOutcome::Ambiguous,
-            Err(err) => KaggleSubmitOutcome::Rejected(err.to_string()),
         }
+    }
+    (!messages.is_empty())
+        .then(|| format!("Kaggle rejected these sources: {}", messages.join("; ")))
+}
+
+fn save_kernel_error(body: &Value) -> Option<String> {
+    if let Some(msg) = invalid_sources_message(body) {
+        return Some(msg);
+    }
+    body.get("error")
+        .or_else(|| body.get("message"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|msg| !msg.is_empty())
+        .map(|msg| msg.chars().take(300).collect::<String>())
+}
+
+fn save_kernel_id(body: &Value) -> Option<u64> {
+    body.get("kernelId")
+        .or_else(|| body.get("kernel_id"))
+        .and_then(json_u64)
+        .filter(|id| *id > 0)
+}
+
+fn save_kernel_outcome(body: Value, target: &str) -> KaggleSubmitOutcome {
+    if let Some(msg) = save_kernel_error(&body) {
+        return KaggleSubmitOutcome::Rejected(msg);
+    }
+    let version = body
+        .get("versionNumber")
+        .or_else(|| body.get("version_number"))
+        .or_else(|| body.get("version"))
+        .and_then(json_u64)
+        .filter(|value| *value > 0);
+    match version {
+        Some(version) => KaggleSubmitOutcome::Accepted {
+            external_id: format!("v{version}"),
+            url: format!("https://www.kaggle.com/code/{target}?scriptVersionId={version}"),
+        },
+        None => KaggleSubmitOutcome::Ambiguous,
+    }
+}
+
+fn save_kernel_error_outcome(err: McpError, target: &str) -> KaggleSubmitOutcome {
+    match err {
+        McpError::Unauthorized => KaggleSubmitOutcome::Rejected(format!(
+            "Kaggle denied saving notebook {target} (kernels/push). Check that the token owns the notebook, attached datasets are shared with this account, and GPU/internet settings are enabled for the account."
+        )),
+        McpError::LegacyCredential => KaggleSubmitOutcome::Rejected(
+            "Generate a Kaggle API token (KGAT) for REST publishing.".into(),
+        ),
+        McpError::NotFound => KaggleSubmitOutcome::Rejected(format!(
+            "Kaggle could not find notebook {target} while saving."
+        )),
+        McpError::Throttled => KaggleSubmitOutcome::Throttled,
+        McpError::Rejected(msg) if !msg.is_empty() => KaggleSubmitOutcome::Rejected(msg),
+        _ => KaggleSubmitOutcome::Ambiguous,
     }
 }
 
@@ -3415,6 +3548,8 @@ pub async fn mcp_get_run(
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+
     #[test]
     fn normalizes_dataset_sources() {
         assert_eq!(normalize_datasets(None), Ok(None));
@@ -3472,52 +3607,102 @@ mod tests {
         assert!(validate_mcp_batch(&bad_key).is_err());
     }
 
-    use super::*;
+    #[test]
+    fn save_kernel_outcome_parses_versions_and_rejects_invalid_sources() {
+        let accepted = save_kernel_outcome(
+            json!({"versionNumber": 7, "invalidDatasetSources": []}),
+            "alice/train-one",
+        );
+        assert!(matches!(
+            accepted,
+            KaggleSubmitOutcome::Accepted { ref external_id, .. } if external_id == "v7"
+        ));
+
+        let rejected = save_kernel_outcome(
+            json!({"version_number": 8, "invalidDatasetSources": ["alice/missing"]}),
+            "alice/train-one",
+        );
+        assert!(matches!(
+            rejected,
+            KaggleSubmitOutcome::Rejected(ref msg) if msg.contains("alice/missing")
+        ));
+    }
+
+    #[test]
+    fn rest_endpoint_is_derived_from_the_mcp_endpoint() {
+        let production = KaggleClient::new(KAGGLE_MCP_URL).unwrap();
+        assert_eq!(production.api_endpoint.as_str(), KAGGLE_API_URL);
+        let local = KaggleClient::new("http://127.0.0.1:4317/mcp").unwrap();
+        assert_eq!(local.api_endpoint.as_str(), "http://127.0.0.1:4317/api/v1/");
+    }
+
     use axum::{routing::post, Router};
+    use std::sync::Mutex;
     use tokio::net::TcpListener;
 
     #[tokio::test]
-    async fn kaggle_client_verifies_lists_and_handles_ambiguous_push() {
-        let app = Router::new().route("/mcp", post(|headers: HeaderMap, Json(body): Json<Value>| async move {
-            assert_eq!(headers["authorization"], "Bearer KGAT_fixture");
-            assert_eq!(headers["accept"], "application/json, text/event-stream");
-            let request = &body["params"]["arguments"]["request"];
-            let output = match body["params"]["name"].as_str().unwrap() {
-                "search_notebooks" => {
-                    assert_eq!(request["group"], "Profile");
-                    json!({"kernels":[{"ref":"alice/train-one","author":"Alice Example"},{"ref":"alice/eval-two"}]})
-                }
-                "search_datasets" => {
-                    assert_eq!(request["group"], "My");
-                    json!({"datasets":[{"ref":"alice/input","title":"Input","total_bytes":"486513","current_version_number":2}]})
-                }
-                "get_notebook_session_status" => {
-                    assert_eq!(request["versionLabel"], "v7");
-                    json!({"status":"COMPLETE"})
-                }
-                "list_notebook_session_output" => {
-                    assert_eq!(request["versionLabel"], "v7");
-                    json!({"files":[{"file_name":"metrics.json","url":"https://example.test/private"}]})
-                }
-                "get_notebook_info" => json!({"metadata":{
-                    "id": 10, "ref":"alice/train-one","title":"Train One","language":"python",
-                    "kernel_type":"notebook","is_private":true,"dataset_data_sources":["alice/input"]
-                }}),
-                "save_notebook" => {
-                    assert_eq!(request["id"], 10);
-                    assert_eq!(request["text"], "approved source");
-                    assert_eq!(request["datasetDataSources"], json!(["alice/input"]));
-                    if request["enableGpu"] == true {
-                        return (StatusCode::BAD_GATEWAY, [("content-type", "text/plain")], String::new());
+    async fn kaggle_client_publishes_via_rest_with_dataset_sources() {
+        let rest_calls = Arc::new(Mutex::new(Vec::<Value>::new()));
+        let app = Router::new()
+            .route("/mcp", post(|headers: HeaderMap, Json(body): Json<Value>| async move {
+                assert_eq!(headers["authorization"], "Bearer KGAT_fixture");
+                assert_eq!(headers["accept"], "application/json, text/event-stream");
+                let request = &body["params"]["arguments"]["request"];
+                let output = match body["params"]["name"].as_str().unwrap() {
+                    "search_notebooks" => {
+                        assert_eq!(request["group"], "Profile");
+                        json!({"kernels":[{"ref":"alice/train-one","author":"Alice Example"},{"ref":"alice/eval-two"}]})
                     }
-                    json!({"version_number":7})
+                    "search_datasets" => {
+                        assert_eq!(request["group"], "My");
+                        json!({"datasets":[{"ref":"alice/input","title":"Input","total_bytes":"486513","current_version_number":2}]})
+                    }
+                    "get_notebook_session_status" => {
+                        assert_eq!(request["versionLabel"], "v7");
+                        json!({"status":"COMPLETE"})
+                    }
+                    "list_notebook_session_output" => {
+                        assert_eq!(request["versionLabel"], "v7");
+                        json!({"files":[{"file_name":"metrics.json","url":"https://example.test/private"}]})
+                    }
+                    "get_notebook_info" => json!({"metadata":{
+                        "id": 10, "ref":"alice/train-one","title":"Train One","language":"python",
+                        "kernel_type":"notebook","is_private":true,"dataset_data_sources":["alice/input"]
+                    }}),
+                    other => panic!("unexpected Kaggle MCP tool {other}"),
+                };
+                let envelope = json!({"jsonrpc":"2.0","id":body["id"],
+                    "result":{"isError":false,"content":[{"type":"text","text":output.to_string()}]}});
+                (StatusCode::OK, [("content-type", "text/event-stream")], format!("event: message\r\ndata: {envelope}\r\n\r\n"))
+            }))
+            .route("/api/v1/kernels/push", post({
+                let calls = rest_calls.clone();
+                move |headers: HeaderMap, Json(body): Json<Value>| {
+                    let calls = calls.clone();
+                    async move {
+                        assert_eq!(headers["authorization"], "Bearer KGAT_fixture");
+                        assert_eq!(body["datasetDataSources"], json!(["alice/input"]));
+                        assert_eq!(body["text"], "approved source");
+                        assert_eq!(body["id"], 10);
+                        calls.lock().unwrap().push(body.clone());
+                        let execution = body["kernelExecutionType"].as_str().unwrap_or_default();
+                        if execution == "QUICK_SAVE" {
+                            (StatusCode::OK, Json(json!({
+                                "kernelId": 10, "versionNumber": 6, "invalidDatasetSources": []
+                            })))
+                        } else {
+                            assert_eq!(execution, "SAVE_AND_RUN_ALL");
+                            if body["enableGpu"] == true {
+                                (StatusCode::BAD_GATEWAY, Json(json!({"error": "upstream"})))
+                            } else {
+                                (StatusCode::OK, Json(json!({
+                                    "versionNumber": 7, "invalidDatasetSources": []
+                                })))
+                            }
+                        }
+                    }
                 }
-                other => panic!("unexpected Kaggle tool {other}"),
-            };
-            let envelope = json!({"jsonrpc":"2.0","id":body["id"],
-                "result":{"isError":false,"content":[{"type":"text","text":output.to_string()}]}});
-            (StatusCode::OK, [("content-type", "text/event-stream")], format!("event: message\r\ndata: {envelope}\r\n\r\n"))
-        }));
+            }));
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
@@ -3536,12 +3721,12 @@ mod tests {
                 .len(),
             2
         );
-        let datasets = client
+        let found = client
             .search_datasets(&creds, "My", "input", 1)
             .await
             .unwrap();
-        assert_eq!(datasets[0]["version"], 2);
-        assert_eq!(datasets[0]["total_bytes"], 486513);
+        assert_eq!(found[0]["version"], 2);
+        assert_eq!(found[0]["total_bytes"], 486513);
         let detail = client
             .inspect_notebook_version(&creds, "alice/train-one", Some("v7"))
             .await
@@ -3552,13 +3737,14 @@ mod tests {
             json!([{"fileName":"metrics.json","url":"https://example.test/private"}])
         );
 
+        let attached = vec!["alice/input".to_string()];
         let submit = |accel| {
             client.push_notebook(
                 &creds,
                 "alice/train-one",
                 "push",
                 accel,
-                None,
+                Some(&attached),
                 "approved source".into(),
             )
         };
@@ -3566,6 +3752,13 @@ mod tests {
             matches!(submit("cpu").await, KaggleSubmitOutcome::Accepted { external_id, .. } if external_id == "v7")
         );
         assert_eq!(submit("gpu").await, KaggleSubmitOutcome::Ambiguous);
+
+        let calls = rest_calls.lock().unwrap();
+        assert_eq!(calls.len(), 4);
+        assert_eq!(calls[0]["kernelExecutionType"], "QUICK_SAVE");
+        assert_eq!(calls[1]["kernelExecutionType"], "SAVE_AND_RUN_ALL");
+        assert_eq!(calls[2]["kernelExecutionType"], "QUICK_SAVE");
+        assert_eq!(calls[3]["kernelExecutionType"], "SAVE_AND_RUN_ALL");
     }
 
     #[test]
