@@ -24,8 +24,12 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: pluxa-production-deploy
+  cancel-in-progress: false
+
 jobs:
-  # Job 0: Only rebuild Windows/macOS/Linux agents when agent or protocol code changes (saves private repo minutes)
+  # Job 0: Only rebuild Windows/macOS/Linux agents when agent or protocol code changes across the full push range
   detect-changes:
     runs-on: ubuntu-latest
     outputs:
@@ -33,23 +37,42 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          fetch-depth: 2
+          fetch-depth: 0
       - id: filter
         shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          PUSH_BEFORE: ${{ github.event.before || '' }}
+          PUSH_AFTER: ${{ github.sha }}
+          FRESH_RESET: ${{ inputs.fresh_reset == true && 'true' || 'false' }}
+          REBUILD_AGENTS: ${{ inputs.rebuild_agents == true && 'true' || 'false' }}
         run: |
-          if [ "${{ inputs.fresh_reset }}" = "true" ] || [ "${{ inputs.rebuild_agents }}" = "true" ]; then
+          set -euo pipefail
+          ZERO_SHA="0000000000000000000000000000000000000000"
+          if [ "$FRESH_RESET" = "true" ] || [ "$REBUILD_AGENTS" = "true" ] || [ "$EVENT_NAME" != "push" ]; then
+            echo "Rebuild forced or non-push event ($EVENT_NAME); building agents."
             echo "agent_changed=true" >> "$GITHUB_OUTPUT"
             exit 0
           fi
-          if git rev-parse HEAD~1 >/dev/null 2>&1; then
-            CHANGED=$(git diff --name-only HEAD~1 HEAD || true)
-            if echo "$CHANGED" | grep -qE '^(crates/agent/|crates/proto/|Cargo\.toml|Cargo\.lock)'; then
-              echo "agent_changed=true" >> "$GITHUB_OUTPUT"
-            else
-              echo "agent_changed=false" >> "$GITHUB_OUTPUT"
-            fi
-          else
+          if [ -z "$PUSH_BEFORE" ] || [ "$PUSH_BEFORE" = "$ZERO_SHA" ]; then
+            echo "No valid push base SHA; fail-safe building agents."
             echo "agent_changed=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if ! git cat-file -e "${PUSH_BEFORE}^{commit}" 2>/dev/null \
+            || ! git cat-file -e "${PUSH_AFTER}^{commit}" 2>/dev/null \
+            || ! git merge-base --is-ancestor "$PUSH_BEFORE" "$PUSH_AFTER" 2>/dev/null; then
+            echo "Push range ${PUSH_BEFORE}..${PUSH_AFTER} could not be verified; fail-safe building agents."
+            echo "agent_changed=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          CHANGED=$(git diff --name-only "$PUSH_BEFORE" "$PUSH_AFTER")
+          echo "Changed files in ${PUSH_BEFORE}..${PUSH_AFTER}:"
+          echo "$CHANGED"
+          if echo "$CHANGED" | grep -qE '^(crates/agent/|crates/proto/|Cargo\.toml|Cargo\.lock)'; then
+            echo "agent_changed=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "agent_changed=false" >> "$GITHUB_OUTPUT"
           fi
 
   # Job 1: Build Windows + macOS ARM64 + Linux Agent Binaries when needed
@@ -172,6 +195,38 @@ jobs:
             sudo rm -rf ~/pluxa ~/pluxa-research ~/mcp-hub
           fi
 
+          ROLLBACK_FILE="/tmp/.pluxa-rollback-state"
+          rm -f "$ROLLBACK_FILE"
+          if [ "$FRESH_RESET" != "true" ] && [ -d ~/pluxa/.git ]; then
+            PREV_PLUXA_SHA=$(git -C ~/pluxa rev-parse HEAD 2>/dev/null || true)
+            PREV_RESEARCH_SHA=""
+            if [ -d ~/pluxa-research/.git ]; then
+              PREV_RESEARCH_SHA=$(git -C ~/pluxa-research rev-parse HEAD 2>/dev/null || true)
+            fi
+            PREV_HUB_IMG_NAME=$($DOCKER inspect --format '{{.Config.Image}}' pluxa-hub 2>/dev/null || true)
+            PREV_HUB_IMG_ID=$($DOCKER inspect --format '{{.Image}}' pluxa-hub 2>/dev/null || true)
+            if [ -n "$PREV_HUB_IMG_ID" ]; then
+              $DOCKER tag "$PREV_HUB_IMG_ID" pluxa-rollback-hub:prev 2>/dev/null || true
+            fi
+            PREV_RESEARCH_IMG_NAME=$($DOCKER inspect --format '{{.Config.Image}}' pluxa-research 2>/dev/null || true)
+            PREV_RESEARCH_IMG_ID=$($DOCKER inspect --format '{{.Image}}' pluxa-research 2>/dev/null || true)
+            if [ -n "$PREV_RESEARCH_IMG_ID" ]; then
+              $DOCKER tag "$PREV_RESEARCH_IMG_ID" pluxa-rollback-research:prev 2>/dev/null || true
+            fi
+            rm -rf ~/pluxa/bin.prev
+            if [ -d ~/pluxa/bin ]; then
+              cp -a ~/pluxa/bin ~/pluxa/bin.prev
+            fi
+            {
+              printf 'PREV_PLUXA_SHA=%q\n' "$PREV_PLUXA_SHA"
+              printf 'PREV_RESEARCH_SHA=%q\n' "$PREV_RESEARCH_SHA"
+              printf 'PREV_HUB_IMG_NAME=%q\n' "$PREV_HUB_IMG_NAME"
+              printf 'PREV_RESEARCH_IMG_NAME=%q\n' "$PREV_RESEARCH_IMG_NAME"
+            } > "$ROLLBACK_FILE"
+            chmod 600 "$ROLLBACK_FILE"
+            echo "==> Saved rollback snapshot (core=${PREV_PLUXA_SHA:-none}, research=${PREV_RESEARCH_SHA:-none})"
+          fi
+
           if [ ! -d ~/pluxa/.git ]; then
             git_auth "$PLUXA_GIT_TOKEN" clone https://github.com/solaemanachmad/pluxa.git ~/pluxa
           fi
@@ -201,15 +256,19 @@ jobs:
           REMOTE_PREP
 
           if [ -f release/win/agent.exe ]; then
-            scp $SSH_OPTS release/win/agent.exe "$ORACLE_USER@$ORACLE_HOST:~/pluxa/bin/agent.exe"
+            scp $SSH_OPTS release/win/agent.exe "$ORACLE_USER@$ORACLE_HOST:~/pluxa/bin/agent.exe.new"
+            ssh $SSH_OPTS "$ORACLE_USER@$ORACLE_HOST" "mv -f ~/pluxa/bin/agent.exe.new ~/pluxa/bin/agent.exe"
           fi
           if [ -f release/macos/agent ]; then
-            scp $SSH_OPTS release/macos/agent "$ORACLE_USER@$ORACLE_HOST:~/pluxa/bin/agent-macos-arm64"
+            scp $SSH_OPTS release/macos/agent "$ORACLE_USER@$ORACLE_HOST:~/pluxa/bin/agent-macos-arm64.new"
+            ssh $SSH_OPTS "$ORACLE_USER@$ORACLE_HOST" "chmod +x ~/pluxa/bin/agent-macos-arm64.new && mv -f ~/pluxa/bin/agent-macos-arm64.new ~/pluxa/bin/agent-macos-arm64"
           fi
 
-          ssh $SSH_OPTS "$ORACLE_USER@$ORACLE_HOST" bash -s -- "$REMOTE_AUTH" <<'REMOTE_DEPLOY'
+          ssh $SSH_OPTS "$ORACLE_USER@$ORACLE_HOST" bash -s -- "$REMOTE_AUTH" "$FRESH_RESET" <<'REMOTE_DEPLOY'
           set -euo pipefail
           REMOTE_AUTH="${1:-}"
+          FRESH_RESET="${2:-false}"
+          ROLLBACK_FILE="/tmp/.pluxa-rollback-state"
           RESEARCH_GIT_TOKEN=""
           trap 'rm -f "$REMOTE_AUTH"' EXIT
           if [ -n "$REMOTE_AUTH" ] && [ -f "$REMOTE_AUTH" ]; then
@@ -234,9 +293,6 @@ jobs:
             DOCKER="sudo docker"
           fi
 
-          if [ -f ~/pluxa/bin/agent-macos-arm64 ]; then
-            chmod +x ~/pluxa/bin/agent-macos-arm64
-          fi
           cd ~/pluxa
           for svc in caddy nginx apache2 httpd traefik haproxy; do
             if systemctl is-active --quiet "$svc" 2>/dev/null; then
@@ -299,30 +355,83 @@ jobs:
             chmod 600 ~/pluxa-research/.env
           fi
 
-          cd ~/pluxa
-          echo "==> Building & starting Pluxa Core..."
-          $DOCKER compose -f compose.yml up -d --build
+          verify_health() {
+            echo "==> Waiting for health checks..."
+            for i in $(seq 1 20); do
+              if curl -fsS http://127.0.0.1:8080/api/status >/dev/null 2>&1; then
+                break
+              fi
+              sleep 3
+            done
+            echo -n "Pluxa Core: "
+            curl -fsS http://127.0.0.1:8080/api/status || return 1
+            echo ""
 
-          cd ~/pluxa-research
-          echo "==> Building & starting Pluxa Research (v0.5.0 + LaTeX compiler)..."
-          $DOCKER compose -f compose.pluxa.yml up -d --build
-          $DOCKER image prune -f
+            for i in $(seq 1 20); do
+              if $DOCKER exec pluxa-research curl -fsS http://127.0.0.1:8000/health >/dev/null 2>&1; then
+                break
+              fi
+              sleep 3
+            done
+            echo -n "Pluxa Research: "
+            $DOCKER exec pluxa-research curl -fsS http://127.0.0.1:8000/health || return 1
+            echo ""
 
-          echo "==> Waiting for health checks..."
-          for i in $(seq 1 20); do
-            if curl -fsS http://127.0.0.1:8080/api/status >/dev/null 2>&1; then
-              break
+            BROWSER_STATE=$($DOCKER inspect --format '{{.State.Running}}' pluxa-browser 2>/dev/null || echo "false")
+            echo "Pluxa Browser running: $BROWSER_STATE"
+            test "$BROWSER_STATE" = "true" || return 1
+          }
+
+          rollback_release() {
+            echo "==> Deploy or health check failed! Rolling back to last known-good release..." >&2
+            if [ "$FRESH_RESET" = "true" ] || [ ! -f "$ROLLBACK_FILE" ]; then
+              echo "==> No rollback snapshot available." >&2
+              return 1
             fi
-            sleep 3
-          done
-          echo -n "Pluxa Core: "
-          curl -fsS http://127.0.0.1:8080/api/status && echo ""
-          for i in $(seq 1 20); do
-            if $DOCKER exec pluxa-research curl -fsS http://127.0.0.1:8000/health >/dev/null 2>&1; then
-              break
+            # shellcheck disable=SC1090
+            source "$ROLLBACK_FILE"
+            if [ -n "${PREV_PLUXA_SHA:-}" ] && [ -d ~/pluxa/.git ]; then
+              git -C ~/pluxa reset --hard "$PREV_PLUXA_SHA" || true
             fi
-            sleep 3
-          done
-          echo -n "Pluxa Research: "
-          $DOCKER exec pluxa-research curl -fsS http://127.0.0.1:8000/health && echo ""
+            if [ -d ~/pluxa/bin.prev ]; then
+              rm -rf ~/pluxa/bin
+              mv ~/pluxa/bin.prev ~/pluxa/bin
+            fi
+            if [ -n "${PREV_RESEARCH_SHA:-}" ] && [ -d ~/pluxa-research/.git ]; then
+              git -C ~/pluxa-research reset --hard "$PREV_RESEARCH_SHA" || true
+            fi
+            if [ -n "${PREV_HUB_IMG_NAME:-}" ] && $DOCKER image inspect pluxa-rollback-hub:prev >/dev/null 2>&1; then
+              $DOCKER tag pluxa-rollback-hub:prev "$PREV_HUB_IMG_NAME" || true
+            fi
+            if [ -n "${PREV_RESEARCH_IMG_NAME:-}" ] && $DOCKER image inspect pluxa-rollback-research:prev >/dev/null 2>&1; then
+              $DOCKER tag pluxa-rollback-research:prev "$PREV_RESEARCH_IMG_NAME" || true
+            fi
+            (cd ~/pluxa && $DOCKER compose -f compose.yml up -d --no-build) || true
+            (cd ~/pluxa-research && $DOCKER compose -f compose.pluxa.yml up -d --no-build) || true
+            verify_health || true
+            rm -f "$ROLLBACK_FILE"
+            $DOCKER rmi pluxa-rollback-hub:prev pluxa-rollback-research:prev >/dev/null 2>&1 || true
+            return 1
+          }
+
+          deploy_and_verify() {
+            cd ~/pluxa || return 1
+            echo "==> Building & starting Pluxa Core..."
+            $DOCKER compose -f compose.yml up -d --build || return 1
+
+            cd ~/pluxa-research || return 1
+            echo "==> Building & starting Pluxa Research (v0.5.0 + LaTeX compiler)..."
+            $DOCKER compose -f compose.pluxa.yml up -d --build || return 1
+
+            verify_health || return 1
+          }
+
+          if deploy_and_verify; then
+            rm -rf ~/pluxa/bin.prev "$ROLLBACK_FILE"
+            $DOCKER rmi pluxa-rollback-hub:prev pluxa-rollback-research:prev >/dev/null 2>&1 || true
+            $DOCKER image prune -f
+          else
+            rollback_release || true
+            exit 1
+          fi
           REMOTE_DEPLOY
