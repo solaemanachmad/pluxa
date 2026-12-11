@@ -390,6 +390,8 @@ impl Db {
             r#"ALTER TABLE runs ADD COLUMN IF NOT EXISTS wandb_url TEXT"#,
             r#"ALTER TABLE runs ADD COLUMN IF NOT EXISTS wandb_status TEXT"#,
             r#"ALTER TABLE runs ADD COLUMN IF NOT EXISTS output_files JSONB"#,
+            r#"ALTER TABLE runs ADD COLUMN IF NOT EXISTS dataset_sources JSONB"#,
+            r#"ALTER TABLE kaggle_approvals ADD COLUMN IF NOT EXISTS dataset_sources JSONB"#,
             r#"CREATE TABLE IF NOT EXISTS github_connections (
                 id TEXT PRIMARY KEY,
                 user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,

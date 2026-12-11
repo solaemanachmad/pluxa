@@ -197,7 +197,8 @@ pub async fn mcp_handler(
                             "source_repo": { "type": "string" },
                             "source_path": { "type": "string" },
                             "revision": { "type": "string" },
-                            "accelerator": { "type": "string", "enum": ["cpu", "gpu", "tpu"] }
+                            "accelerator": { "type": "string", "enum": ["cpu", "gpu", "tpu"] },
+                            "dataset_sources": { "type": "array", "items": { "type": "string" }, "description": "Kaggle datasets (owner/slug) to attach as inputs. Omit to keep the notebook's current datasets; [] detaches all. Each must be readable by the connected account (shared or public)." }
                         },
                         "required": ["target"]
                     }),
@@ -216,6 +217,7 @@ pub async fn mcp_handler(
                             "source_path": { "type": "string" },
                             "revision": { "type": "string" },
                             "accelerator": { "type": "string", "enum": ["cpu", "gpu", "tpu"] },
+                            "dataset_sources": { "type": "array", "items": { "type": "string" }, "description": "Kaggle datasets (owner/slug) to attach as inputs. Omit to keep the notebook's current datasets; [] detaches all. Each must be readable by the connected account (shared or public)." },
                             "idempotency_key": { "type": "string" },
                             "approval_id": { "type": "string" }
                         },

@@ -536,6 +536,7 @@ pub struct KaggleApproval {
     pub source_path: String,
     pub revision: String,
     pub accelerator: String,
+    pub dataset_sources: Option<Value>,
     pub expires_at: DateTime<Utc>,
     pub consumed_at: Option<DateTime<Utc>>,
 }
@@ -551,6 +552,7 @@ impl KaggleApproval {
             source_path: row.get("source_path"),
             revision: row.get("revision"),
             accelerator: row.get("accelerator"),
+            dataset_sources: row.try_get("dataset_sources").ok().flatten(),
             expires_at: row.get("expires_at"),
             consumed_at: row.get("consumed_at"),
         }
@@ -1057,12 +1059,54 @@ impl KaggleClient {
         }))
     }
 
+    /// Verifies that every dataset is readable with these credentials so a
+    /// missing share fails early with an actionable message.
+    pub async fn check_datasets(
+        &self,
+        creds: &KaggleCredentials,
+        username: &str,
+        datasets: &[String],
+    ) -> Result<(), String> {
+        for reference in datasets {
+            let Some((owner, slug)) = reference.split_once('/') else {
+                return Err(format!("Dataset \"{reference}\" must use owner/slug."));
+            };
+            match self
+                .call(
+                    creds,
+                    "get_dataset_info",
+                    json!({"ownerSlug": owner, "datasetSlug": slug}),
+                )
+                .await
+            {
+                Err(McpError::Unauthorized) => {
+                    let account = if username.is_empty() {
+                        "this Kaggle account".to_string()
+                    } else {
+                        format!("Kaggle account @{username}")
+                    };
+                    return Err(format!(
+                        "Dataset {reference} is not accessible to {account}. Share it with that account (dataset Settings → Sharing) or make it public."
+                    ));
+                }
+                Err(McpError::NotFound) => {
+                    return Err(format!(
+                        "Dataset {reference} was not found. Check the owner/slug, and share it with this account if it is private."
+                    ));
+                }
+                _ => {}
+            }
+        }
+        Ok(())
+    }
+
     async fn push_notebook(
         &self,
         creds: &KaggleCredentials,
         target: &str,
         action: &str,
         accelerator: &str,
+        datasets: Option<&[String]>,
         source: String,
     ) -> KaggleSubmitOutcome {
         let (owner, slug) = target
@@ -1137,10 +1181,21 @@ impl KaggleClient {
                     "This Kaggle notebook already exists. Choose a new name.".into(),
                 )
             }
+            (_, Err(McpError::Unauthorized)) => {
+                return KaggleSubmitOutcome::Rejected(format!(
+                    "Kaggle denied access while reading notebook {target} (get_notebook_info). Check that this connection's token is valid and owns the notebook."
+                ))
+            }
             (_, Err(err)) => return KaggleSubmitOutcome::Rejected(err.to_string()),
             _ => return KaggleSubmitOutcome::Rejected("Unsupported notebook action.".into()),
         }
+        if let Some(list) = datasets {
+            request["datasetDataSources"] = json!(list);
+        }
         match self.call(creds, "save_notebook", request).await {
+            Err(McpError::Unauthorized) => KaggleSubmitOutcome::Rejected(format!(
+                "Kaggle denied saving notebook {target} (save_notebook). Likely causes: an attached dataset is not shared with this account, the token lacks access, or the account needs phone verification for GPU/internet."
+            )),
             Ok(body)
                 if body
                     .get("error")
@@ -1603,6 +1658,8 @@ pub struct ApprovalRequest {
     pub revision: String,
     #[serde(default = "default_cpu")]
     pub accelerator: String,
+    #[serde(default)]
+    pub dataset_sources: Option<Vec<String>>,
 }
 
 #[derive(Deserialize)]
@@ -1617,6 +1674,8 @@ pub struct SubmitKaggleRun {
     pub revision: String,
     #[serde(default = "default_cpu")]
     pub accelerator: String,
+    #[serde(default)]
+    pub dataset_sources: Option<Vec<String>>,
     pub idempotency_key: String,
     pub approval_id: Option<String>,
 }
@@ -1629,6 +1688,48 @@ pub struct LinkWandbInput {
     pub url: Option<String>,
     #[serde(default = "default_wandb_linked")]
     pub status: String,
+}
+
+/// Canonicalises attached dataset references (`owner/slug`): lowercase,
+/// deduplicated and sorted so approvals and idempotency hashes are stable.
+/// `None` keeps the notebook's existing datasets; `Some(vec![])` detaches all.
+fn normalize_datasets(input: Option<&[String]>) -> Result<Option<Vec<String>>, String> {
+    let Some(list) = input else {
+        return Ok(None);
+    };
+    if list.len() > 20 {
+        return Err("Attach at most 20 datasets.".to_string());
+    }
+    let mut out: Vec<String> = Vec::new();
+    for item in list {
+        let norm = item.trim().to_lowercase();
+        if norm.is_empty() {
+            continue;
+        }
+        if !valid_notebook(&norm) {
+            return Err(format!(
+                "Dataset \"{norm}\" must use owner/dataset-slug format."
+            ));
+        }
+        if !out.contains(&norm) {
+            out.push(norm);
+        }
+    }
+    out.sort();
+    Ok(Some(out))
+}
+
+fn datasets_json(datasets: &Option<Vec<String>>) -> Option<Value> {
+    datasets.as_ref().map(|list| json!(list))
+}
+
+fn datasets_from_json(value: &Option<Value>) -> Option<Vec<String>> {
+    value.as_ref().and_then(Value::as_array).map(|items| {
+        items
+            .iter()
+            .filter_map(|item| item.as_str().map(str::to_string))
+            .collect()
+    })
 }
 
 fn default_cpu() -> String {
@@ -2198,7 +2299,8 @@ async fn issue_approval_core(
     if let Err(err) = source_url(&req.source_repo, &req.source_path, &req.revision) {
         return Err((StatusCode::BAD_REQUEST, err.to_string()));
     }
-    let (kaggle_username, _, _) = load_connection_creds(state, user_id, &req.connection_id).await?;
+    let (kaggle_username, creds, _) =
+        load_connection_creds(state, user_id, &req.connection_id).await?;
     let target_owner = req.target.split_once('/').map(|(o, _)| o).unwrap_or("");
     if kaggle_username.is_empty() || target_owner != kaggle_username {
         return Err((
@@ -2206,11 +2308,21 @@ async fn issue_approval_core(
             "Write target must belong to the verified Kaggle account.".to_string(),
         ));
     }
+    let datasets = normalize_datasets(req.dataset_sources.as_deref())
+        .map_err(|msg| (StatusCode::BAD_REQUEST, msg))?;
+    if let (Some(list), Some(service)) = (datasets.as_deref(), state.kaggle.as_ref()) {
+        service
+            .0
+            .client
+            .check_datasets(&creds, &kaggle_username, list)
+            .await
+            .map_err(|msg| (StatusCode::UNPROCESSABLE_ENTITY, msg))?;
+    }
     let id = format!("kga_{}", Uuid::new_v4());
     let expires_at = Utc::now() + ChronoDuration::minutes(5);
     let row = query(
-        "INSERT INTO kaggle_approvals (id, user_id, connection_id, action, target, source_repo, source_path, revision, accelerator, expires_at)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+        "INSERT INTO kaggle_approvals (id, user_id, connection_id, action, target, source_repo, source_path, revision, accelerator, expires_at, dataset_sources)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
          RETURNING *",
     )
     .bind(&id)
@@ -2223,6 +2335,7 @@ async fn issue_approval_core(
     .bind(&req.revision)
     .bind(&req.accelerator)
     .bind(expires_at)
+    .bind(datasets_json(&datasets))
     .fetch_one(state.db.pool())
     .await
     .map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, "Could not issue approval.".to_string()))?;
@@ -2289,6 +2402,10 @@ async fn submit_run_core(
         ));
     }
 
+    let datasets = normalize_datasets(req.dataset_sources.as_deref())
+        .map_err(|msg| (StatusCode::BAD_REQUEST, msg))?;
+    let datasets_value = datasets_json(&datasets);
+
     let mut tx = state.db.pool().begin().await.map_err(|_| {
         (
             StatusCode::INTERNAL_SERVER_ERROR,
@@ -2317,6 +2434,10 @@ async fn submit_run_core(
         &req.source_path,
         &req.revision,
         &req.accelerator,
+        &datasets_value
+            .as_ref()
+            .map(Value::to_string)
+            .unwrap_or_else(|| "inherit".to_string()),
     ] {
         hasher.update(part.as_bytes());
         hasher.update([0]);
@@ -2369,6 +2490,7 @@ async fn submit_run_core(
                AND source_path = $7
                AND revision = $8
                AND accelerator = $9
+               AND dataset_sources IS NOT DISTINCT FROM $10
                AND consumed_at IS NULL
                AND expires_at > NOW()
              RETURNING id",
@@ -2382,6 +2504,7 @@ async fn submit_run_core(
         .bind(&req.source_path)
         .bind(&req.revision)
         .bind(&req.accelerator)
+        .bind(&datasets_value)
         .fetch_optional(&mut *tx)
         .await
         .map_err(|_| {
@@ -2402,8 +2525,8 @@ async fn submit_run_core(
     let id = format!("run_{}", Uuid::new_v4());
     let corr = format!("pluxa-kg-{}", &id[4..16]);
     let row = query(
-        "INSERT INTO runs (id, user_id, provider, target, workflow, git_ref, revision, idempotency_key, request_hash, correlation_id, connection_id, accelerator, wandb_status)
-         VALUES ($1, $2, 'kaggle', $3, $4, $5, $6, $7, $8, $9, $10, $11, 'none')
+        "INSERT INTO runs (id, user_id, provider, target, workflow, git_ref, revision, idempotency_key, request_hash, correlation_id, connection_id, accelerator, wandb_status, dataset_sources)
+         VALUES ($1, $2, 'kaggle', $3, $4, $5, $6, $7, $8, $9, $10, $11, 'none', $12)
          RETURNING *",
     )
     .bind(&id)
@@ -2417,6 +2540,7 @@ async fn submit_run_core(
     .bind(&corr)
     .bind(&req.connection_id)
     .bind(&req.accelerator)
+    .bind(&datasets_value)
     .fetch_one(&mut *tx)
     .await
     .map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, "Could not save Kaggle run.".to_string()))?;
@@ -2621,8 +2745,16 @@ async fn step(state: &AppState) -> Result<()> {
                     return Ok(());
                 }
             };
+        let datasets = datasets_from_json(&run.dataset_sources);
+        if let Some(list) = datasets.as_deref() {
+            if let Err(msg) = client.check_datasets(&creds, &username, list).await {
+                finish_kaggle_run(state, &run.id, &lease, "failed", None, Some(&msg), None)
+                    .await?;
+                return Ok(());
+            }
+        }
         match client
-            .push_notebook(&creds, &run.target, action, accel, source)
+            .push_notebook(&creds, &run.target, action, accel, datasets.as_deref(), source)
             .await
         {
             KaggleSubmitOutcome::Accepted { external_id, .. } => {
@@ -2818,6 +2950,8 @@ pub struct SubmitBatchItem {
     pub revision: String,
     #[serde(default = "default_cpu")]
     pub accelerator: String,
+    #[serde(default)]
+    pub dataset_sources: Option<Vec<String>>,
 }
 
 #[derive(Deserialize)]
@@ -2850,6 +2984,7 @@ pub async fn submit_batch(
             source_path: item.source_path,
             revision: item.revision,
             accelerator: item.accelerator,
+            dataset_sources: item.dataset_sources,
             idempotency_key: format!("{}:{}", batch.idempotency_key.trim(), idx),
             approval_id: None,
         };
@@ -3032,6 +3167,12 @@ pub async fn mcp_prepare_run(
         requested_rev.to_string()
     };
 
+    let dataset_args: Option<Vec<String>> = args.get("dataset_sources").and_then(Value::as_array).map(|items| {
+        items
+            .iter()
+            .filter_map(|item| item.as_str().map(str::to_string))
+            .collect()
+    });
     let req = ApprovalRequest {
         connection_id: conn_id,
         action,
@@ -3040,11 +3181,21 @@ pub async fn mcp_prepare_run(
         source_path,
         revision,
         accelerator,
+        dataset_sources: dataset_args,
     };
-    let (kaggle_username, _, _) =
+    let (kaggle_username, creds, _) =
         load_connection_creds(state, &principal.user_id, &req.connection_id)
             .await
             .map_err(|(_, msg)| anyhow!(msg))?;
+    let datasets = normalize_datasets(req.dataset_sources.as_deref()).map_err(|msg| anyhow!(msg))?;
+    if let (Some(list), Some(service)) = (datasets.as_deref(), state.kaggle.as_ref()) {
+        service
+            .0
+            .client
+            .check_datasets(&creds, &kaggle_username, list)
+            .await
+            .map_err(|msg| anyhow!(msg))?;
+    }
     ensure!(
         valid_notebook(&req.target),
         "Target must be in owner/slug format."
@@ -3071,7 +3222,8 @@ pub async fn mcp_prepare_run(
             "source_repo": req.source_repo,
             "source_path": req.source_path,
             "revision": req.revision,
-            "accelerator": req.accelerator
+            "accelerator": req.accelerator,
+            "dataset_sources": datasets
         }
     }))
 }
@@ -3112,6 +3264,18 @@ pub async fn mcp_get_run(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn normalizes_dataset_sources() {
+        assert_eq!(normalize_datasets(None), Ok(None));
+        assert_eq!(normalize_datasets(Some(&[])), Ok(Some(vec![])));
+        let input = vec![" Bob/Data ".to_string(), "alice/x".into(), "bob/data".into(), "".into()];
+        assert_eq!(
+            normalize_datasets(Some(&input)),
+            Ok(Some(vec!["alice/x".to_string(), "bob/data".to_string()]))
+        );
+        assert!(normalize_datasets(Some(&["nope".to_string()])).is_err());
+    }
+
     use super::*;
     use axum::{routing::post, Router};
     use tokio::net::TcpListener;
@@ -3198,6 +3362,7 @@ mod tests {
                 "alice/train-one",
                 "push",
                 accel,
+                None,
                 "approved source".into(),
             )
         };
