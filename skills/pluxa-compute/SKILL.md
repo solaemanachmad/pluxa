@@ -28,6 +28,7 @@ Use this skill whenever the user wants to run, push, or monitor ML training or n
    - Call `kaggle_run_batch` again with the identical arguments plus `confirm: true` and the returned `approval_ids`. Each approval is single-use and expires after 5 minutes.
    - Check `submitted` / `failed` in the response, then monitor all runs with `jobs_status` (which now includes `runs`) or `kaggle_get_run` per run ID.
    - Never reuse an `idempotency_key` with different parameters; reuse the same key on a retry to avoid duplicate runs.
+   - Private datasets shared with the account are supported: pass the bare `owner/dataset-slug` in `dataset_sources`. Hub attaches them through Kaggle's REST `kernels/push` path, so the notebook sees them under `/kaggle/input`. A quick-save version is used first when sources are attached, then the normal save-and-run version starts the run.
 6. **Close the loop in Pluxa Research**:
    - After `jobs_status` / `kaggle_get_run` show `completed`, save one concise note per batch with `research-notes` (`action="save"`), including the project, source repo + pinned SHA, notebook target, accelerator, dataset slugs, key metrics, and W&B/output links.
    - Use `research-kb` only for reference material; raw run results belong in notes so the Research Studio stays searchable without polluting the literature store.
