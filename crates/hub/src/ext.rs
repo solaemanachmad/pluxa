@@ -88,26 +88,21 @@ fn post_mcp(
     req
 }
 
-/// Parses either a direct JSON-RPC response or a Streamable HTTP `text/event-stream` (`data: {...}`) payload.
-async fn parse_mcp_response(resp: Response) -> Result<(Option<String>, Value)> {
-    let sid = resp
-        .headers()
-        .get("mcp-session-id")
-        .and_then(|v| v.to_str().ok())
-        .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty());
-    let content_type = resp
-        .headers()
-        .get("content-type")
-        .and_then(|v| v.to_str().ok())
-        .unwrap_or("")
-        .to_ascii_lowercase();
-    let text = resp.text().await?;
+fn remaining_budget(deadline: tokio::time::Instant) -> Result<Duration> {
+    let rem = deadline.saturating_duration_since(tokio::time::Instant::now());
+    if rem.is_zero() {
+        return Err(anyhow!("timeout"));
+    }
+    Ok(rem)
+}
+
+fn parse_mcp_payload(content_type: &str, text: &str) -> Result<Value> {
     let trimmed = text.trim();
     if trimmed.is_empty() {
-        return Ok((sid, json!({})));
+        return Ok(json!({}));
     }
-    if content_type.contains("text/event-stream") || trimmed.starts_with("event:") || trimmed.starts_with("data:") {
+    let ct = content_type.to_ascii_lowercase();
+    if ct.contains("text/event-stream") || trimmed.starts_with("event:") || trimmed.starts_with("data:") {
         let mut last_json: Option<Value> = None;
         for line in trimmed.lines() {
             let l = line.trim();
@@ -122,15 +117,100 @@ async fn parse_mcp_response(resp: Response) -> Result<(Option<String>, Value)> {
             }
         }
         if let Some(val) = last_json {
-            return Ok((sid, val));
+            return Ok(val);
         }
         return Err(anyhow!("Could not parse SSE JSON-RPC payload from extension"));
     }
-    let val: Value = serde_json::from_str(trimmed)?;
+    Ok(serde_json::from_str(trimmed)?)
+}
+
+/// Parses either a direct JSON-RPC response or a Streamable HTTP `text/event-stream` (`data: {...}`) payload.
+async fn parse_mcp_response(resp: Response) -> Result<(Option<String>, Value)> {
+    let sid = resp
+        .headers()
+        .get("mcp-session-id")
+        .and_then(|v| v.to_str().ok())
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+    let content_type = resp
+        .headers()
+        .get("content-type")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("")
+        .to_string();
+    let text = resp.text().await?;
+    let val = parse_mcp_payload(&content_type, &text)?;
     Ok((sid, val))
 }
 
-async fn init_session(ext: &ExtensionRow) -> Result<(Option<String>, Value)> {
+/// Identifies HTTP responses that unambiguously signal an expired or unknown MCP session.
+fn is_expired_session_response(status: u16, body: &str) -> bool {
+    if status == 404 {
+        return true;
+    }
+    if status == 400 {
+        let lower = body.to_ascii_lowercase();
+        let mentions_session = lower.contains("session");
+        let mentions_expiry = [
+            "expired",
+            "invalid",
+            "not found",
+            "unknown",
+            "missing",
+            "terminated",
+            "closed",
+            "no active",
+        ]
+        .iter()
+        .any(|kw| lower.contains(kw));
+        return mentions_session && mentions_expiry;
+    }
+    false
+}
+
+/// Determines whether a `tools/call` operation has explicit idempotency/read-only guarantees.
+fn is_idempotent_tool(raw_name: &str, annotations: Option<&Value>) -> bool {
+    if let Some(ann) = annotations {
+        if ann.get("readOnlyHint").and_then(Value::as_bool) == Some(true)
+            || ann.get("idempotentHint").and_then(Value::as_bool) == Some(true)
+        {
+            return true;
+        }
+        if ann.get("readOnlyHint").and_then(Value::as_bool) == Some(false)
+            && ann.get("idempotentHint").and_then(Value::as_bool) == Some(false)
+        {
+            return false;
+        }
+    }
+    let norm = raw_name.trim().to_ascii_lowercase().replace('_', "-");
+    norm.split('-').any(|part| {
+        matches!(
+            part,
+            "list"
+                | "get"
+                | "read"
+                | "search"
+                | "find"
+                | "status"
+                | "snapshot"
+                | "screenshot"
+                | "health"
+                | "verify"
+                | "check"
+                | "tabs"
+                | "inspect"
+                | "bib"
+                | "cite"
+                | "ping"
+        )
+    })
+}
+
+async fn init_session_before(
+    ext: &ExtensionRow,
+    deadline: tokio::time::Instant,
+) -> Result<(Option<String>, Value)> {
+    let rem = remaining_budget(deadline)?;
     let body = json!({
         "jsonrpc": "2.0",
         "id": Uuid::new_v4().to_string(),
@@ -144,7 +224,11 @@ async fn init_session(ext: &ExtensionRow) -> Result<(Option<String>, Value)> {
             }
         }
     });
-    let resp = post_mcp(&client(6), ext, &body, None).send().await?;
+    let init_budget = rem.min(Duration::from_secs(6));
+    let http = client(init_budget.as_secs().max(1) + 1);
+    let resp = tokio::time::timeout(init_budget, post_mcp(&http, ext, &body, None).send())
+        .await
+        .map_err(|_| anyhow!("timeout"))??;
     if !resp.status().is_success() {
         return Err(anyhow!(
             "Extension '{}' initialize returned HTTP {}",
@@ -152,24 +236,46 @@ async fn init_session(ext: &ExtensionRow) -> Result<(Option<String>, Value)> {
             resp.status()
         ));
     }
-    let (sid, payload) = parse_mcp_response(resp).await?;
+    let parse_budget = remaining_budget(deadline)?;
+    let (sid, payload) = tokio::time::timeout(parse_budget, parse_mcp_response(resp))
+        .await
+        .map_err(|_| anyhow!("timeout"))??;
     if let Some(ref s) = sid {
         set_cached_session(ext, s.clone()).await;
-        let notif = json!({
-            "jsonrpc": "2.0",
-            "method": "notifications/initialized",
-            "params": {}
-        });
-        let _ = post_mcp(&client(3), ext, &notif, Some(s)).send().await;
+        if let Ok(notif_rem) = remaining_budget(deadline) {
+            let notif_budget = notif_rem.min(Duration::from_secs(2));
+            let notif = json!({
+                "jsonrpc": "2.0",
+                "method": "notifications/initialized",
+                "params": {}
+            });
+            let _ = tokio::time::timeout(
+                notif_budget,
+                post_mcp(&client(3), ext, &notif, Some(s)).send(),
+            )
+            .await;
+        }
     }
     Ok((sid, payload))
 }
 
-async fn ensure_session(ext: &ExtensionRow) -> Option<String> {
+async fn init_session(ext: &ExtensionRow) -> Result<(Option<String>, Value)> {
+    init_session_before(ext, tokio::time::Instant::now() + Duration::from_secs(8)).await
+}
+
+async fn ensure_session_before(
+    ext: &ExtensionRow,
+    deadline: tokio::time::Instant,
+) -> Result<Option<String>> {
     if let Some(sid) = get_cached_session(ext).await {
-        return Some(sid);
+        return Ok(Some(sid));
     }
-    init_session(ext).await.ok().and_then(|(sid, _)| sid)
+    match init_session_before(ext, deadline).await {
+        Ok((sid, _)) => Ok(sid),
+        Err(err) if err.to_string() == "timeout" => Err(err),
+        // Stateless MCP servers that don't require initialize can still answer direct requests.
+        Err(_) => Ok(None),
+    }
 }
 
 /// Pings an extension's health URL (or MCP endpoint) with a short timeout.
@@ -253,29 +359,81 @@ pub async fn discover(ext: &ExtensionRow) -> Result<Capabilities> {
     })
 }
 
-async fn send_with_session_retry(
-    ext: &ExtensionRow,
-    body: &Value,
-    timeout: Duration,
-) -> Result<Response> {
-    let http = client(timeout.as_secs().max(1) + 2);
-    let sid = ensure_session(ext).await;
-    let resp = tokio::time::timeout(timeout, post_mcp(&http, ext, body, sid.as_deref()).send())
+struct McpCallResponse {
+    status: reqwest::StatusCode,
+    session_id: Option<String>,
+    content_type: String,
+    body_text: String,
+}
+
+async fn read_mcp_http_response(
+    resp: Response,
+    deadline: tokio::time::Instant,
+) -> Result<McpCallResponse> {
+    let status = resp.status();
+    let session_id = resp
+        .headers()
+        .get("mcp-session-id")
+        .and_then(|v| v.to_str().ok())
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+    let content_type = resp
+        .headers()
+        .get("content-type")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("")
+        .to_string();
+    let rem = remaining_budget(deadline)?;
+    let body_text = tokio::time::timeout(rem, resp.text())
         .await
         .map_err(|_| anyhow!("timeout"))??;
-    if matches!(resp.status().as_u16(), 400 | 404) && sid.is_some() {
+    Ok(McpCallResponse {
+        status,
+        session_id,
+        content_type,
+        body_text,
+    })
+}
+
+/// Sends an MCP JSON-RPC request under a single overall `deadline`.
+/// Clears cached sessions only when an expired/unknown session response is explicitly identified,
+/// and replays the request only when `allow_retry_on_expired_session` is true (idempotent operations).
+async fn send_mcp_with_deadline(
+    ext: &ExtensionRow,
+    body: &Value,
+    deadline: tokio::time::Instant,
+    allow_retry_on_expired_session: bool,
+) -> Result<McpCallResponse> {
+    let sid = ensure_session_before(ext, deadline).await?;
+    let rem = remaining_budget(deadline)?;
+    let http = client(rem.as_secs().max(1) + 2);
+    let resp = tokio::time::timeout(rem, post_mcp(&http, ext, body, sid.as_deref()).send())
+        .await
+        .map_err(|_| anyhow!("timeout"))??;
+    let first = read_mcp_http_response(resp, deadline).await?;
+
+    if sid.is_some() && is_expired_session_response(first.status.as_u16(), &first.body_text) {
         clear_cached_session(ext).await;
-        if let Ok((new_sid, _)) = init_session(ext).await {
-            let retry = tokio::time::timeout(
-                timeout,
-                post_mcp(&http, ext, body, new_sid.as_deref()).send(),
-            )
-            .await
-            .map_err(|_| anyhow!("timeout"))??;
-            return Ok(retry);
+        if !allow_retry_on_expired_session {
+            return Err(anyhow!(
+                "Extension '{}' session expired (HTTP {}); stale session cleared without replaying non-idempotent call",
+                ext.slug,
+                first.status
+            ));
         }
+        let (new_sid, _) = init_session_before(ext, deadline).await?;
+        let retry_rem = remaining_budget(deadline)?;
+        let retry_http = client(retry_rem.as_secs().max(1) + 2);
+        let retry_resp = tokio::time::timeout(
+            retry_rem,
+            post_mcp(&retry_http, ext, body, new_sid.as_deref()).send(),
+        )
+        .await
+        .map_err(|_| anyhow!("timeout"))??;
+        return read_mcp_http_response(retry_resp, deadline).await;
     }
-    Ok(resp)
+
+    Ok(first)
 }
 
 /// Fetches tools from an external Streamable HTTP MCP extension and exposes namespaced tool names.
@@ -286,19 +444,20 @@ pub async fn list_remote_tools(ext: &ExtensionRow) -> Result<Vec<ToolSpec>> {
         "method": "tools/list",
         "params": {}
     });
-    let resp = send_with_session_retry(ext, &body, Duration::from_secs(8)).await?;
-    if !resp.status().is_success() {
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(8);
+    let resp = send_mcp_with_deadline(ext, &body, deadline, true).await?;
+    if !resp.status.is_success() {
         return Err(anyhow!(
             "Extension '{}' returned HTTP {}",
             ext.slug,
-            resp.status()
+            resp.status
         ));
     }
 
-    let (sid, payload) = parse_mcp_response(resp).await?;
-    if let Some(s) = sid {
+    if let Some(s) = resp.session_id {
         set_cached_session(ext, s).await;
     }
+    let payload = parse_mcp_payload(&resp.content_type, &resp.body_text)?;
     let list = payload
         .get("result")
         .and_then(|r| r.get("tools"))
@@ -329,32 +488,43 @@ pub async fn list_remote_tools(ext: &ExtensionRow) -> Result<Vec<ToolSpec>> {
     Ok(out)
 }
 
-/// Resolves a clean kebab-case suffix back to the remote extension's native tool name (e.g. `search-papers` -> `search_papers`).
-async fn resolve_remote_tool_name(ext: &ExtensionRow, suffix: &str) -> String {
+/// Resolves a clean kebab-case suffix back to the remote extension's native tool name and annotations
+/// within the caller's shared deadline.
+async fn resolve_remote_tool(
+    ext: &ExtensionRow,
+    suffix: &str,
+    deadline: tokio::time::Instant,
+) -> (String, Option<Value>) {
     let body = json!({
         "jsonrpc": "2.0",
         "id": 1,
         "method": "tools/list",
         "params": {}
     });
-    if let Ok(resp) = send_with_session_retry(ext, &body, Duration::from_secs(5)).await {
-        if let Ok((_, payload)) = parse_mcp_response(resp).await {
-            if let Some(list) = payload
-                .get("result")
-                .and_then(|r| r.get("tools"))
-                .and_then(|t| t.as_array())
-            {
-                for item in list {
-                    if let Some(raw) = item.get("name").and_then(|v| v.as_str()) {
-                        if raw == suffix || raw.replace('_', "-") == suffix {
-                            return raw.to_string();
+    let list_deadline = deadline.min(tokio::time::Instant::now() + Duration::from_secs(5));
+    if let Ok(resp) = send_mcp_with_deadline(ext, &body, list_deadline, true).await {
+        if resp.status.is_success() {
+            if let Some(s) = resp.session_id {
+                set_cached_session(ext, s).await;
+            }
+            if let Ok(payload) = parse_mcp_payload(&resp.content_type, &resp.body_text) {
+                if let Some(list) = payload
+                    .get("result")
+                    .and_then(|r| r.get("tools"))
+                    .and_then(|t| t.as_array())
+                {
+                    for item in list {
+                        if let Some(raw) = item.get("name").and_then(|v| v.as_str()) {
+                            if raw == suffix || raw.replace('_', "-") == suffix {
+                                return (raw.to_string(), item.get("annotations").cloned());
+                            }
                         }
                     }
                 }
             }
         }
     }
-    suffix.replace('-', "_")
+    (suffix.replace('-', "_"), None)
 }
 
 async fn notify_cancel(ext: &ExtensionRow, request_id: &str, reason: &str) {
@@ -403,7 +573,9 @@ pub async fn call_with_timeout(
     args: Value,
     timeout: Duration,
 ) -> Result<ToolResult> {
-    let raw_tool = resolve_remote_tool_name(ext, tool_suffix).await;
+    let deadline = tokio::time::Instant::now() + timeout;
+    let (raw_tool, annotations) = resolve_remote_tool(ext, tool_suffix, deadline).await;
+    let allow_session_retry = is_idempotent_tool(&raw_tool, annotations.as_ref());
     let req_id = Uuid::new_v4().to_string();
     let body = json!({
         "jsonrpc": "2.0",
@@ -415,7 +587,7 @@ pub async fn call_with_timeout(
         }
     });
 
-    let resp = match send_with_session_retry(ext, &body, timeout).await {
+    let resp = match send_mcp_with_deadline(ext, &body, deadline, allow_session_retry).await {
         Ok(res) => res,
         Err(err) if err.to_string() == "timeout" => {
             notify_cancel(ext, &req_id, "timeout").await;
@@ -428,18 +600,18 @@ pub async fn call_with_timeout(
         Err(err) => return Err(err),
     };
 
-    if !resp.status().is_success() {
+    if !resp.status.is_success() {
         return Err(anyhow!(
             "Extension '{}' returned HTTP {}",
             ext.slug,
-            resp.status()
+            resp.status
         ));
     }
 
-    let (sid, payload) = parse_mcp_response(resp).await?;
-    if let Some(s) = sid {
+    if let Some(s) = resp.session_id {
         set_cached_session(ext, s).await;
     }
+    let payload = parse_mcp_payload(&resp.content_type, &resp.body_text)?;
     if let Some(err) = payload.get("error") {
         let code = err.get("code").and_then(Value::as_i64);
         let msg = err
@@ -665,5 +837,156 @@ mod tests {
             .unwrap()
             .iter()
             .all(|v| v == PROTOCOL_VERSION));
+    }
+
+    #[test]
+    fn expired_session_and_idempotency_classification() {
+        assert!(is_expired_session_response(404, ""));
+        assert!(is_expired_session_response(400, "Session expired or invalid"));
+        assert!(!is_expired_session_response(400, "Missing required argument 'url'"));
+        assert!(!is_expired_session_response(500, "Session store offline"));
+
+        assert!(is_idempotent_tool("browser_snapshot", None));
+        assert!(!is_idempotent_tool("submit_order", None));
+        assert!(is_idempotent_tool(
+            "submit_order",
+            Some(&json!({ "idempotentHint": true }))
+        ));
+        assert!(!is_idempotent_tool(
+            "browser_snapshot",
+            Some(&json!({ "readOnlyHint": false, "idempotentHint": false }))
+        ));
+    }
+
+    #[tokio::test]
+    async fn session_retry_enforces_single_deadline_and_idempotency() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        #[derive(Default)]
+        struct RetryMock {
+            calls: AtomicUsize,
+            inits: AtomicUsize,
+        }
+
+        async fn handler(
+            State(st): State<Arc<RetryMock>>,
+            headers: HeaderMap,
+            Json(body): Json<Value>,
+        ) -> axum::response::Response {
+            let method = body["method"].as_str().unwrap_or("");
+            let id = body["id"].clone();
+            let sid = headers
+                .get("mcp-session-id")
+                .and_then(|v| v.to_str().ok())
+                .unwrap_or("");
+
+            match method {
+                "initialize" => {
+                    let n = st.inits.fetch_add(1, Ordering::SeqCst) + 1;
+                    (
+                        StatusCode::OK,
+                        [("mcp-session-id", format!("sess-{n}"))],
+                        Json(json!({
+                            "jsonrpc": "2.0",
+                            "id": id,
+                            "result": { "protocolVersion": PROTOCOL_VERSION, "capabilities": { "tools": {} } }
+                        })),
+                    )
+                        .into_response()
+                }
+                "notifications/initialized" => StatusCode::ACCEPTED.into_response(),
+                "tools/list" => Json(json!({
+                    "jsonrpc": "2.0",
+                    "id": id,
+                    "result": {
+                        "tools": [
+                            { "name": "browser_snapshot", "annotations": { "readOnlyHint": true } },
+                            { "name": "submit_order", "annotations": { "readOnlyHint": false, "idempotentHint": false } },
+                            { "name": "bad_args", "annotations": { "readOnlyHint": true } },
+                            { "name": "slow_snapshot", "annotations": { "readOnlyHint": true } }
+                        ]
+                    }
+                }))
+                .into_response(),
+                "tools/call" => {
+                    let name = body["params"]["name"].as_str().unwrap_or("");
+                    st.calls.fetch_add(1, Ordering::SeqCst);
+                    match name {
+                        "bad_args" => (StatusCode::BAD_REQUEST, "Invalid parameter: url").into_response(),
+                        "submit_order" => (StatusCode::NOT_FOUND, "Unknown session").into_response(),
+                        "browser_snapshot" => {
+                            if sid == "stale-sess" {
+                                (StatusCode::NOT_FOUND, "Session expired").into_response()
+                            } else {
+                                Json(json!({
+                                    "jsonrpc": "2.0",
+                                    "id": id,
+                                    "result": { "content": [{ "type": "text", "text": "recovered-ok" }] }
+                                }))
+                                .into_response()
+                            }
+                        }
+                        "slow_snapshot" => {
+                            tokio::time::sleep(Duration::from_millis(90)).await;
+                            (StatusCode::NOT_FOUND, "Session expired").into_response()
+                        }
+                        _ => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+                    }
+                }
+                _ => Json(json!({})).into_response(),
+            }
+        }
+
+        let st = Arc::new(RetryMock::default());
+        let app = Router::new()
+            .route("/mcp", post(handler))
+            .with_state(st.clone());
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            axum::serve(listener, app).await.unwrap();
+        });
+
+        let mut ext = ext_row(format!("http://{addr}/mcp"));
+        ext.id = format!("ext-retry-{}", Uuid::new_v4());
+
+        // 1. Generic HTTP 400 (validation error) is NOT retried even on a read-only tool.
+        set_cached_session(&ext, "sess-valid".into()).await;
+        st.calls.store(0, Ordering::SeqCst);
+        let err_400 = call_with_timeout(&ext, "bad-args", json!({}), Duration::from_secs(2))
+            .await
+            .unwrap_err();
+        assert!(err_400.to_string().contains("400"));
+        assert_eq!(st.calls.load(Ordering::SeqCst), 1);
+
+        // 2. Expired session (404) on non-idempotent tool clears cache and does NOT replay.
+        set_cached_session(&ext, "stale-sess".into()).await;
+        st.calls.store(0, Ordering::SeqCst);
+        let err_non_idem =
+            call_with_timeout(&ext, "submit-order", json!({}), Duration::from_secs(2))
+                .await
+                .unwrap_err();
+        assert!(err_non_idem.to_string().contains("non-idempotent"));
+        assert_eq!(st.calls.load(Ordering::SeqCst), 1);
+        assert!(get_cached_session(&ext).await.is_none());
+
+        // 3. Expired session (404) on idempotent tool re-initializes session and succeeds.
+        set_cached_session(&ext, "stale-sess".into()).await;
+        st.calls.store(0, Ordering::SeqCst);
+        let ok = call_with_timeout(&ext, "browser-snapshot", json!({}), Duration::from_secs(2))
+            .await
+            .unwrap();
+        assert_eq!(ok.content[0].text.as_deref(), Some("recovered-ok"));
+        assert_eq!(st.calls.load(Ordering::SeqCst), 2);
+
+        // 4. Single deadline prevents retry from extending total timeout budget.
+        set_cached_session(&ext, "stale-sess".into()).await;
+        let started = std::time::Instant::now();
+        let err_to =
+            call_with_timeout(&ext, "slow-snapshot", json!({}), Duration::from_millis(120))
+                .await
+                .unwrap_err();
+        assert!(err_to.to_string().contains("timed out"));
+        assert!(started.elapsed() < Duration::from_millis(350));
     }
 }

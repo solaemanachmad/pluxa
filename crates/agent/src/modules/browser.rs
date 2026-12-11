@@ -50,7 +50,8 @@ impl Module for BrowserModule {
                     "submit": { "type": "boolean", "description": "Submit enclosing form after 'fill'" },
                     "script": { "type": "string", "description": "JavaScript expression to evaluate for 'eval'" },
                     "dir": { "type": "string", "description": "Destination folder (relative to workspace or absolute) for 'download' (default: downloads)" },
-                    "path": { "type": "string", "description": "Destination file path for single-file 'download'" }
+                    "path": { "type": "string", "description": "Destination file path for single-file 'download'" },
+                    "overwrite": { "type": "boolean", "description": "Allow replacing an existing file at the destination path (default: false; fail or pick unique name instead of clobbering)" }
                 },
                 "required": ["action"]
             }),
@@ -830,11 +831,17 @@ fn ensure_pdf_ext(mut name: String, content_type: &str) -> String {
     name
 }
 
-fn unique_dest_path(dir: &Path, filename: &str, used: &mut HashSet<String>) -> PathBuf {
+fn unique_dest_path(
+    dir: &Path,
+    filename: &str,
+    used: &mut HashSet<String>,
+    overwrite: bool,
+) -> PathBuf {
     let base = sanitize_filename(filename);
     let key = base.to_ascii_lowercase();
-    if used.insert(key) {
-        return dir.join(base);
+    let base_path = dir.join(&base);
+    if used.insert(key) && (overwrite || !base_path.exists()) {
+        return base_path;
     }
     let (stem, ext) = match base.rsplit_once('.') {
         Some((s, e)) if !s.is_empty() => (s.to_string(), format!(".{}", e)),
@@ -842,11 +849,114 @@ fn unique_dest_path(dir: &Path, filename: &str, used: &mut HashSet<String>) -> P
     };
     for idx in 2..=999 {
         let cand = format!("{}_{}{}", stem, idx, ext);
-        if used.insert(cand.to_ascii_lowercase()) {
-            return dir.join(cand);
+        let cand_path = dir.join(&cand);
+        if used.insert(cand.to_ascii_lowercase()) && (overwrite || !cand_path.exists()) {
+            return cand_path;
         }
     }
-    dir.join(base)
+    dir.join(format!("{}_{}{}", stem, uuid::Uuid::new_v4().simple(), ext))
+}
+
+/// Streams an HTTP response into a unique temporary file in `dest`'s parent directory,
+/// checks write/flush/sync errors, and atomically publishes it to `dest`.
+/// Any mid-stream or I/O failure deletes only the temporary file, preserving any pre-existing `dest`.
+pub(crate) async fn stream_response_to_path_atomic(
+    mut resp: reqwest::Response,
+    dest: &Path,
+    max_bytes: u64,
+    overwrite: bool,
+) -> Result<(u64, String)> {
+    if !overwrite && tokio::fs::try_exists(dest).await.unwrap_or(false) {
+        return Err(anyhow!(
+            "Destination '{}' already exists (set overwrite=true to replace it)",
+            dest.display()
+        ));
+    }
+
+    let parent = dest
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    tokio::fs::create_dir_all(parent).await?;
+
+    let tmp_name = format!(".pluxa-dl-{}.tmp", uuid::Uuid::new_v4().simple());
+    let tmp_path = parent.join(tmp_name);
+
+    let mut file = tokio::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&tmp_path)
+        .await?;
+
+    let mut total: u64 = 0;
+    let mut hasher = Sha256::new();
+
+    let write_result: Result<()> = async {
+        while let Some(bytes) = resp.chunk().await? {
+            total += bytes.len() as u64;
+            if total > max_bytes {
+                return Err(anyhow!(
+                    "File exceeded {} MB limit",
+                    max_bytes / (1024 * 1024)
+                ));
+            }
+            hasher.update(&bytes);
+            file.write_all(&bytes).await?;
+        }
+        file.flush().await?;
+        file.sync_all().await?;
+        Ok(())
+    }
+    .await;
+
+    drop(file);
+
+    if let Err(err) = write_result {
+        let _ = tokio::fs::remove_file(&tmp_path).await;
+        return Err(err);
+    }
+
+    let publish_result: Result<()> = async {
+        if overwrite {
+            tokio::fs::rename(&tmp_path, dest).await?;
+            Ok(())
+        } else {
+            #[cfg(unix)]
+            {
+                tokio::fs::hard_link(&tmp_path, dest).await.map_err(|e| {
+                    if e.kind() == std::io::ErrorKind::AlreadyExists {
+                        anyhow!(
+                            "Destination '{}' already exists (set overwrite=true to replace it)",
+                            dest.display()
+                        )
+                    } else {
+                        anyhow!(e)
+                    }
+                })?;
+                let _ = tokio::fs::remove_file(&tmp_path).await;
+                Ok(())
+            }
+            #[cfg(not(unix))]
+            {
+                if tokio::fs::try_exists(dest).await.unwrap_or(false) {
+                    return Err(anyhow!(
+                        "Destination '{}' already exists (set overwrite=true to replace it)",
+                        dest.display()
+                    ));
+                }
+                tokio::fs::rename(&tmp_path, dest).await?;
+                Ok(())
+            }
+        }
+    }
+    .await;
+
+    if let Err(err) = publish_result {
+        let _ = tokio::fs::remove_file(&tmp_path).await;
+        return Err(err);
+    }
+
+    Ok((total, format!("{:x}", hasher.finalize())))
 }
 
 async fn cdp_download(port: u16, args: &Value, guard: &Guard) -> Result<Value> {
@@ -881,6 +991,11 @@ async fn cdp_download(port: u16, args: &Value, guard: &Guard) -> Result<Value> {
             u
         );
     }
+
+    let overwrite = args
+        .get("overwrite")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
 
     // Grab live session cookies (including HttpOnly) + User-Agent + Referer from the open browser tab
     let cookie_res = match session
@@ -968,65 +1083,35 @@ async fn cdp_download(port: u16, args: &Value, guard: &Guard) -> Result<Value> {
 
         let dest = if urls.len() == 1 {
             if let Some(p) = explicit_path {
-                let resolved = guard.resolve_path(p)?;
-                if let Some(parent) = resolved.parent() {
-                    if !parent.as_os_str().is_empty() {
-                        tokio::fs::create_dir_all(parent).await?;
-                    }
-                }
-                resolved
+                guard.resolve_path(p)?
             } else {
                 let fname = filename_from_disposition_or_url(
                     content_disp.as_deref(),
                     url,
                     &content_type,
                 );
-                unique_dest_path(&dest_dir, &fname, &mut used_names)
+                unique_dest_path(&dest_dir, &fname, &mut used_names, overwrite)
             }
         } else {
             let fname =
                 filename_from_disposition_or_url(content_disp.as_deref(), url, &content_type);
-            unique_dest_path(&dest_dir, &fname, &mut used_names)
+            unique_dest_path(&dest_dir, &fname, &mut used_names, overwrite)
         };
 
-        let mut resp = resp;
-        let mut file = match tokio::fs::File::create(&dest).await {
-            Ok(f) => f,
-            Err(e) => {
-                failed.push(json!({ "url": url, "error": e.to_string() }));
+        let (total, sha256) = match stream_response_to_path_atomic(
+            resp,
+            &dest,
+            MAX_DOWNLOAD_BYTES,
+            overwrite,
+        )
+        .await
+        {
+            Ok(res) => res,
+            Err(err) => {
+                failed.push(json!({ "url": url, "error": err.to_string() }));
                 continue;
             }
         };
-        let mut total: u64 = 0;
-        let mut hasher = Sha256::new();
-        let mut stream_err: Option<String> = None;
-
-        while let Ok(chunk_opt) = resp.chunk().await.map_err(|e| {
-            stream_err = Some(e.to_string());
-        }) {
-            let Some(bytes) = chunk_opt else { break };
-            total += bytes.len() as u64;
-            if total > MAX_DOWNLOAD_BYTES {
-                stream_err = Some(format!(
-                    "File exceeded {} MB limit",
-                    MAX_DOWNLOAD_BYTES / (1024 * 1024)
-                ));
-                break;
-            }
-            hasher.update(&bytes);
-            if let Err(e) = file.write_all(&bytes).await {
-                stream_err = Some(e.to_string());
-                break;
-            }
-        }
-
-        if let Some(err) = stream_err {
-            drop(file);
-            let _ = tokio::fs::remove_file(&dest).await;
-            failed.push(json!({ "url": url, "error": err }));
-            continue;
-        }
-        let _ = file.flush().await;
 
         let warning = if content_type.to_ascii_lowercase().contains("text/html") {
             Some("Response was HTML instead of a binary document (session may need login or URL may be a viewer page)")
@@ -1039,7 +1124,7 @@ async fn cdp_download(port: u16, args: &Value, guard: &Guard) -> Result<Value> {
             "path": dest.display().to_string(),
             "bytes": total,
             "content_type": content_type,
-            "sha256": format!("{:x}", hasher.finalize()),
+            "sha256": sha256,
             "warning": warning
         }));
     }
@@ -1059,6 +1144,8 @@ async fn cdp_download(port: u16, args: &Value, guard: &Guard) -> Result<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use tokio::io::AsyncReadExt;
+    use tokio::net::TcpListener;
 
     #[test]
     fn builds_cookie_header_respecting_domain_path_and_secure() {
@@ -1137,5 +1224,100 @@ mod tests {
         assert_eq!(pick_tab(&targets, None, None).unwrap().id, "2");
         assert_eq!(pick_tab(&targets, None, Some("simaster")).unwrap().id, "2");
         assert_eq!(pick_tab(&targets, Some("1"), None).unwrap().id, "1");
+    }
+
+    #[tokio::test]
+    async fn atomic_download_preserves_existing_file_on_midstream_failure_and_respects_overwrite() {
+        let dir = std::env::temp_dir().join(format!("pluxa-atomic-dl-{}", uuid::Uuid::new_v4()));
+        tokio::fs::create_dir_all(&dir).await.unwrap();
+        let dest = dir.join("important.pdf");
+        tokio::fs::write(&dest, b"existing-precious-data").await.unwrap();
+
+        // 1. Mid-stream truncated TCP response while overwrite=true must preserve existing file and leave no .tmp behind.
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let (mut sock, _) = listener.accept().await.unwrap();
+            let mut req_buf = [0u8; 512];
+            let _ = sock.read(&mut req_buf).await;
+            let header = "HTTP/1.1 200 OK\r\nContent-Length: 1000\r\nContent-Type: application/pdf\r\n\r\npartial-bytes";
+            sock.write_all(header.as_bytes()).await.unwrap();
+            let _ = sock.shutdown().await;
+        });
+
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        let resp = client
+            .get(format!("http://{}/truncated.pdf", addr))
+            .send()
+            .await
+            .unwrap();
+        let err = stream_response_to_path_atomic(resp, &dest, MAX_DOWNLOAD_BYTES, true)
+            .await
+            .unwrap_err();
+        server.await.unwrap();
+        assert!(!err.to_string().is_empty());
+        assert_eq!(
+            tokio::fs::read(&dest).await.unwrap(),
+            b"existing-precious-data"
+        );
+        // Ensure no leftover .tmp files in directory
+        let mut entries = tokio::fs::read_dir(&dir).await.unwrap();
+        let mut names = Vec::new();
+        while let Some(e) = entries.next_entry().await.unwrap() {
+            names.push(e.file_name().to_string_lossy().to_string());
+        }
+        assert_eq!(names, vec!["important.pdf"]);
+
+        // 2. Complete response with overwrite=false refuses to clobber existing file.
+        let listener2 = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr2 = listener2.local_addr().unwrap();
+        let server2 = tokio::spawn(async move {
+            for _ in 0..2 {
+                let (mut sock, _) = listener2.accept().await.unwrap();
+                let mut req_buf = [0u8; 512];
+                let _ = sock.read(&mut req_buf).await;
+                let body = b"fresh-complete-pdf";
+                let header = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nContent-Type: application/pdf\r\n\r\n",
+                    body.len()
+                );
+                sock.write_all(header.as_bytes()).await.unwrap();
+                sock.write_all(body).await.unwrap();
+                let _ = sock.shutdown().await;
+            }
+        });
+
+        let resp_no_ow = client
+            .get(format!("http://{}/ok.pdf", addr2))
+            .send()
+            .await
+            .unwrap();
+        let err_no_ow = stream_response_to_path_atomic(resp_no_ow, &dest, MAX_DOWNLOAD_BYTES, false)
+            .await
+            .unwrap_err();
+        assert!(err_no_ow.to_string().contains("overwrite=true"));
+        assert_eq!(
+            tokio::fs::read(&dest).await.unwrap(),
+            b"existing-precious-data"
+        );
+
+        // 3. Complete response with overwrite=true replaces atomically.
+        let resp_ow = client
+            .get(format!("http://{}/ok.pdf", addr2))
+            .send()
+            .await
+            .unwrap();
+        let (bytes, _sha) =
+            stream_response_to_path_atomic(resp_ow, &dest, MAX_DOWNLOAD_BYTES, true)
+                .await
+                .unwrap();
+        server2.await.unwrap();
+        assert_eq!(bytes, 18);
+        assert_eq!(
+            tokio::fs::read(&dest).await.unwrap(),
+            b"fresh-complete-pdf"
+        );
+
+        let _ = tokio::fs::remove_dir_all(&dir).await;
     }
 }
