@@ -280,6 +280,19 @@ pub async fn list(State(state): State<AppState>, headers: HeaderMap) -> Response
     }
 }
 
+/// Recent runs for MCP status checks. Kept here so `jobs_status` can expose
+/// cloud runs without duplicating the query in the MCP dispatcher.
+pub async fn list_recent_runs_for_user(
+    state: &AppState,
+    user_id: &str,
+) -> std::result::Result<Vec<Run>, sqlx_core::error::Error> {
+    let rows = query("SELECT * FROM runs WHERE user_id = $1 ORDER BY created_at DESC LIMIT 50")
+        .bind(user_id)
+        .fetch_all(state.db.pool())
+        .await?;
+    Ok(rows.into_iter().map(Run::from_row).collect())
+}
+
 pub async fn detail(
     State(state): State<AppState>,
     Path(id): Path<String>,
